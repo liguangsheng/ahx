@@ -120,9 +120,9 @@ ahx --provider hosted --model vendor/coder-model
 ahx --api-key-env PROJECT_LLM_KEY
 ```
 
-`~/.ahx/settings.toml` 的 provider/model 清单来自 Pi 的 `models.json`，包括显示名、协议类型和 base URL。密钥只以 `api_key_env` 引用环境变量，不从 Pi 复制明文；价格、上下文长度、thinking 映射和 compat 开关 AHX 尚未使用，未迁移。
+provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示名，`api` 是协议类型，`baseUrl` 对应 `base_url`，模型的 `id` 对应 `model`；`api` 和 `base_url` 既可以写在 provider 上，也可以写在单个模型上。价格、上下文长度、thinking 映射和 compat 开关 ahx 尚未使用，不必填写。密钥只以 `api_key_env` 引用环境变量：Pi 里写成 `"$NAME"` 的 `apiKey` 对应 `api_key_env = "NAME"`，不要把明文密钥抄进配置文件。
 
-同一个模型 ID 出现在多个 provider 时，别名带 provider 前缀，例如 `wildtoken-openai/gpt-6.3-astra`。Pi 默认的 `wildtoken-openai` 走 Responses API，而 AHX 目前只有 `openai-completions` adapter，所以默认改用 `wildtoken-openai-compat / gpt-6.3-astra`。选择 `anthropic-messages`、`openai-responses` 或 `google-generative-ai` 的模型时，ahx 启动前即报错，不会把请求发到错误端点。
+同一个模型 ID 出现在多个 provider 时，别名带 provider 前缀来区分，例如 `local` 也提供 `vendor/coder-model` 时写成 `[models."local/vendor/coder-model"]`（含 `/` 的键要加引号）。协议决定用哪个 adapter，ahx 目前只有 `openai-completions`：启动模型的协议是 `anthropic-messages`、`openai-responses`、`google-generative-ai` 等其他类型时，启动前即报错，不会把请求发到错误端点；`/model` 里这类模型只列出并标“不可用”。
 
 `model` 既可以是 `[models.<alias>]` 中的别名，也可以直接是 provider 接受的模型 ID。`api_key_env` 只保存环境变量名，不保存密钥本身；优先级为模型、provider、顶层。命令行 `--api-key-env` 和 `AHX_API_KEY_ENV` 可覆盖配置；明文 `--api-key` / `AHX_API_KEY` 优先级最高。
 
