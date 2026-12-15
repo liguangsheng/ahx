@@ -170,6 +170,7 @@ impl Reply {
             content,
             usage: self.usage,
             stop_reason,
+            error_message: None,
         })
     }
 }

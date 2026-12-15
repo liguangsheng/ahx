@@ -267,6 +267,7 @@ mod tests {
                 ],
                 usage: Default::default(),
                 stop_reason: StopReason::ToolUse,
+                error_message: None,
             }),
             Message::ToolResult(ToolResultMessage {
                 tool_call_id: "call-2".into(),
@@ -288,6 +289,7 @@ mod tests {
                 }],
                 usage: Default::default(),
                 stop_reason: StopReason::Stop,
+                error_message: None,
             }),
             Message::User(UserMessage {
                 content: "next turn".into(),
@@ -298,6 +300,7 @@ mod tests {
                 }],
                 usage: Default::default(),
                 stop_reason: StopReason::Stop,
+                error_message: None,
             }),
         ];
         let body = model.body(CompletionRequest {
@@ -326,6 +329,7 @@ mod tests {
             })],
             usage: Default::default(),
             stop_reason: StopReason::ToolUse,
+            error_message: None,
         };
         let wire = wire_messages("system", &[Message::Assistant(message)]);
         assert_eq!(wire[1]["content"], Value::Null);

@@ -24,6 +24,7 @@ impl App {
                 Ok(result) => AgentEvent::TurnFinished {
                     usage: result.usage,
                     rounds: result.rounds,
+                    notice: result.notice,
                 },
                 Err(error) => AgentEvent::Failed {
                     message: error.to_string(),
@@ -95,17 +96,19 @@ impl App {
                     line.rendered = None;
                 }
             }
-            AgentEvent::TurnFinished { usage, .. } => {
+            AgentEvent::TurnFinished { usage, notice, .. } => {
                 self.finish();
                 self.usage.input += usage.input;
                 self.usage.output += usage.output;
                 self.usage.total_tokens += usage.total_tokens;
+                if let Some(notice) = notice {
+                    self.push(LineKind::System, "", notice);
+                }
             }
             AgentEvent::Failed { message } => {
-                self.mark_interrupted(FAILED);
+                self.mark_failed(&message);
                 self.finish();
                 self.outcome = Outcome::Failed;
-                self.push(LineKind::Error, "ERROR", message);
             }
         }
     }
@@ -126,6 +129,25 @@ impl App {
         self.finish();
         self.outcome = Outcome::Cancelled;
         self.notify("已取消");
+    }
+
+    fn mark_failed(&mut self, message: &str) {
+        if let Some(index) = self.streaming_line.take() {
+            let line = &mut self.lines[index];
+            line.label = FAILED.into();
+            if !line.text.is_empty() {
+                line.text.push_str("\n\n");
+            }
+            line.text.push_str(message);
+            line.rendered = None;
+        } else {
+            self.push(LineKind::Error, "ERROR", message.to_owned());
+        }
+        for tool in &mut self.tool_states {
+            if tool.status == ToolStatus::Running {
+                tool.status = ToolStatus::Failed;
+            }
+        }
     }
 
     fn mark_interrupted(&mut self, label: &str) {

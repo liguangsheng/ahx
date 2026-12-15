@@ -13,8 +13,6 @@ pub enum AgentError {
     EmptyInput,
     #[error(transparent)]
     Model(#[from] ModelError),
-    #[error("maximum tool rounds exceeded: {0}")]
-    MaxToolRounds(usize),
 }
 
 pub struct Agent {
@@ -82,30 +80,67 @@ impl Agent {
         if input.trim().is_empty() {
             return Err(AgentError::EmptyInput);
         }
-        let mut messages = self.history.clone();
-        messages.push(Message::User(UserMessage {
+        self.history.push(Message::User(UserMessage {
             content: input.to_owned(),
         }));
         let mut usage = Usage::default();
 
         for round in 0..=self.config.max_tool_rounds {
             emit(AgentEvent::ModelThinking { round: round + 1 });
+            let context = crate::project_context(&self.history);
             let request = CompletionRequest {
                 system_prompt: &self.system_prompt,
-                messages: &messages,
+                messages: &context,
                 tools: self.tools.definitions(),
                 temperature: self.config.temperature,
             };
-            let message = self
+            let mut streamed_text = String::new();
+            let response = self
                 .model
                 .complete(request, &mut |text| {
+                    streamed_text.push_str(text);
                     emit(AgentEvent::TextDelta(text.to_owned()));
                 })
-                .await?;
-            validate(&message)?;
-            if message.stop_reason == StopReason::Length {
-                return Err(ModelError::Response("incomplete reply: length".into()).into());
+                .await;
+            let mut message = match response {
+                Ok(message) => message,
+                Err(error) => {
+                    self.history.push(Message::Assistant(error_assistant(
+                        streamed_text,
+                        error.to_string(),
+                    )));
+                    return Err(error.into());
+                }
+            };
+
+            if message.stop_reason == StopReason::Error {
+                let error = message
+                    .error_message
+                    .clone()
+                    .unwrap_or_else(|| "assistant message stopped with an error".into());
+                if streamed_text.is_empty() {
+                    let text = message.text();
+                    if !text.is_empty() {
+                        emit(AgentEvent::TextDelta(text));
+                    }
+                }
+                message.error_message = Some(error.clone());
+                self.history.push(Message::Assistant(message));
+                return Err(ModelError::Response(error).into());
             }
+            if let Err(error) = validate(&message) {
+                if streamed_text.is_empty() {
+                    let text = message.text();
+                    if !text.is_empty() {
+                        emit(AgentEvent::TextDelta(text));
+                    }
+                }
+                message.stop_reason = StopReason::Error;
+                message.error_message = Some(error.to_string());
+                self.history.push(Message::Assistant(message));
+                return Err(error.into());
+            }
+
             let text = message.text();
             if !text.is_empty() {
                 emit(AgentEvent::AssistantMessage {
@@ -115,29 +150,46 @@ impl Agent {
             usage.input += message.usage.input;
             usage.output += message.usage.output;
             usage.total_tokens += message.usage.total_tokens;
-
+            let stop_reason = message.stop_reason;
             let calls: Vec<_> = message.tool_calls().cloned().collect();
-            if calls.is_empty() {
-                messages.push(Message::Assistant(message));
-                self.history = messages;
+            self.history.push(Message::Assistant(message));
+
+            if stop_reason == StopReason::Length {
                 return Ok(TurnResult {
                     response: text,
                     usage,
                     rounds: round + 1,
+                    notice: Some("回复达到长度上限；可以继续发送消息。".into()),
+                });
+            }
+            if calls.is_empty() {
+                return Ok(TurnResult {
+                    response: text,
+                    usage,
+                    rounds: round + 1,
+                    notice: None,
                 });
             }
             if round == self.config.max_tool_rounds {
-                return Err(AgentError::MaxToolRounds(round));
+                let reason = "达到工具轮数上限，工具未执行。";
+                for call in &calls {
+                    let result = self.reject_tool_call(call, reason, &mut emit);
+                    self.history.push(Message::ToolResult(result));
+                }
+                return Ok(TurnResult {
+                    response: text,
+                    usage,
+                    rounds: round + 1,
+                    notice: Some(reason.into()),
+                });
             }
 
-            let mut results = Vec::new();
             for call in &calls {
-                results.push(self.execute(call, &mut emit).await);
+                let result = self.execute(call, &mut emit).await;
+                self.history.push(Message::ToolResult(result));
             }
-            messages.push(Message::Assistant(message));
-            messages.extend(results.into_iter().map(Message::ToolResult));
         }
-        unreachable!("the last round cannot call tools")
+        unreachable!("the final model request handles the round limit")
     }
 
     async fn execute(
@@ -178,15 +230,59 @@ impl Agent {
                 is_error: true,
             },
         };
+        self.emit_tool_result(&result, started.elapsed().as_millis(), emit);
+        result
+    }
+
+    fn reject_tool_call(
+        &self,
+        call: &ToolCall,
+        reason: &str,
+        emit: &mut impl FnMut(AgentEvent),
+    ) -> ToolResultMessage {
+        emit(AgentEvent::ToolCallStarted {
+            call_id: call.id.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+        });
+        let result = ToolResultMessage {
+            tool_call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            content: reason.into(),
+            details: None,
+            is_error: true,
+        };
+        self.emit_tool_result(&result, 0, emit);
+        result
+    }
+
+    fn emit_tool_result(
+        &self,
+        result: &ToolResultMessage,
+        duration_ms: u128,
+        emit: &mut impl FnMut(AgentEvent),
+    ) {
         emit(AgentEvent::ToolCallFinished {
             call_id: result.tool_call_id.clone(),
             name: result.tool_name.clone(),
             content: result.content.clone(),
             details: result.details.clone(),
             success: !result.is_error,
-            duration_ms: started.elapsed().as_millis(),
+            duration_ms,
         });
-        result
+    }
+}
+
+fn error_assistant(content: String, error: String) -> AssistantMessage {
+    AssistantMessage {
+        content: if content.is_empty() {
+            Vec::new()
+        } else {
+            vec![crate::ContentBlock::Text { text: content }]
+        },
+        usage: Usage::default(),
+        stop_reason: StopReason::Error,
+        error_message: Some(error),
     }
 }
 

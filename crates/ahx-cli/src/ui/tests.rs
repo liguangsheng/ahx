@@ -117,6 +117,7 @@ fn conversation(app: &mut App) {
             ..Usage::default()
         },
         rounds: 2,
+        notice: None,
     });
 }
 

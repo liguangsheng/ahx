@@ -13,6 +13,7 @@ struct Script {
     system_prompts: Vec<String>,
     /// 每次请求发给模型的工具名。
     offered: Vec<Vec<String>>,
+    stream_before_error: Option<String>,
 }
 
 struct MockModel {
@@ -36,7 +37,11 @@ impl Model for MockModel {
         script
             .offered
             .push(request.tools.iter().map(|tool| tool.name.clone()).collect());
-        let response = script.replies.pop_front().unwrap()?;
+        let response = script.replies.pop_front().unwrap();
+        if let Some(text) = script.stream_before_error.take() {
+            on_text(&text);
+        }
+        let response = response?;
         let text = response.text();
         if !text.is_empty() {
             on_text(&text);
@@ -103,15 +108,16 @@ fn response(content: &str, calls: Vec<ToolCall>) -> AssistantMessage {
         content: blocks,
         usage: Usage::default(),
         stop_reason,
+        error_message: None,
     }
 }
-
 fn scripted(replies: Vec<Result<AssistantMessage, ModelError>>) -> Arc<Mutex<Script>> {
     Arc::new(Mutex::new(Script {
         replies: replies.into(),
         requests: Vec::new(),
         system_prompts: Vec::new(),
         offered: Vec::new(),
+        stream_before_error: None,
     }))
 }
 
@@ -380,13 +386,249 @@ async fn switching_model_keeps_committed_history() {
 }
 
 #[tokio::test]
-async fn failed_turn_does_not_commit_partial_history() {
-    let script = scripted(vec![Err(ModelError::Request("offline".into()))]);
+async fn failed_turn_records_user_and_error_with_streamed_text() {
+    let script = scripted(vec![
+        Err(ModelError::Request("offline".into())),
+        Ok(response("continued", vec![])),
+    ]);
+    script.lock().unwrap().stream_before_error = Some("partial answer".into());
     let mut agent = Agent::new(
-        MockModel { script },
+        MockModel {
+            script: Arc::clone(&script),
+        },
         ToolRegistry::new(),
         AgentConfig::default(),
     );
-    assert!(agent.run_turn("hello", |_| {}).await.is_err());
-    assert!(agent.history().is_empty());
+
+    assert!(agent.run_turn("first prompt", |_| {}).await.is_err());
+    assert_eq!(agent.history().len(), 2);
+    assert!(matches!(&agent.history()[0], Message::User(user) if user.content == "first prompt"));
+    match &agent.history()[1] {
+        Message::Assistant(message) => {
+            assert_eq!(message.stop_reason, StopReason::Error);
+            assert_eq!(message.text(), "partial answer");
+            assert!(
+                message
+                    .error_message
+                    .as_deref()
+                    .unwrap()
+                    .contains("offline")
+            );
+        }
+        _ => panic!("expected the failed assistant message"),
+    }
+
+    assert_eq!(
+        agent.run_turn("continue", |_| {}).await.unwrap().response,
+        "continued"
+    );
+    let script = script.lock().unwrap();
+    let projected = &script.requests[1];
+    assert_eq!(projected.len(), 2);
+    assert!(matches!(&projected[0], Message::User(user) if user.content == "first prompt"));
+    assert!(matches!(&projected[1], Message::User(user) if user.content == "continue"));
+}
+
+#[tokio::test]
+async fn tool_results_survive_a_later_model_failure() {
+    let script = scripted(vec![
+        Ok(response(
+            "",
+            vec![ToolCall {
+                id: "call-1".into(),
+                name: "echo".into(),
+                arguments: json!({"value":"saved"}),
+            }],
+        )),
+        Err(ModelError::Request("offline after tool".into())),
+        Ok(response("continued", vec![])),
+    ]);
+    let mut registry = ToolRegistry::new();
+    registry.register_plugin(TestPlugin).unwrap();
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        registry,
+        AgentConfig::default(),
+    );
+
+    assert!(agent.run_turn("use echo", |_| {}).await.is_err());
+    assert_eq!(agent.history().len(), 4);
+    assert!(matches!(&agent.history()[2], Message::ToolResult(result)
+        if result.tool_call_id == "call-1" && result.content == "echo: saved" && !result.is_error));
+    assert!(matches!(&agent.history()[3], Message::Assistant(message)
+        if message.stop_reason == StopReason::Error));
+
+    assert_eq!(
+        agent.run_turn("continue", |_| {}).await.unwrap().response,
+        "continued"
+    );
+    let projected = &script.lock().unwrap().requests[2];
+    assert_eq!(projected.len(), 4);
+    assert!(matches!(&projected[0], Message::User(user) if user.content == "use echo"));
+    assert!(
+        matches!(&projected[1], Message::Assistant(message) if message.tool_calls().count() == 1)
+    );
+    assert!(
+        matches!(&projected[2], Message::ToolResult(result) if result.content == "echo: saved")
+    );
+    assert!(matches!(&projected[3], Message::User(user) if user.content == "continue"));
+}
+
+#[tokio::test]
+async fn max_tool_rounds_records_error_results_and_allows_a_followup_turn() {
+    let script = scripted(vec![
+        Ok(response(
+            "",
+            vec![ToolCall {
+                id: "call-1".into(),
+                name: "echo".into(),
+                arguments: json!({"value":"first"}),
+            }],
+        )),
+        Ok(response(
+            "",
+            vec![
+                ToolCall {
+                    id: "call-2".into(),
+                    name: "echo".into(),
+                    arguments: json!({"value":"second"}),
+                },
+                ToolCall {
+                    id: "call-3".into(),
+                    name: "echo".into(),
+                    arguments: json!({"value":"third"}),
+                },
+            ],
+        )),
+        Ok(response("done", vec![])),
+    ]);
+    let mut registry = ToolRegistry::new();
+    registry.register_plugin(TestPlugin).unwrap();
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        registry,
+        AgentConfig {
+            max_tool_rounds: 1,
+            ..AgentConfig::default()
+        },
+    );
+
+    let result = agent.run_turn("work", |_| {}).await.unwrap();
+    assert_eq!(
+        result.notice.as_deref(),
+        Some("达到工具轮数上限，工具未执行。")
+    );
+    assert_eq!(agent.history().len(), 6);
+    assert!(matches!(&agent.history()[2], Message::ToolResult(result)
+        if result.tool_call_id == "call-1" && !result.is_error));
+    for (index, id) in [(4, "call-2"), (5, "call-3")] {
+        assert!(
+            matches!(&agent.history()[index], Message::ToolResult(result)
+            if result.tool_call_id == id && result.is_error
+                && result.content.contains("工具轮数上限"))
+        );
+    }
+
+    agent.run_turn("continue", |_| {}).await.unwrap();
+    let projected = &script.lock().unwrap().requests[2];
+    assert_eq!(projected.len(), 7);
+    assert!(
+        projected
+            .iter()
+            .filter(|message| matches!(message, Message::ToolResult(_)))
+            .count()
+            == 3
+    );
+    assert!(projected.iter().all(|message| !matches!(message,
+        Message::ToolResult(result) if result.content == "No result provided")));
+}
+
+#[tokio::test]
+async fn length_truncation_is_logged_without_running_embedded_tools() {
+    let script = scripted(vec![
+        Ok(AssistantMessage {
+            content: vec![
+                ContentBlock::Text {
+                    text: "partial reply".into(),
+                },
+                ContentBlock::ToolCall(ToolCall {
+                    id: "call-1".into(),
+                    name: "echo".into(),
+                    arguments: json!({"value":"must not run"}),
+                }),
+            ],
+            usage: Usage::default(),
+            stop_reason: StopReason::Length,
+            error_message: None,
+        }),
+        Ok(response("continued", vec![])),
+    ]);
+    let mut registry = ToolRegistry::new();
+    registry.register_plugin(TestPlugin).unwrap();
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        registry,
+        AgentConfig::default(),
+    );
+    let mut events = Vec::new();
+
+    let result = agent
+        .run_turn("first", |event| events.push(event))
+        .await
+        .unwrap();
+    assert_eq!(result.response, "partial reply");
+    assert_eq!(
+        result.notice.as_deref(),
+        Some("回复达到长度上限；可以继续发送消息。")
+    );
+    assert_eq!(agent.history().len(), 2);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::ToolCallStarted { .. }))
+    );
+
+    agent.run_turn("continue", |_| {}).await.unwrap();
+    let projected = &script.lock().unwrap().requests[1];
+    assert_eq!(projected.len(), 4);
+    assert!(matches!(&projected[0], Message::User(user) if user.content == "first"));
+    assert!(matches!(&projected[1], Message::Assistant(message)
+        if message.stop_reason == StopReason::Length && message.text() == "partial reply"));
+    assert!(matches!(&projected[2], Message::ToolResult(result)
+        if result.tool_call_id == "call-1" && result.content == "No result provided" && result.is_error));
+    assert!(matches!(&projected[3], Message::User(user) if user.content == "continue"));
+    assert_eq!(
+        agent.history().len(),
+        4,
+        "projection must not append to the log"
+    );
+}
+
+#[tokio::test]
+async fn invalid_assistant_reply_is_recorded_as_an_error_message() {
+    let duplicate = ToolCall {
+        id: "same-id".into(),
+        name: "echo".into(),
+        arguments: json!({"value":"x"}),
+    };
+    let script = scripted(vec![Ok(response(
+        "partial",
+        vec![duplicate.clone(), duplicate],
+    ))]);
+    let mut registry = ToolRegistry::new();
+    registry.register_plugin(TestPlugin).unwrap();
+    let mut agent = Agent::new(MockModel { script }, registry, AgentConfig::default());
+
+    assert!(agent.run_turn("invalid", |_| {}).await.is_err());
+    assert_eq!(agent.history().len(), 2);
+    assert!(matches!(&agent.history()[1], Message::Assistant(message)
+        if message.stop_reason == StopReason::Error
+            && message.text() == "partial"
+            && message.error_message.as_deref().unwrap().contains("duplicate")));
 }

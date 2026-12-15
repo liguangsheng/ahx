@@ -30,6 +30,11 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         messages = body["messages"]
         user = next(m["content"] for m in reversed(messages) if m["role"] == "user")
+        if user == "after switch":
+            assert any(
+                m["role"] == "user" and m["content"] == "cancel slow request"
+                for m in messages
+            ), "cancelled turn's user message should remain in context"
         if user == "cancel slow request":
             self.server.slow_started.set()
             self.server.release.wait(15)

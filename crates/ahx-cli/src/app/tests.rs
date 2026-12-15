@@ -51,6 +51,37 @@ fn streaming_preserves_manual_scroll_and_commits_one_message() {
 }
 
 #[test]
+fn failed_stream_card_contains_the_same_text_and_error_as_the_log() {
+    let mut app = test_support::app();
+    app.apply_event(AgentEvent::TextDelta("partial".into()));
+    app.apply_event(AgentEvent::Failed {
+        message: "model request failed: offline".into(),
+    });
+
+    assert_eq!(app.lines.len(), 1);
+    assert_eq!(app.lines[0].label, FAILED);
+    assert_eq!(
+        app.lines[0].text,
+        "partial\n\nmodel request failed: offline"
+    );
+    assert_eq!(app.outcome, Outcome::Failed);
+}
+
+#[test]
+fn turn_notice_uses_the_existing_system_card() {
+    let mut app = test_support::app();
+    app.apply_event(AgentEvent::TurnFinished {
+        usage: Usage::default(),
+        rounds: 1,
+        notice: Some("回复达到长度上限；可以继续发送消息。".into()),
+    });
+
+    assert_eq!(app.lines.len(), 1);
+    assert!(matches!(app.lines[0].kind, LineKind::System));
+    assert_eq!(app.lines[0].text, "回复达到长度上限；可以继续发送消息。");
+}
+
+#[test]
 fn tool_status_uses_call_id_not_tool_name() {
     let mut app = test_support::app();
     for id in ["one", "two"] {

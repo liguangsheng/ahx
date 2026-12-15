@@ -21,6 +21,7 @@ pub struct AssistantMessage {
     pub content: Vec<ContentBlock>,
     pub usage: Usage,
     pub stop_reason: StopReason,
+    pub error_message: Option<String>,
 }
 
 impl AssistantMessage {
@@ -53,6 +54,7 @@ pub enum StopReason {
     Stop,
     ToolUse,
     Length,
+    Error,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +150,7 @@ pub enum AgentEvent {
     TurnFinished {
         usage: Usage,
         rounds: usize,
+        notice: Option<String>,
     },
     Failed {
         message: String,
@@ -159,4 +162,5 @@ pub struct TurnResult {
     pub response: String,
     pub usage: Usage,
     pub rounds: usize,
+    pub notice: Option<String>,
 }
