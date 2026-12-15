@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """使用本地模拟模型和真实 PTY 检查全屏交互；不访问外部模型。"""
 import argparse
+import codecs
 import fcntl
 import http.server
 import json
 import os
 from pathlib import Path
 import pty
-import re
 import select
 import signal
 import struct
@@ -16,6 +16,322 @@ import tempfile
 import termios
 import threading
 import time
+import unicodedata
+
+
+class Screen:
+    """只保留 PTY 上当前字符格及其变化，用于检查可见界面。"""
+
+    def __init__(self, columns, rows):
+        self.columns = columns
+        self.height = rows
+        self.cells = [[" "] * columns for _ in range(rows)]
+        self.row = 0
+        self.column = 0
+        self.scroll_top = 0
+        self.scroll_bottom = rows - 1
+        self.state = "text"
+        self.csi = ""
+        self.saved_cursor = (0, 0)
+        self.decoder = codecs.getincrementaldecoder("utf-8")()
+        self.dirty = set()
+        self.frames = []
+        self.alternate = None
+
+    def mark(self):
+        return len(self.frames)
+
+    def resize(self, columns, rows):
+        old = self.cells
+        self.columns = columns
+        self.height = rows
+        self.cells = [
+            (old[y][:columns] + [" "] * max(0, columns - len(old[y]))) if y < len(old)
+            else [" "] * columns
+            for y in range(rows)
+        ]
+        if self.alternate is not None:
+            saved, saved_row, saved_column = self.alternate
+            saved = [
+                (saved[y][:columns] + [" "] * max(0, columns - len(saved[y]))) if y < len(saved)
+                else [" "] * columns
+                for y in range(rows)
+            ]
+            self.alternate = (saved, min(saved_row, rows - 1), min(saved_column, columns))
+        self.row = min(self.row, rows - 1)
+        self.column = min(self.column, columns)
+        self.scroll_top = 0
+        self.scroll_bottom = rows - 1
+        self.dirty.update((y, x) for y in range(rows) for x in range(columns))
+        self._snapshot()
+
+    def feed(self, data):
+        for char in self.decoder.decode(data):
+            self._accept(char)
+        self._snapshot()
+
+    def _accept(self, char):
+        if self.state == "csi":
+            if "@" <= char <= "~":
+                self._execute_csi(char)
+                self.state = "text"
+                self.csi = ""
+                self._snapshot()
+            elif char == "\x1b":
+                self.state = "escape"
+                self.csi = ""
+            else:
+                self.csi += char
+            return
+        if self.state == "osc":
+            if char == "\x07":
+                self.state = "text"
+            elif char == "\x1b":
+                self.state = "osc-escape"
+            return
+        if self.state == "osc-escape":
+            self.state = "text" if char == "\\" else "osc"
+            return
+        if self.state == "escape":
+            self.state = "text"
+            if char == "[":
+                self.state = "csi"
+                self.csi = ""
+            elif char == "]":
+                self.state = "osc"
+            elif char == "D":
+                self._linefeed()
+            elif char == "E":
+                self._linefeed()
+                self.column = 0
+            elif char == "M":
+                self._reverse_index()
+            elif char == "7":
+                self.saved_cursor = (self.row, self.column)
+            elif char == "8":
+                self.row, self.column = self.saved_cursor
+            elif char == "c":
+                self._erase(0, 0, self.height - 1, self.columns - 1)
+                self.row = self.column = 0
+            self._snapshot()
+            return
+        if char == "\x1b":
+            self.state = "escape"
+        elif char == "\r":
+            self.column = 0
+        elif char == "\n":
+            self._linefeed()
+        elif char == "\b":
+            self.column = max(0, self.column - 1)
+        elif char == "\t":
+            self.column = min(self.columns, (self.column // 8 + 1) * 8)
+        elif char >= " " and char != "\x7f":
+            self._print(char)
+
+    @staticmethod
+    def _width(char):
+        category = unicodedata.category(char)
+        if unicodedata.combining(char) or category in ("Mn", "Me", "Cf"):
+            return 0
+        return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+
+    def _put(self, row, column, value):
+        if 0 <= row < self.height and 0 <= column < self.columns:
+            if self.cells[row][column] != value:
+                self.cells[row][column] = value
+                self.dirty.add((row, column))
+
+    def _clear_cell(self, row, column):
+        value = self.cells[row][column]
+        if value is None and column > 0:
+            previous = self.cells[row][column - 1]
+            if isinstance(previous, str) and previous != " " and self._width(previous[0]) == 2:
+                self._put(row, column - 1, " ")
+        elif isinstance(value, str) and value != " " and self._width(value[0]) == 2:
+            self._put(row, column + 1, " ")
+        self._put(row, column, " ")
+
+    def _print(self, char):
+        width = self._width(char)
+        if width == 0:
+            column = self.column - 1
+            if column >= 0 and self.cells[self.row][column] is None:
+                column -= 1
+            if column >= 0 and isinstance(self.cells[self.row][column], str):
+                self.cells[self.row][column] += char
+                self.dirty.add((self.row, column))
+            return
+        if self.column >= self.columns or self.column + width > self.columns:
+            self._linefeed()
+            self.column = 0
+        self._clear_cell(self.row, self.column)
+        if width == 2:
+            self._clear_cell(self.row, self.column + 1)
+        self._put(self.row, self.column, char)
+        if width == 2:
+            self._put(self.row, self.column + 1, None)
+        self.column += width
+
+    def _linefeed(self):
+        if self.row == self.scroll_bottom:
+            self._scroll(self.scroll_top, self.scroll_bottom, 1)
+        else:
+            self.row = min(self.height - 1, self.row + 1)
+
+    def _reverse_index(self):
+        if self.row == self.scroll_top:
+            self._scroll(self.scroll_top, self.scroll_bottom, -1)
+        else:
+            self.row = max(0, self.row - 1)
+
+    def _scroll(self, top, bottom, amount):
+        section = self.cells[top:bottom + 1]
+        count = min(abs(amount), len(section))
+        if count == 0:
+            return
+        if amount > 0:
+            section = section[count:] + [[" "] * self.columns for _ in range(count)]
+        else:
+            section = [[" "] * self.columns for _ in range(count)] + section[:-count]
+        self.cells[top:bottom + 1] = section
+        self.dirty.update((y, x) for y in range(top, bottom + 1) for x in range(self.columns))
+
+    def _erase(self, top, left, bottom, right):
+        for row in range(max(0, top), min(self.height - 1, bottom) + 1):
+            for column in range(max(0, left), min(self.columns - 1, right) + 1):
+                self._clear_cell(row, column)
+
+    def _execute_csi(self, final):
+        raw = self.csi
+        private = raw[:1] if raw[:1] in "?<>!=" else ""
+        body = raw[1:] if private else raw
+        parts = body.split(";")
+
+        def arg(index, default=1):
+            value = parts[index] if index < len(parts) else ""
+            return int(value) if value.isdigit() and int(value) else default
+
+        if private == "?" and final in "hl" and "1049" in body.split(";"):
+            if final == "h" and self.alternate is None:
+                self.alternate = (self.cells, self.row, self.column)
+                self.cells = [[" "] * self.columns for _ in range(self.height)]
+                self.row = self.column = 0
+                self.dirty.update((y, x) for y in range(self.height) for x in range(self.columns))
+            elif final == "l" and self.alternate is not None:
+                old = self.cells
+                saved, saved_row, saved_column = self.alternate
+                self.cells = [
+                    (saved[y][:self.columns] + [" "] * max(0, self.columns - len(saved[y]))) if y < len(saved)
+                    else [" "] * self.columns
+                    for y in range(self.height)
+                ]
+                self.row = min(saved_row, self.height - 1)
+                self.column = min(saved_column, self.columns)
+                self.alternate = None
+                for y in range(self.height):
+                    for x in range(self.columns):
+                        old_cell = old[y][x] if y < len(old) and x < len(old[y]) else " "
+                        if old_cell != self.cells[y][x]:
+                            self.dirty.add((y, x))
+            return
+        if private:
+            return
+        count = arg(0)
+        if final in "Hf":
+            self.row = min(self.height - 1, max(0, arg(0) - 1))
+            self.column = min(self.columns - 1, max(0, arg(1) - 1))
+        elif final == "A":
+            self.row = max(0, self.row - count)
+        elif final == "B":
+            self.row = min(self.height - 1, self.row + count)
+        elif final == "C":
+            self.column = min(self.columns, self.column + count)
+        elif final == "D":
+            self.column = max(0, self.column - count)
+        elif final == "E":
+            self.row = min(self.height - 1, self.row + count)
+            self.column = 0
+        elif final == "F":
+            self.row = max(0, self.row - count)
+            self.column = 0
+        elif final == "G":
+            self.column = min(self.columns - 1, max(0, count - 1))
+        elif final == "d":
+            self.row = min(self.height - 1, max(0, count - 1))
+        elif final == "J":
+            mode = arg(0, 0)
+            if mode == 0:
+                self._erase(self.row, self.column, self.height - 1, self.columns - 1)
+            elif mode == 1:
+                self._erase(0, 0, self.row, self.column)
+            elif mode in (2, 3):
+                self._erase(0, 0, self.height - 1, self.columns - 1)
+        elif final == "K":
+            mode = arg(0, 0)
+            if mode == 0:
+                self._erase(self.row, self.column, self.row, self.columns - 1)
+            elif mode == 1:
+                self._erase(self.row, 0, self.row, self.column)
+            elif mode == 2:
+                self._erase(self.row, 0, self.row, self.columns - 1)
+        elif final == "X":
+            self._erase(self.row, self.column, self.row, self.column + count - 1)
+        elif final == "s":
+            self.saved_cursor = (self.row, self.column)
+        elif final == "u":
+            self.row, self.column = self.saved_cursor
+        elif final == "r":
+            self.scroll_top = max(0, arg(0) - 1)
+            self.scroll_bottom = min(self.height - 1, arg(1, self.height) - 1)
+            self.row = self.column = 0
+        elif final in "ST":
+            self._scroll(self.scroll_top, self.scroll_bottom, count if final == "S" else -count)
+        elif final == "L":
+            self._scroll(self.row, self.scroll_bottom, -count)
+        elif final == "M":
+            self._scroll(self.row, self.scroll_bottom, count)
+        self._snapshot()
+
+    def _line(self, row):
+        text = []
+        columns = []
+        for column, cell in enumerate(self.cells[row]):
+            if cell is not None:
+                for char in cell:
+                    text.append(char)
+                    columns.append(column)
+        while text and text[-1] == " ":
+            text.pop()
+            columns.pop()
+        return "".join(text), columns
+
+    def _snapshot(self):
+        if not self.dirty:
+            return
+        lines = tuple(self._line(row)[0] for row in range(self.height))
+        columns = tuple(tuple(self._line(row)[1]) for row in range(self.height))
+        self.frames.append((lines, columns, frozenset(self.dirty)))
+        self.dirty.clear()
+
+    @property
+    def text(self):
+        lines = [self._line(row)[0] for row in range(self.height)]
+        while lines and not lines[-1]:
+            lines.pop()
+        return "\n".join(lines)
+
+    def has_drawn(self, text, since):
+        for rows, positions, changed in self.frames[since:]:
+            for row_number, line in enumerate(rows):
+                start = line.find(text)
+                while start >= 0:
+                    if any((row_number, column) in changed for column in positions[row_number][start:start + len(text)]):
+                        return True
+                    start = line.find(text, start + 1)
+        return False
+
+    def distinct_drawn(self, texts, since):
+        return sum(self.has_drawn(text, since) for text in texts)
 
 
 class Model(http.server.BaseHTTPRequestHandler):
@@ -76,8 +392,10 @@ class Model(http.server.BaseHTTPRequestHandler):
             pass
 
 
-def resize(fd, width, height):
+def resize(fd, width, height, screen=None):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
+    if screen is not None:
+        screen.resize(width, height)
 
 
 def startup_errors(binary, env, workspace):
@@ -123,29 +441,49 @@ def main():
     thread.start()
     output = bytearray()
     master, slave = pty.openpty()
-    resize(slave, 120, 36)
+    screen = Screen(120, 36)
+    resize(slave, 120, 36, screen)
     process = None
+    last_send_mark = screen.mark()
+
+    def receive():
+        if not select.select([master], [], [], 0.1)[0]:
+            return False
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:
+            return False
+        if not chunk:
+            return False
+        output.extend(chunk)
+        screen.feed(chunk)
+        return True
 
     def read_until(predicate, label, timeout=8):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            if predicate(bytes(output)):
+            if predicate(screen):
                 return
-            if select.select([master], [], [], min(0.1, max(0, deadline - time.monotonic())))[0]:
-                try:
-                    chunk = os.read(master, 65536)
-                except OSError:
-                    break
-                if not chunk:
-                    break
-                output.extend(chunk)
+            if not receive() and process and process.poll() is not None:
+                break
         raise AssertionError(f"等待 {label} 超时；程序状态 {process.poll()}")
 
-    def expect(text, start=0):
-        # 差分重绘会在宽字符之间插入 CSI；只对文本断言移除控制序列。
-        read_until(lambda data: text.encode() in re.sub(rb"\x1b\[[0-?]*[ -/]*[@-~]", b"", data[start:]), text)
+    def read_raw_until(predicate, label, timeout=8):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if predicate(bytes(output)):
+                return
+            if not receive() and process and process.poll() is not None:
+                break
+        raise AssertionError(f"等待 {label} 超时；程序状态 {process.poll()}")
+
+    def expect(text, start=None):
+        marker = last_send_mark if start is None else start
+        read_until(lambda current: current.has_drawn(text, marker), text)
 
     def send(data):
+        nonlocal last_send_mark
+        last_send_mark = screen.mark()
         os.write(master, data)
 
     tokens = [0]
@@ -154,7 +492,7 @@ def main():
         # 模拟服务每轮收到两次请求（工具调用与结果），共 14 个 token。
         # 顶栏出现新的累计数即本轮结束，之后的按键不会撞上“请求进行中”。
         before = len(server.requests)
-        mark = len(output)
+        mark = screen.mark()
         send(message)
         read_until(lambda _: len(server.requests) >= before + 2,
                    f"本轮请求 ({before} -> {len(server.requests)})")
@@ -202,7 +540,7 @@ def main():
             expect("APPEND_SYSTEM.md")  # 启动页的提示词来源
             send(b"\x1bOP")
             expect("快捷键")
-            start = len(output)
+            start = screen.mark()
             send(b"\x1b")
             expect("ahx-ui-", start)  # 关掉帮助后启动页的工作区路径重绘
             turn("\x1b[200~smoke request\n中文粘贴\x1b[201~\r".encode())
@@ -222,13 +560,13 @@ def main():
             send(b"/motion\r")
             expect("动效已开启")
             server.slow_started.clear()
-            start = len(output)
+            start = screen.mark()
             before = len(server.requests)
             send(b"cancel slow request\r")
             read_until(lambda _: len(server.requests) >= before + 1, "慢请求收到")
             read_until(lambda _: server.slow_started.is_set(), "慢请求启动")
-            spins = [spin.encode() for spin in "⠋⠙⠹⠸⠼⠴⠦⠧⠏"]
-            read_until(lambda data: sum(spin in data[start:] for spin in spins) >= 2, "模型等待动画")
+            spins = list("⠋⠙⠹⠸⠼⠴⠦⠧⠏")
+            read_until(lambda current: current.distinct_drawn(spins, start) >= 2, "模型等待动画")
             cancellation_started = time.monotonic()
             send(b"\x1b")
             expect("取消", start)
@@ -237,7 +575,7 @@ def main():
             assert models == ["smoke-model"] * len(models), models
 
             server.slow_started.clear()
-            start = len(output)
+            start = screen.mark()
             before = len(server.requests)
             send(b"cancel partial request\r")
             read_until(lambda _: len(server.requests) >= before + 1, "部分回复请求收到")
@@ -252,11 +590,13 @@ def main():
             assert models == ["smoke-model"] * len(models), models
 
             # 同 Pi：输入 /model 参数时实时补全；第一下 Enter 补全，第二下执行。
-            start = len(output)
+            start = screen.mark()
             send(b"/model bet")
             expect("beta-model-id", start)
+            start = screen.mark()
             send(b"\r")
             expect("mock/beta-model-id", start)
+            start = screen.mark()
             send(b"\r")
             expect("Beta Mock · mock", start)  # 会话里的切换卡片
             assert server.requests[-1]["model"] == "smoke-model"
@@ -268,24 +608,24 @@ def main():
                       (b"\x1b[112;6u", "Beta Mock", "beta-model-id"),
                       (b"\x1bp", "Alpha Mock", "alpha-model-id"))
             for keys, name, expected in cycles:
-                start = len(output)
+                start = screen.mark()
                 send(keys)
                 expect(name, start)
                 models = set(turn(b"cycle check\r"))
                 assert models == {expected}, (keys, models)
 
-            start = len(output)
+            start = screen.mark()
             send(b"\x0c")  # Ctrl-L 打开模型选择器
             expect("2/2", start)
             send(b"\x1b")
-            resize(master, 60, 18)
+            resize(master, 60, 18, screen)
             os.killpg(process.pid, signal.SIGWINCH)
             time.sleep(0.12)
-            resize(master, 140, 42)
+            resize(master, 140, 42, screen)
             os.killpg(process.pid, signal.SIGWINCH)
             time.sleep(0.12)
             send(b"\x03")
-            read_until(lambda data: b"\x1b[?1049l" in data, "退出全屏")
+            read_raw_until(lambda data: b"\x1b[?1049l" in data, "退出全屏")
             assert process.wait(timeout=5) == 0
             assert b"\x1b[?1049h" in output
             assert b"\x1b[?2004h" in output and b"\x1b[?2004l" in output
