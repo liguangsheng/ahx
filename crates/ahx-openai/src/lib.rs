@@ -7,12 +7,58 @@ use ahx_core::{
 use eventsource_stream::{EventStreamError, Eventsource};
 use futures::TryStreamExt;
 use reply::Reply;
+use reqwest::header::HeaderValue;
 use reqwest::{Client, Url, header, redirect};
 use serde_json::{Value, json};
 use std::time::Duration;
 
 // 地址不通时尽快失败，不必等满空闲超时。固定值，不做成配置项。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn retry_after_ms(value: Option<&HeaderValue>) -> Option<u64> {
+    let value = value.and_then(|value| value.to_str().ok())?.trim();
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(seconds.saturating_mul(1_000));
+    }
+    let date = httpdate::parse_http_date(value).ok()?;
+    date.duration_since(std::time::SystemTime::now())
+        .ok()
+        .map(|duration| duration.as_millis().min(u64::MAX as u128) as u64)
+}
+
+fn retryable_status(status: u16) -> bool {
+    matches!(status, 429 | 500 | 502 | 503 | 504 | 520 | 524 | 525)
+}
+
+fn quota_error(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    [
+        "insufficient_quota",
+        "quota exceeded",
+        "out of budget",
+        "billing",
+        "usage limit",
+        "monthly usage limit",
+        "subscription_sharing_usage_limit_exceeded",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern))
+}
+
+fn provider_error(status: Option<u16>, message: String, retry_after_ms: Option<u64>) -> ModelError {
+    if quota_error(&message) {
+        return ModelError::Api(message);
+    }
+    if status.is_some_and(retryable_status) || status.is_none() {
+        ModelError::RetryableApi {
+            message,
+            status,
+            retry_after_ms,
+        }
+    } else {
+        ModelError::Api(message)
+    }
+}
 
 pub struct OpenAiConfig {
     pub base_url: String,
@@ -103,24 +149,30 @@ impl OpenAiCompatible {
     /// 超时说明哪一种、多少秒，例如 "timed out waiting for stream data after 300s (idle timeout)"。
     fn transport(&self, error: reqwest::Error, phase: Phase) -> ModelError {
         if !error.is_timeout() {
-            return ModelError::Request(error.to_string());
+            return ModelError::RetryableRequest {
+                message: error.to_string(),
+                retry_after_ms: None,
+            };
         }
         let idle = self.config.idle_timeout.as_secs_f64();
-        ModelError::Request(match phase {
-            Phase::Headers if error.is_connect() => format!(
-                "timed out connecting after {}s (connect timeout)",
-                CONNECT_TIMEOUT.as_secs()
-            ),
-            Phase::Headers => {
-                format!("timed out waiting for response headers after {idle}s (idle timeout)")
-            }
-            Phase::Stream => {
-                format!("timed out waiting for stream data after {idle}s (idle timeout)")
-            }
-            Phase::Body => {
-                format!("timed out reading the response body after {idle}s (idle timeout)")
-            }
-        })
+        ModelError::RetryableRequest {
+            message: match phase {
+                Phase::Headers if error.is_connect() => format!(
+                    "timed out connecting after {}s (connect timeout)",
+                    CONNECT_TIMEOUT.as_secs()
+                ),
+                Phase::Headers => {
+                    format!("timed out waiting for response headers after {idle}s (idle timeout)")
+                }
+                Phase::Stream => {
+                    format!("timed out waiting for stream data after {idle}s (idle timeout)")
+                }
+                Phase::Body => {
+                    format!("timed out reading the response body after {idle}s (idle timeout)")
+                }
+            },
+            retry_after_ms: None,
+        }
     }
 }
 
@@ -184,12 +236,31 @@ impl Model for OpenAiCompatible {
             .map_err(|error| self.transport(error, Phase::Headers))?;
         let status = response.status();
         if !status.is_success() {
-            let error = response.json::<Value>().await.unwrap_or_default();
+            let retry_after = retry_after_ms(response.headers().get(header::RETRY_AFTER));
+            let body = response
+                .text()
+                .await
+                .map_err(|error| self.transport(error, Phase::Body))?;
+            let error: Value = serde_json::from_str(&body).unwrap_or_default();
             let detail = error["error"]["message"].as_str().unwrap_or_default();
-            return Err(ModelError::Api(format!(
+            let classification = format!("{detail} {body}");
+            let message = format!(
                 "HTTP {status}: {}",
-                detail.chars().take(512).collect::<String>()
-            )));
+                if detail.is_empty() {
+                    body
+                } else {
+                    detail.to_owned()
+                }
+            );
+            return Err(provider_error(
+                Some(status.as_u16()),
+                if quota_error(&classification) {
+                    format!("{message} {classification}")
+                } else {
+                    message
+                },
+                retry_after,
+            ));
         }
 
         let is_sse = response
@@ -203,7 +274,7 @@ impl Model for OpenAiCompatible {
             // eventsource 把 reqwest 的错误包在 Transport 里，取出来才能判断是不是超时。
             while let Some(event) = stream.try_next().await.map_err(|error| match error {
                 EventStreamError::Transport(error) => self.transport(error, Phase::Stream),
-                other => ModelError::Request(other.to_string()),
+                other => ModelError::Response(other.to_string()),
             })? {
                 if event.data.trim() == "[DONE]" {
                     return reply.finish();
@@ -211,9 +282,10 @@ impl Model for OpenAiCompatible {
                 reply.push(&event.data, on_text)?;
             }
             if !reply.has_finished() {
-                return Err(ModelError::Response(
-                    "stream interrupted before completion".into(),
-                ));
+                return Err(ModelError::RetryableResponse {
+                    message: "stream interrupted before completion".into(),
+                    retry_after_ms: None,
+                });
             }
         } else {
             let text = response
@@ -231,6 +303,34 @@ mod tests {
     use super::*;
     use ahx_core::{ContentBlock, StopReason, ToolCall};
 
+    #[test]
+    fn retry_after_accepts_seconds_and_http_date() {
+        let seconds = retry_after_ms(Some(&HeaderValue::from_static("2")));
+        assert_eq!(seconds, Some(2_000));
+        let date = httpdate::fmt_http_date(std::time::SystemTime::now() + Duration::from_secs(3));
+        let header = HeaderValue::from_str(&date).unwrap();
+        assert!(retry_after_ms(Some(&header)).unwrap_or_default() >= 2_000);
+    }
+
+    #[test]
+    fn status_and_quota_classification_are_not_stringly_at_agent_layer() {
+        assert!(matches!(
+            provider_error(Some(503), "temporary".into(), Some(12)),
+            ModelError::RetryableApi {
+                status: Some(503),
+                retry_after_ms: Some(12),
+                ..
+            }
+        ));
+        assert!(matches!(
+            provider_error(Some(429), "insufficient_quota".into(), None),
+            ModelError::Api(_)
+        ));
+        assert!(matches!(
+            provider_error(Some(401), "no".into(), None),
+            ModelError::Api(_)
+        ));
+    }
     #[test]
     fn request_wire_shape_preserves_block_order_and_omits_tool_details_and_error_flag() {
         let model = OpenAiCompatible::new(OpenAiConfig {

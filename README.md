@@ -128,6 +128,18 @@ provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示
 
 `timeout_seconds` 是空闲超时，不是总时限：等响应头的最长时间，以及流式响应相邻两段数据之间的最长间隔。只要数据还在来，长回复和推理模型就不会被切断。默认 300 秒，同 Pi 的 `httpIdleTimeoutMs`；取值 1–3600，优先级为模型、provider、顶层，`--timeout-seconds` / `AHX_TIMEOUT_SECONDS` 可覆盖。连接超时固定 30 秒，地址不通时不必等满空闲超时。超时的报错写明是哪一种、多少秒，例如 `timed out waiting for stream data after 300s (idle timeout)`。
 
+模型请求失败时，Agent 默认按 Pi 的规则自动重试 transient 错误：最多 3 次，初始等待 2 秒，按 2 倍指数退避，单次最多 60 秒。失败 assistant 会保留在日志中，但不会进入下一次请求的上下文。可用 `[retry]` 调整：
+
+```toml
+[retry]
+enabled = true
+max_retries = 3
+base_delay_ms = 2000
+max_delay_ms = 60000
+```
+
+HTTP 429、500、502、503、504、520、524、525、网络错误、流中断和超时可重试；认证、参数、额度/账单耗尽和上下文溢出不会重试。服务端的 `Retry-After` 会与指数退避取较大值，但仍受 `max_delay_ms` 限制。重试等待可被 Esc 或 SIGINT 取消；全屏界面显示状态，打印模式写 stderr，JSON 模式发 `auto_retry_start` / `auto_retry_end` 事件。
+
 `default_tools` 对应 Pi 的 `defaultTools`，决定启动时的默认工具选择：
 
 - 普通名字（也可以是 `*` 模式）组成选择，取代内置默认 `read`、`ls`、`grep`；随后 `+名字` / `-名字` 按顺序增删，例如 `["ls", "+write"]` 得到 `ls`、`write`。

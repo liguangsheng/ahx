@@ -27,6 +27,25 @@ impl App {
     pub(crate) fn apply_event(&mut self, event: AgentEvent) {
         match event {
             AgentEvent::AssistantStarted | AgentEvent::ModelThinking { .. } => {}
+            AgentEvent::RetryStarted {
+                attempt,
+                max_attempts,
+                delay_ms,
+                error_message,
+            } => {
+                self.notify(format!(
+                    "重试 {attempt}/{max_attempts}：{delay_ms} ms 后重试：{error_message}"
+                ));
+            }
+            AgentEvent::RetryFinished { .. } => {
+                if self
+                    .toast
+                    .as_ref()
+                    .is_some_and(|(message, _)| message.starts_with("重试"))
+                {
+                    self.toast = None;
+                }
+            }
             AgentEvent::TextDelta(text) => {
                 let index = match self.streaming_line {
                     Some(index) => index,

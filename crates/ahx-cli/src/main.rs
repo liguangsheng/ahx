@@ -275,6 +275,22 @@ async fn run_print(options: StartupOptions, messages: Vec<String>) -> Result<Exi
     for prompt in messages {
         let mut assistant_text = String::new();
         let (result, was_interrupted) = run_turn_with_interrupt(&mut agent, &prompt, |event| {
+            match &event {
+                AgentEvent::RetryStarted {
+                    attempt,
+                    max_attempts,
+                    delay_ms,
+                    error_message,
+                } => eprintln!(
+                    "重试 {attempt}/{max_attempts}：{delay_ms} ms 后重试：{error_message}"
+                ),
+                AgentEvent::RetryFinished {
+                    success: false,
+                    final_error: Some(error),
+                    ..
+                } => eprintln!("重试结束：{error}"),
+                _ => {}
+            }
             if let AgentEvent::MessageAdded {
                 message: Message::Assistant(message),
             } = event
@@ -291,10 +307,12 @@ async fn run_print(options: StartupOptions, messages: Vec<String>) -> Result<Exi
             break;
         }
     }
-    if matches!(
-        end_reason,
-        TurnEndReason::Completed | TurnEndReason::Length | TurnEndReason::ToolRoundLimit
-    ) {
+    if !final_text.is_empty()
+        && matches!(
+            end_reason,
+            TurnEndReason::Completed | TurnEndReason::Length | TurnEndReason::ToolRoundLimit
+        )
+    {
         let mut stdout = io::stdout().lock();
         stdout.write_all(final_text.as_bytes())?;
         stdout.write_all(b"\n")?;

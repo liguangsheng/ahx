@@ -127,6 +127,33 @@ impl JsonEventEncoder {
                     "durationMs": (*duration_ms).min(u64::MAX as u128) as u64
                 })]
             }
+            AgentEvent::RetryStarted {
+                attempt,
+                max_attempts,
+                delay_ms,
+                error_message,
+            } => vec![json!({
+                "type": "auto_retry_start",
+                "attempt": attempt,
+                "maxAttempts": max_attempts,
+                "delayMs": delay_ms,
+                "errorMessage": error_message
+            })],
+            AgentEvent::RetryFinished {
+                success,
+                attempt,
+                final_error,
+            } => {
+                let mut event = json!({
+                    "type": "auto_retry_end",
+                    "success": success,
+                    "attempt": attempt
+                });
+                if let Some(error) = final_error {
+                    event["finalError"] = json!(error);
+                }
+                vec![event]
+            }
             AgentEvent::TurnFinished { .. } => Vec::new(),
         }
     }

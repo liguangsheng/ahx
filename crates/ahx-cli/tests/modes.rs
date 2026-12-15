@@ -185,6 +185,11 @@ fn print_length_error_and_tool_round_limit_have_distinct_exit_contracts() {
     assert!(String::from_utf8_lossy(&length.stderr).contains("长度上限"));
 
     let error_server = MockServer::start(Scenario::StreamError);
+    fs::write(
+        home.path().join("settings.toml"),
+        "[retry]\nenabled = false\n",
+    )
+    .unwrap();
     let error = invoke(
         &error_server,
         home.path(),
@@ -196,7 +201,7 @@ fn print_length_error_and_tool_round_limit_have_distinct_exit_contracts() {
     assert!(error.stdout.is_empty());
     assert!(String::from_utf8_lossy(&error.stderr).contains("stream interrupted"));
 
-    let limit_server = MockServer::start(Scenario::ToolRoundLimit);
+    let limit_server = MockServer::start(Scenario::ToolOnly);
     let limit = invoke(
         &limit_server,
         home.path(),
@@ -205,7 +210,7 @@ fn print_length_error_and_tool_round_limit_have_distinct_exit_contracts() {
         None,
     );
     assert_eq!(limit.status.code(), Some(1));
-    assert_eq!(limit.stdout, b"waiting\n");
+    assert_eq!(limit.stdout, b"");
     assert!(String::from_utf8_lossy(&limit.stderr).contains("工具轮数上限"));
 }
 
@@ -284,7 +289,7 @@ fn json_model_error_is_an_event_and_keeps_zero_exit_status() {
         assistant["message"]["errorMessage"]
             .as_str()
             .unwrap()
-            .contains("simulated failure")
+            .contains("temporarily unavailable")
     );
     assert_eq!(records.last().unwrap()["reason"], "error");
 }
@@ -379,4 +384,224 @@ fn sigint_cancels_print_turn_and_exits_nonzero() {
     assert_eq!(output.status.code(), Some(130));
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("已中断"));
+}
+
+#[test]
+fn retry_events_skip_failed_replies_and_reset_after_success() {
+    let server = MockServer::start(Scenario::Flaky503);
+    let (home, workspace) = layout();
+    fs::write(
+        home.path().join("settings.toml"),
+        "[retry]\nbase_delay_ms = 1\nmax_delay_ms = 10\nmax_retries = 3\n",
+    )
+    .unwrap();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--mode", "json", "retry me"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    assert_eq!(server.requests().len(), 3);
+    let records = output_json(&output.stdout);
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["type"] == "auto_retry_start")
+            .count(),
+        2
+    );
+    assert!(records.iter().any(|record| {
+        record["type"] == "auto_retry_end" && record["success"] == true && record["attempt"] == 2
+    }));
+    for request in &server.requests()[1..] {
+        assert!(
+            !request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| {
+                    message["role"] == "assistant" && message["stopReason"] == "error"
+                })
+        );
+    }
+
+    let print_server = MockServer::start(Scenario::Flaky503);
+    let print_output = invoke(
+        &print_server,
+        home.path(),
+        workspace.path(),
+        &["--print", "retry stderr"],
+        None,
+    );
+    assert_eq!(print_output.status.code(), Some(0));
+    assert_eq!(print_output.stdout, b"ok\n");
+    assert!(String::from_utf8_lossy(&print_output.stderr).contains("重试"));
+}
+
+#[test]
+fn stream_failure_is_retried_and_then_emits_final_error() {
+    let server = MockServer::start(Scenario::StreamError);
+    let (home, workspace) = layout();
+    fs::write(
+        home.path().join("settings.toml"),
+        "[retry]\nbase_delay_ms = 1\nmax_delay_ms = 2\nmax_retries = 2\n",
+    )
+    .unwrap();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--mode", "json", "stream"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(server.requests().len(), 3);
+    let records = output_json(&output.stdout);
+    assert_eq!(records.last().unwrap()["reason"], "error");
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["type"] == "auto_retry_start")
+            .count(),
+        2
+    );
+}
+#[test]
+fn retry_exhaustion_emits_final_error_after_configured_attempts() {
+    let server = MockServer::start(Scenario::Always503);
+    let (home, workspace) = layout();
+    fs::write(
+        home.path().join("settings.toml"),
+        "[retry]\nbase_delay_ms = 1\nmax_delay_ms = 2\nmax_retries = 3\n",
+    )
+    .unwrap();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--mode", "json", "never recovers"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(server.requests().len(), 4);
+    let records = output_json(&output.stdout);
+    assert_eq!(records.last().unwrap()["reason"], "error");
+    assert_eq!(
+        records
+            .iter()
+            .filter(|record| record["type"] == "auto_retry_start")
+            .count(),
+        3
+    );
+    assert!(records.iter().any(|record| {
+        record["type"] == "auto_retry_end"
+            && record["success"] == false
+            && record["finalError"].as_str().is_some()
+    }));
+}
+#[test]
+fn retry_policy_covers_disabled_auth_bad_request_and_quota() {
+    for scenario in [
+        Scenario::Unauthorized,
+        Scenario::BadRequest,
+        Scenario::Quota429,
+    ] {
+        let server = MockServer::start(scenario);
+        let (home, workspace) = layout();
+        fs::write(
+            home.path().join("settings.toml"),
+            "[retry]\nbase_delay_ms = 1\nmax_delay_ms = 2\nmax_retries = 3\n",
+        )
+        .unwrap();
+        let output = invoke(
+            &server,
+            home.path(),
+            workspace.path(),
+            &["--mode", "json", "fail"],
+            None,
+        );
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(server.requests().len(), 1);
+        assert!(
+            !output_json(&output.stdout)
+                .iter()
+                .any(|record| record["type"] == "auto_retry_start")
+        );
+    }
+
+    let server = MockServer::start(Scenario::Flaky503);
+    let (home, workspace) = layout();
+    fs::write(
+        home.path().join("settings.toml"),
+        "[retry]\nenabled = false\nbase_delay_ms = 1\nmax_delay_ms = 2\n",
+    )
+    .unwrap();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--mode", "json", "disabled"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(server.requests().len(), 1);
+    assert!(
+        !output_json(&output.stdout)
+            .iter()
+            .any(|record| record["type"] == "auto_retry_start")
+    );
+}
+
+#[test]
+fn ordinary_429_is_retryable_but_quota_429_is_not() {
+    let server = MockServer::start(Scenario::Rate429);
+    let (home, workspace) = layout();
+    fs::write(
+        home.path().join("settings.toml"),
+        "[retry]\nbase_delay_ms = 1\nmax_delay_ms = 2\nmax_retries = 1\n",
+    )
+    .unwrap();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--mode", "json", "rate"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(server.requests().len(), 2);
+    assert!(
+        output_json(&output.stdout)
+            .iter()
+            .any(|record| record["type"] == "auto_retry_start")
+    );
+}
+
+#[test]
+fn retry_after_delay_is_honored_and_capped_by_policy() {
+    let server = MockServer::start(Scenario::RetryAfter503);
+    let (home, workspace) = layout();
+    fs::write(
+        home.path().join("settings.toml"),
+        "[retry]\nbase_delay_ms = 1\nmax_delay_ms = 1100\nmax_retries = 1\n",
+    )
+    .unwrap();
+    let started = Instant::now();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--mode", "json", "retry-after"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert!(started.elapsed() >= Duration::from_millis(800));
+    let retry = output_json(&output.stdout)
+        .into_iter()
+        .find(|record| record["type"] == "auto_retry_start")
+        .unwrap();
+    assert!(retry["delayMs"].as_u64().unwrap() >= 1_000);
 }

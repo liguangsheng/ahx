@@ -16,8 +16,16 @@ pub enum Scenario {
     Success,
     Length,
     ApiError,
+    Flaky503,
+    Always503,
+    RetryAfter503,
+    Unauthorized,
+    BadRequest,
+    Quota429,
+    Rate429,
     StreamError,
     ToolRoundLimit,
+    ToolOnly,
     Hold,
 }
 
@@ -96,14 +104,38 @@ fn serve(
         }
         return;
     }
-    if matches!(scenario, Scenario::ApiError) {
-        let body = br#"{"error":{"message":"simulated failure"}}"#;
+    if matches!(
+        scenario,
+        Scenario::ApiError | Scenario::Unauthorized | Scenario::BadRequest
+    ) || matches!(scenario, Scenario::Flaky503 | Scenario::RetryAfter503) && request_index < 2
+        || matches!(scenario, Scenario::Rate429) && request_index < 1
+        || matches!(scenario, Scenario::Quota429)
+    {
+        let status = match scenario {
+            Scenario::Unauthorized => "401 Unauthorized",
+            Scenario::BadRequest => "400 Bad Request",
+            Scenario::Quota429 => "429 Too Many Requests",
+            Scenario::Rate429 => "429 Too Many Requests",
+            _ => "503 Service Unavailable",
+        };
+        let body = if matches!(scenario, Scenario::Unauthorized | Scenario::BadRequest) {
+            br#"{"error":{"message":"invalid parameter"}}"#.to_vec()
+        } else if matches!(scenario, Scenario::Quota429) {
+            br#"{"error":{"code":"insufficient_quota","message":"insufficient_quota"}}"#.to_vec()
+        } else {
+            br#"{"error":{"message":"temporarily unavailable"}}"#.to_vec()
+        };
         let _ = write!(
             stream,
-            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            if matches!(scenario, Scenario::RetryAfter503) {
+                "Retry-After: 1\r\n"
+            } else {
+                ""
+            },
             body.len()
         );
-        let _ = stream.write_all(body);
+        let _ = stream.write_all(&body);
         return;
     }
     let events = match scenario {
@@ -114,8 +146,25 @@ fn serve(
         Scenario::StreamError => vec![json!({
             "choices":[{"index":0,"delta":{"content":"partial"}}]
         })],
-        Scenario::ToolRoundLimit => vec![tool_call_event(request_index, "waiting")],
-        Scenario::Success | Scenario::ApiError | Scenario::Hold => {
+        Scenario::ToolRoundLimit | Scenario::ToolOnly => {
+            let text = if matches!(scenario, Scenario::ToolRoundLimit) {
+                "waiting"
+            } else {
+                ""
+            };
+            vec![tool_call_event(request_index, text)]
+        }
+        Scenario::Flaky503 | Scenario::RetryAfter503 | Scenario::Rate429 => vec![json!({
+            "choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}
+        })],
+        Scenario::Always503 => unreachable!("always 503 returns above"),
+        Scenario::Success
+        | Scenario::ApiError
+        | Scenario::Unauthorized
+        | Scenario::BadRequest
+        | Scenario::Quota429
+        | Scenario::Hold => {
             if request["messages"].as_array().unwrap().last().unwrap()["role"] == "tool" {
                 vec![json!({
                     "choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],

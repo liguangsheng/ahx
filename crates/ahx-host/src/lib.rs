@@ -172,6 +172,7 @@ pub async fn prepare(
             working_dir: workspace.clone(),
             max_tool_rounds: config.max_tool_rounds,
             temperature: config.temperature,
+            retry: config.retry,
         },
     );
     Ok(Some(PreparedHost {

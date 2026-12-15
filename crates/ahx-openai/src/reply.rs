@@ -11,6 +11,46 @@ struct Chunk {
     error: Option<Value>,
 }
 
+fn classify_api_error(error: &Value) -> ModelError {
+    let message = error["message"]
+        .as_str()
+        .unwrap_or("unknown error")
+        .to_owned();
+    let text = format!("{message} {error}").to_ascii_lowercase();
+    let quota = [
+        "insufficient_quota",
+        "quota exceeded",
+        "out of budget",
+        "billing",
+        "usage limit",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern));
+    if quota {
+        ModelError::Api(message)
+    } else if [
+        "overloaded",
+        "rate limit",
+        "rate_limit",
+        "too many requests",
+        "temporarily unavailable",
+        "server error",
+        "internal error",
+        "upstream",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern))
+    {
+        ModelError::RetryableApi {
+            message,
+            status: None,
+            retry_after_ms: None,
+        }
+    } else {
+        ModelError::Api(message)
+    }
+}
+
 #[derive(Default, Deserialize)]
 struct WireUsage {
     #[serde(default)]
@@ -84,9 +124,7 @@ impl Reply {
         let chunk: Chunk =
             serde_json::from_str(data).map_err(|error| ModelError::Response(error.to_string()))?;
         if let Some(error) = chunk.error {
-            return Err(ModelError::Api(
-                error["message"].as_str().unwrap_or("unknown error").into(),
-            ));
+            return Err(classify_api_error(&error));
         }
         if let Some(usage) = chunk.usage {
             self.usage = usage.into();
@@ -178,7 +216,17 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
+    #[test]
+    fn classifies_transient_and_quota_api_errors() {
+        let transient = classify_api_error(&json!({"message":"rate limit exceeded"}));
+        assert!(matches!(transient, ModelError::RetryableApi { .. }));
+        let quota = classify_api_error(&json!({"code":"insufficient_quota","message":"quota"}));
+        assert!(matches!(quota, ModelError::Api(_)));
+        let invalid = classify_api_error(&json!({"message":"invalid parameter"}));
+        assert!(matches!(invalid, ModelError::Api(_)));
+    }
     #[test]
     fn merges_text_and_preserves_tool_call_order() {
         let mut reply = Reply::default();

@@ -1,8 +1,8 @@
 use ahx_core::{
     Agent, AgentConfig, AgentEvent, AssistantMessage, CancellationToken, CompletionRequest,
-    ContentBlock, Message, Model, ModelError, Plugin, PluginManifest, RegistryError, StopReason,
-    TextSink, Tool, ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry,
-    TurnEndReason, Usage, async_trait,
+    ContentBlock, Message, Model, ModelError, Plugin, PluginManifest, RegistryError, RetryConfig,
+    StopReason, TextSink, Tool, ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput,
+    ToolRegistry, TurnEndReason, Usage, async_trait,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -461,6 +461,99 @@ async fn switching_model_keeps_committed_history() {
     assert!(matches!(&seen[2], Message::User(user) if user.content == "two"));
 }
 
+#[tokio::test]
+async fn retryable_model_errors_are_recorded_and_retried_in_place() {
+    let script = scripted(vec![
+        Err(ModelError::RetryableRequest {
+            message: "overloaded".into(),
+            retry_after_ms: None,
+        }),
+        Err(ModelError::RetryableRequest {
+            message: "server busy".into(),
+            retry_after_ms: None,
+        }),
+        Ok(response("recovered", vec![])),
+    ]);
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        ToolRegistry::new(),
+        AgentConfig {
+            retry: RetryConfig {
+                base_delay_ms: 1,
+                max_delay_ms: 10,
+                ..RetryConfig::default()
+            },
+            ..AgentConfig::default()
+        },
+    );
+    let mut events = Vec::new();
+    let result = agent
+        .run_turn("retry", CancellationToken::new(), |event| {
+            events.push(event)
+        })
+        .await;
+
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    assert_eq!(result.response, "recovered");
+    assert_eq!(script.lock().unwrap().requests.len(), 3);
+    assert_eq!(agent.history().len(), 4);
+    assert!(matches!(&agent.history()[1], Message::Assistant(message)
+        if message.stop_reason == StopReason::Error && message.error_message.as_deref() == Some("model request failed: overloaded")));
+    assert!(matches!(&agent.history()[2], Message::Assistant(message)
+        if message.error_message.as_deref() == Some("model request failed: server busy")));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::RetryStarted { .. }))
+            .count(),
+        2
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::RetryFinished {
+            success: true,
+            attempt: 2,
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
+async fn retry_wait_can_be_cancelled_without_an_extra_request() {
+    let script = scripted(vec![Err(ModelError::RetryableRequest {
+        message: "overloaded".into(),
+        retry_after_ms: None,
+    })]);
+    let cancellation = CancellationToken::new();
+    let to_cancel = cancellation.clone();
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        ToolRegistry::new(),
+        AgentConfig {
+            retry: RetryConfig {
+                base_delay_ms: 60_000,
+                ..RetryConfig::default()
+            },
+            ..AgentConfig::default()
+        },
+    );
+    let result = agent
+        .run_turn("cancel retry", cancellation, |event| {
+            if matches!(event, AgentEvent::RetryStarted { .. }) {
+                to_cancel.cancel();
+            }
+        })
+        .await;
+
+    assert_eq!(result.end_reason, TurnEndReason::Interrupted);
+    assert_eq!(script.lock().unwrap().requests.len(), 1);
+    assert!(agent.history().iter().any(|message| matches!(message,
+        Message::Assistant(assistant) if assistant.stop_reason == StopReason::Aborted)));
+}
 #[tokio::test]
 async fn failed_turn_records_user_and_error_with_streamed_text() {
     let script = scripted(vec![

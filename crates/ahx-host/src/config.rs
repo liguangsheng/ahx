@@ -1,4 +1,5 @@
 use crate::trust::DefaultTrust;
+use ahx_core::RetryConfig;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::{
@@ -38,6 +39,42 @@ pub(crate) struct Settings {
     /// 对应 Pi 的 defaultTools：普通名字取代内置默认，+名字 / -名字 按顺序增删；空列表全部禁用。
     pub(crate) default_tools: Option<Vec<String>>,
     pub(crate) no_motion: Option<bool>,
+    pub(crate) retry: RetrySettings,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub(crate) struct RetrySettings {
+    pub(crate) enabled: bool,
+    pub(crate) max_retries: usize,
+    pub(crate) base_delay_ms: u64,
+    pub(crate) max_delay_ms: u64,
+}
+
+impl Default for RetrySettings {
+    fn default() -> Self {
+        let retry = RetryConfig::default();
+        Self {
+            enabled: retry.enabled,
+            max_retries: retry.max_retries,
+            base_delay_ms: retry.base_delay_ms,
+            max_delay_ms: retry.max_delay_ms,
+        }
+    }
+}
+
+impl RetrySettings {
+    fn resolve(&self) -> Result<RetryConfig> {
+        if self.base_delay_ms > self.max_delay_ms && self.max_delay_ms != 0 {
+            bail!("settings: retry.base_delay_ms 不能超过 retry.max_delay_ms");
+        }
+        Ok(RetryConfig {
+            enabled: self.enabled,
+            max_retries: self.max_retries,
+            base_delay_ms: self.base_delay_ms,
+            max_delay_ms: self.max_delay_ms,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -99,6 +136,7 @@ pub(crate) struct Config {
     pub(crate) allow_write: bool,
     pub(crate) default_tools: Option<Vec<String>>,
     pub(crate) no_motion: bool,
+    pub(crate) retry: RetryConfig,
 }
 
 impl Settings {
@@ -206,6 +244,7 @@ impl Settings {
             .or(self.temperature);
         let allow_write = overrides.allow_write.or(self.allow_write).unwrap_or(false);
         let no_motion = overrides.no_motion.or(self.no_motion).unwrap_or(false);
+        let retry = self.retry.resolve()?;
 
         if self.system.is_some() {
             bail!(
@@ -248,6 +287,7 @@ impl Settings {
             allow_write,
             default_tools: self.default_tools.clone(),
             no_motion,
+            retry,
         })
     }
 }
@@ -514,6 +554,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn retry_settings_use_pi_defaults_and_parse_nested_table() {
+        let defaults = Settings::default().resolve(Overrides::default()).unwrap();
+        assert_eq!(defaults.retry, RetryConfig::default());
+        let settings: Settings = toml::from_str(
+            r#"
+            [retry]
+            enabled = false
+            max_retries = 5
+            base_delay_ms = 7
+            max_delay_ms = 19
+            "#,
+        )
+        .unwrap();
+        let config = settings.resolve(Overrides::default()).unwrap();
+        assert!(!config.retry.enabled);
+        assert_eq!(config.retry.max_retries, 5);
+        assert_eq!(config.retry.base_delay_ms, 7);
+        assert_eq!(config.retry.max_delay_ms, 19);
+    }
     #[test]
     fn default_project_trust_follows_pi_values() {
         let ask = Settings::default().resolve(Overrides::default()).unwrap();

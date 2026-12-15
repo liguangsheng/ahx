@@ -85,6 +85,23 @@ fn interrupted_stream_card_is_reconstructed_from_the_assistant_message() {
 }
 
 #[test]
+fn retry_status_is_visible_and_cleared_after_retry_finishes() {
+    let mut app = test_support::app();
+    app.apply_event(AgentEvent::RetryStarted {
+        attempt: 1,
+        max_attempts: 3,
+        delay_ms: 25,
+        error_message: "temporary failure".into(),
+    });
+    assert!(app.toast.as_ref().unwrap().0.contains("重试 1/3"));
+    app.apply_event(AgentEvent::RetryFinished {
+        success: true,
+        attempt: 1,
+        final_error: None,
+    });
+    assert!(app.toast.is_none());
+}
+#[test]
 fn turn_end_reason_uses_the_existing_system_card() {
     let mut app = test_support::app();
     app.apply_event(AgentEvent::TurnFinished {

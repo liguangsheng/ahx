@@ -96,6 +96,25 @@ pub struct CompletionRequest<'a> {
     pub temperature: Option<f32>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetryConfig {
+    pub enabled: bool,
+    pub max_retries: usize,
+    pub base_delay_ms: u64,
+    pub max_delay_ms: u64,
+}
+
+impl Default for RetryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_retries: 3,
+            base_delay_ms: 2_000,
+            max_delay_ms: 60_000,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AgentConfig {
     pub system_prompt: String,
@@ -104,6 +123,7 @@ pub struct AgentConfig {
     pub working_dir: PathBuf,
     pub max_tool_rounds: usize,
     pub temperature: Option<f32>,
+    pub retry: RetryConfig,
 }
 
 impl Default for AgentConfig {
@@ -116,6 +136,7 @@ impl Default for AgentConfig {
             working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             max_tool_rounds: 8,
             temperature: None,
+            retry: RetryConfig::default(),
         }
     }
 }
@@ -138,6 +159,17 @@ pub enum TurnEndReason {
 #[derive(Clone, Debug)]
 pub enum AgentEvent {
     AssistantStarted,
+    RetryStarted {
+        attempt: usize,
+        max_attempts: usize,
+        delay_ms: u64,
+        error_message: String,
+    },
+    RetryFinished {
+        success: bool,
+        attempt: usize,
+        final_error: Option<String>,
+    },
     ModelThinking {
         round: usize,
     },

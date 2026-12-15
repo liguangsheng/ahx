@@ -4,7 +4,7 @@ use crate::{
     TurnEndReason, TurnResult, Usage, UserMessage,
 };
 use std::collections::HashSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 pub struct Agent {
@@ -94,58 +94,119 @@ impl Agent {
         );
 
         for round in 0..=self.config.max_tool_rounds {
-            emit(AgentEvent::AssistantStarted);
-            emit(AgentEvent::ModelThinking { round: round + 1 });
-            let context = crate::project_context(&self.history);
-            let request = CompletionRequest {
-                system_prompt: &self.system_prompt,
-                messages: &context,
-                tools: self.tools.definitions(),
-                temperature: self.config.temperature,
-            };
-            let mut streamed_text = String::new();
-            let mut on_text = |text: &str| {
-                streamed_text.push_str(text);
-                emit(AgentEvent::TextDelta(text.to_owned()));
-            };
-            let response = tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => None,
-                response = self.model.complete(request, &mut on_text) => Some(response),
-            };
-            let Some(response) = response else {
-                self.append_message(
-                    Message::Assistant(aborted_assistant(streamed_text.clone())),
-                    &mut emit,
-                );
-                return finish_turn(
-                    streamed_text,
-                    usage,
-                    round + 1,
-                    TurnEndReason::Interrupted,
-                    &mut emit,
-                );
-            };
-            let mut message = match response {
-                Ok(message) => message,
-                Err(error) => {
-                    let error_text = error.to_string();
+            let mut retry_attempt = 0;
+            let mut message = loop {
+                emit(AgentEvent::AssistantStarted);
+                emit(AgentEvent::ModelThinking { round: round + 1 });
+                let context = crate::project_context(&self.history);
+                let request = CompletionRequest {
+                    system_prompt: &self.system_prompt,
+                    messages: &context,
+                    tools: self.tools.definitions(),
+                    temperature: self.config.temperature,
+                };
+                let mut streamed_text = String::new();
+                let mut on_text = |text: &str| {
+                    streamed_text.push_str(text);
+                    emit(AgentEvent::TextDelta(text.to_owned()));
+                };
+                let response = tokio::select! {
+                    biased;
+                    _ = cancellation.cancelled() => None,
+                    response = self.model.complete(request, &mut on_text) => Some(response),
+                };
+                let Some(response) = response else {
                     self.append_message(
-                        Message::Assistant(error_assistant(streamed_text, error_text.clone())),
+                        Message::Assistant(aborted_assistant(streamed_text.clone())),
                         &mut emit,
                     );
+                    if retry_attempt > 0 {
+                        emit(AgentEvent::RetryFinished {
+                            success: false,
+                            attempt: retry_attempt,
+                            final_error: Some("Retry cancelled".into()),
+                        });
+                    }
                     return finish_turn(
-                        String::new(),
+                        streamed_text,
                         usage,
                         round + 1,
-                        TurnEndReason::Error {
-                            message: error_text,
-                        },
+                        TurnEndReason::Interrupted,
                         &mut emit,
                     );
+                };
+                match response {
+                    Ok(message) => break message,
+                    Err(error) => {
+                        let error_text = error.to_string();
+                        let retry_info = error.retry_info();
+                        self.append_message(
+                            Message::Assistant(error_assistant(streamed_text, error_text.clone())),
+                            &mut emit,
+                        );
+                        let can_retry = retry_info.is_some()
+                            && self.config.retry.enabled
+                            && retry_attempt < self.config.retry.max_retries;
+                        if !can_retry {
+                            if retry_attempt > 0 {
+                                emit(AgentEvent::RetryFinished {
+                                    success: false,
+                                    attempt: retry_attempt,
+                                    final_error: Some(error_text.clone()),
+                                });
+                            }
+                            return finish_turn(
+                                String::new(),
+                                usage,
+                                round + 1,
+                                TurnEndReason::Error {
+                                    message: error_text,
+                                },
+                                &mut emit,
+                            );
+                        }
+
+                        let next_attempt = retry_attempt + 1;
+                        let delay_ms = retry_delay(
+                            &self.config.retry,
+                            next_attempt,
+                            retry_info.and_then(|info| info.retry_after_ms),
+                        );
+                        emit(AgentEvent::RetryStarted {
+                            attempt: next_attempt,
+                            max_attempts: self.config.retry.max_retries,
+                            delay_ms,
+                            error_message: error_text,
+                        });
+                        let delay = tokio::time::sleep(Duration::from_millis(delay_ms));
+                        tokio::pin!(delay);
+                        tokio::select! {
+                            biased;
+                            _ = cancellation.cancelled() => {
+                                self.append_message(
+                                    Message::Assistant(aborted_assistant(String::new())),
+                                    &mut emit,
+                                );
+                                emit(AgentEvent::RetryFinished {
+                                    success: false,
+                                    attempt: next_attempt,
+                                    final_error: Some("Retry cancelled".into()),
+                                });
+                                return finish_turn(
+                                    String::new(),
+                                    usage,
+                                    round + 1,
+                                    TurnEndReason::Interrupted,
+                                    &mut emit,
+                                );
+                            }
+                            _ = &mut delay => {}
+                        }
+                        retry_attempt = next_attempt;
+                        continue;
+                    }
                 }
             };
-
             if message.stop_reason == StopReason::Error {
                 let error = message
                     .error_message
@@ -154,6 +215,13 @@ impl Agent {
                 message.error_message = Some(error.clone());
                 let text = message.text();
                 self.append_message(Message::Assistant(message), &mut emit);
+                if retry_attempt > 0 {
+                    emit(AgentEvent::RetryFinished {
+                        success: false,
+                        attempt: retry_attempt,
+                        final_error: Some(error.clone()),
+                    });
+                }
                 return finish_turn(
                     text,
                     usage,
@@ -168,6 +236,13 @@ impl Agent {
                 message.error_message = Some(error_text.clone());
                 let text = message.text();
                 self.append_message(Message::Assistant(message), &mut emit);
+                if retry_attempt > 0 {
+                    emit(AgentEvent::RetryFinished {
+                        success: false,
+                        attempt: retry_attempt,
+                        final_error: Some(error_text.clone()),
+                    });
+                }
                 return finish_turn(
                     text,
                     usage,
@@ -186,6 +261,13 @@ impl Agent {
             let stop_reason = message.stop_reason;
             let calls: Vec<_> = message.tool_calls().cloned().collect();
             self.append_message(Message::Assistant(message), &mut emit);
+            if retry_attempt > 0 {
+                emit(AgentEvent::RetryFinished {
+                    success: true,
+                    attempt: retry_attempt,
+                    final_error: None,
+                });
+            }
 
             if stop_reason == StopReason::Length {
                 return finish_turn(text, usage, round + 1, TurnEndReason::Length, &mut emit);
@@ -367,6 +449,15 @@ impl Agent {
             cancelled,
         });
     }
+}
+
+fn retry_delay(config: &crate::RetryConfig, attempt: usize, retry_after_ms: Option<u64>) -> u64 {
+    let shift = attempt.saturating_sub(1).min(63) as u32;
+    let exponential = config
+        .base_delay_ms
+        .saturating_mul(1_u64.checked_shl(shift).unwrap_or(u64::MAX));
+    let requested = exponential.max(retry_after_ms.unwrap_or_default());
+    requested.min(config.max_delay_ms)
 }
 
 fn finish_turn(
