@@ -50,7 +50,7 @@ fn piped_input_is_prepended_and_messages_share_history() {
         Some(b"piped prefix"),
     );
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"ok");
+    assert_eq!(output.stdout, b"ok\n");
     assert!(
         output.stderr.is_empty(),
         "{}",
@@ -79,7 +79,7 @@ fn redirected_stdout_selects_print_without_print_flag() {
         None,
     );
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(output.stdout, b"ok");
+    assert_eq!(output.stdout, b"ok\n");
     assert!(output.stderr.is_empty());
     assert_eq!(last_user(&server.requests()[0]), "-look");
 }
@@ -181,10 +181,10 @@ fn print_length_error_and_tool_round_limit_have_distinct_exit_contracts() {
         None,
     );
     assert_eq!(length.status.code(), Some(1));
-    assert_eq!(length.stdout, b"partial");
+    assert_eq!(length.stdout, b"partial\n");
     assert!(String::from_utf8_lossy(&length.stderr).contains("长度上限"));
 
-    let error_server = MockServer::start(Scenario::ApiError);
+    let error_server = MockServer::start(Scenario::StreamError);
     let error = invoke(
         &error_server,
         home.path(),
@@ -194,7 +194,7 @@ fn print_length_error_and_tool_round_limit_have_distinct_exit_contracts() {
     );
     assert_eq!(error.status.code(), Some(1));
     assert!(error.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&error.stderr).contains("simulated failure"));
+    assert!(String::from_utf8_lossy(&error.stderr).contains("stream interrupted"));
 
     let limit_server = MockServer::start(Scenario::ToolRoundLimit);
     let limit = invoke(
@@ -205,7 +205,7 @@ fn print_length_error_and_tool_round_limit_have_distinct_exit_contracts() {
         None,
     );
     assert_eq!(limit.status.code(), Some(1));
-    assert_eq!(limit.stdout, b"waiting");
+    assert_eq!(limit.stdout, b"waiting\n");
     assert!(String::from_utf8_lossy(&limit.stderr).contains("工具轮数上限"));
 }
 
@@ -337,7 +337,7 @@ fn noninteractive_trust_uses_flags_saved_choice_and_default_policy() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(output.stdout, b"ok");
+        assert_eq!(output.stdout, b"ok\n");
         let system = &server.requests()[0]["messages"][0]["content"];
         assert_eq!(
             system.as_str().unwrap().contains("PROJECT-TRUST-MARKER"),
@@ -377,5 +377,6 @@ fn sigint_cancels_print_turn_and_exits_nonzero() {
     );
     let output = child.wait_with_output().unwrap();
     assert_eq!(output.status.code(), Some(130));
+    assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("已中断"));
 }

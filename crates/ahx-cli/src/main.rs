@@ -291,9 +291,15 @@ async fn run_print(options: StartupOptions, messages: Vec<String>) -> Result<Exi
             break;
         }
     }
-    let mut stdout = io::stdout().lock();
-    stdout.write_all(final_text.as_bytes())?;
-    stdout.flush()?;
+    if matches!(
+        end_reason,
+        TurnEndReason::Completed | TurnEndReason::Length | TurnEndReason::ToolRoundLimit
+    ) {
+        let mut stdout = io::stdout().lock();
+        stdout.write_all(final_text.as_bytes())?;
+        stdout.write_all(b"\n")?;
+        stdout.flush()?;
+    }
     Ok(print_exit_code(&end_reason, interrupted))
 }
 

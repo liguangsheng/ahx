@@ -16,6 +16,7 @@ pub enum Scenario {
     Success,
     Length,
     ApiError,
+    StreamError,
     ToolRoundLimit,
     Hold,
 }
@@ -110,6 +111,9 @@ fn serve(
             "choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"length"}],
             "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}
         })],
+        Scenario::StreamError => vec![json!({
+            "choices":[{"index":0,"delta":{"content":"partial"}}]
+        })],
         Scenario::ToolRoundLimit => vec![tool_call_event(request_index, "waiting")],
         Scenario::Success | Scenario::ApiError | Scenario::Hold => {
             if request["messages"].as_array().unwrap().last().unwrap()["role"] == "tool" {
@@ -128,7 +132,9 @@ fn serve(
         body.push_str(&event.to_string());
         body.push_str("\n\n");
     }
-    body.push_str("data: [DONE]\n\n");
+    if !matches!(scenario, Scenario::StreamError) {
+        body.push_str("data: [DONE]\n\n");
+    }
     let _ = write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
