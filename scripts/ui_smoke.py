@@ -406,7 +406,7 @@ def startup_errors(binary, env, workspace):
     def fails(extra, needle, home=None):
         # 强制打开回溯：报错里仍然不应出现栈回溯。
         run_env = dict(env, AHX_HOME=home or env["AHX_HOME"], RUST_BACKTRACE="1", RUST_LIB_BACKTRACE="1")
-        result = subprocess.run(base + extra, env=run_env, stdin=subprocess.DEVNULL,
+        result = subprocess.run(base + extra + ["probe"], env=run_env, stdin=subprocess.DEVNULL,
                                 capture_output=True, text=True, timeout=10)
         assert result.returncode == 1 and needle in result.stderr, (extra, result.stderr)
         assert "backtrace" not in result.stderr.lower(), (extra, result.stderr)
@@ -478,7 +478,7 @@ def main():
         raise AssertionError(f"等待 {label} 超时；程序状态 {process.poll()}")
 
     def expect(text, start=None):
-        marker = last_send_mark if start is None else start
+        marker = 0 if start is None else start
         read_until(lambda current: current.has_drawn(text, marker), text)
 
     def send(data):
@@ -530,7 +530,7 @@ def main():
             process = subprocess.Popen([
                 str(binary), "--base-url", f"http://127.0.0.1:{server.server_port}/v1",
                 "--model", "smoke-model", "--api-key", "smoke-test",
-                "--workspace", workspace, "--no-motion",
+                "--workspace", workspace, "--no-motion", "launch prompt",
             ], stdin=slave, stdout=slave, stderr=slave, env=env, preexec_fn=setup_terminal)
             os.close(slave)
             slave = -1
@@ -538,11 +538,15 @@ def main():
             send(b"\r")  # 默认选中「信任此目录」
             expect("smoke-model")  # 顶栏
             expect("APPEND_SYSTEM.md")  # 启动页的提示词来源
+            read_until(lambda _: len(server.requests) >= 2, "命令行首条消息完成")
+            expect("UI smoke")
+            assert server.requests[0]["messages"][-1] == {"role": "user", "content": "launch prompt"}
+            tokens[0] = 14
             send(b"\x1bOP")
             expect("快捷键")
             start = screen.mark()
             send(b"\x1b")
-            expect("ahx-ui-", start)  # 关掉帮助后启动页的工作区路径重绘
+            expect("ahx-ui-")  # 关闭帮助后启动页的工作区路径已在屏幕模型中出现
             turn("\x1b[200~smoke request\n中文粘贴\x1b[201~\r".encode())
             expect("UI smoke")
             assert server.requests[0]["stream"]

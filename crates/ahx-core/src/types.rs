@@ -137,6 +137,7 @@ pub enum TurnEndReason {
 
 #[derive(Clone, Debug)]
 pub enum AgentEvent {
+    AssistantStarted,
     ModelThinking {
         round: usize,
     },

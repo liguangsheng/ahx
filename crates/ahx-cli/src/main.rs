@@ -7,15 +7,32 @@ mod terminal;
 mod test_support;
 mod ui;
 
-use ahx_host::{PromptSource, PromptSourceKind, StartupOptions, prepare};
-use anyhow::Result;
+use ahx_host::{
+    Agent, AgentEvent, CancellationToken, JsonEventEncoder, Message, PromptSource,
+    PromptSourceKind, StartupOptions, TrustDecider, TrustDecision, TrustPrompt, TurnEndReason,
+    agent_end, agent_start, prepare, session_header,
+};
+use anyhow::{Context, Result, bail};
 use app::App;
-use clap::{CommandFactory, FromArgMatches, Parser, parser::ValueSource};
+use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum, parser::ValueSource};
 use crossterm::event::EventStream;
 use futures::StreamExt;
-use std::{path::PathBuf, process::ExitCode, time::Duration};
+use serde_json::Value;
+use std::{
+    io::{self, BufWriter, IsTerminal, Read, Write},
+    path::PathBuf,
+    process::ExitCode,
+    time::Duration,
+};
 use terminal::Session;
 use tokio::time::{Instant, sleep_until};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+enum OutputMode {
+    #[default]
+    Text,
+    Json,
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -96,14 +113,17 @@ struct Args {
     no_motion: bool,
     #[arg(long, env = "AHX_CONFIG", help = "Use a specific settings.toml")]
     config: Option<PathBuf>,
+    #[arg(short = 'p', long, help = "Print the final assistant reply and exit")]
+    print: bool,
+    #[arg(long, value_enum, default_value = "text", value_name = "MODE")]
+    mode: OutputMode,
+    #[arg(value_name = "MESSAGE", num_args = 0..)]
+    messages: Vec<String>,
 }
 
-/// 出错时只打印报错和原因链，例如 "解析设置文件 … 失败: TOML parse error …"，退出码 1。
-/// 运行时用 Debug 格式打印返回的错误，开了 RUST_BACKTRACE 会附上栈回溯；回溯只留给 panic。
-/// run 返回时终端会话已经恢复，报错打印在普通屏幕上。
 fn main() -> ExitCode {
     match run() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             eprintln!("Error: {error:#}");
             ExitCode::FAILURE
@@ -112,11 +132,32 @@ fn main() -> ExitCode {
 }
 
 #[tokio::main]
-async fn run() -> Result<()> {
+async fn run() -> Result<ExitCode> {
     let matches = Args::command().get_matches();
     let args = Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     let (allow_write, allow_write_by_default) =
         write_layers(args.allow_write, matches.value_source("allow_write"));
+    let stdin = io::stdin();
+    let stdin_is_terminal = stdin.is_terminal();
+    let mode = choose_mode(
+        args.print,
+        args.mode,
+        stdin_is_terminal,
+        io::stdout().is_terminal(),
+    );
+    let piped_input = if stdin_is_terminal {
+        None
+    } else {
+        let mut input = String::new();
+        (&stdin)
+            .read_to_string(&mut input)
+            .context("读取 stdin 失败")?;
+        (!input.is_empty()).then_some(input)
+    };
+    let messages = merge_messages(piped_input, args.messages);
+    if mode != InterfaceMode::Tui && messages.is_empty() {
+        bail!("打印和 JSON 模式需要消息参数或 stdin 输入");
+    }
     let options = StartupOptions {
         config_path: args.config,
         provider: args.provider,
@@ -142,9 +183,65 @@ async fn run() -> Result<()> {
         no_tools: args.no_tools,
         no_motion: args.no_motion.then_some(true),
     };
+    match mode {
+        InterfaceMode::Tui => run_tui(options, messages).await,
+        InterfaceMode::Print => run_print(options, messages).await,
+        InterfaceMode::Json => run_json(options, messages).await,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InterfaceMode {
+    Tui,
+    Print,
+    Json,
+}
+
+fn choose_mode(
+    print: bool,
+    mode: OutputMode,
+    stdin_is_terminal: bool,
+    stdout_is_terminal: bool,
+) -> InterfaceMode {
+    if mode == OutputMode::Json {
+        InterfaceMode::Json
+    } else if print || !stdin_is_terminal || !stdout_is_terminal {
+        InterfaceMode::Print
+    } else {
+        InterfaceMode::Tui
+    }
+}
+
+fn merge_messages(piped: Option<String>, mut messages: Vec<String>) -> Vec<String> {
+    let Some(piped) = piped else {
+        return messages;
+    };
+    if messages.is_empty() {
+        return vec![piped];
+    }
+    let first = messages.remove(0);
+    messages.insert(0, format!("{piped}\n\n{first}"));
+    messages
+}
+
+struct NonInteractiveTrust;
+
+#[ahx_host::async_trait]
+impl TrustDecider for NonInteractiveTrust {
+    async fn decide(&mut self, _: TrustPrompt) -> Result<TrustDecision> {
+        Ok(TrustDecision::Skip)
+    }
+}
+
+async fn prepare_noninteractive(options: StartupOptions) -> Result<Option<ahx_host::PreparedHost>> {
+    let mut trust = NonInteractiveTrust;
+    prepare(options, &mut trust).await
+}
+
+async fn run_tui(options: StartupOptions, messages: Vec<String>) -> Result<ExitCode> {
     let mut trust_dialog = startup::TrustDialog::default();
     let Some(prepared) = prepare(options, &mut trust_dialog).await? else {
-        return Ok(());
+        return Ok(ExitCode::SUCCESS);
     };
     let (mut session, mut input) = trust_dialog.into_session()?;
     let mut app = App::new(prepared.agent, prepared.workspace, prepared.no_motion);
@@ -156,17 +253,162 @@ async fn run() -> Result<()> {
     app.catalog = prepared.catalog;
     app.current_model = prepared.current_model;
     if !prepared.skipped_prompt_files.is_empty() {
-        let names: Vec<_> = prepared
-            .skipped_prompt_files
-            .iter()
-            .filter_map(|path| path.file_name())
-            .map(|name| name.to_string_lossy())
-            .collect();
-        app.notify(format!("未信任：已跳过 .ahx/{}", names.join("、")));
+        app.notify(skipped_prompt_message(&prepared.skipped_prompt_files));
     }
+    app.set_initial_prompts(messages);
+    app.start_next_initial_prompt();
     let result = run_loop(&mut session, &mut app, &mut input).await;
     app.shutdown().await;
-    result
+    result?;
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn run_print(options: StartupOptions, messages: Vec<String>) -> Result<ExitCode> {
+    let Some(prepared) = prepare_noninteractive(options).await? else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    warn_skipped_prompts(&prepared.skipped_prompt_files);
+    let mut agent = prepared.agent;
+    let mut final_text = String::new();
+    let mut end_reason = TurnEndReason::Completed;
+    let mut interrupted = false;
+    for prompt in messages {
+        let mut assistant_text = String::new();
+        let (result, was_interrupted) = run_turn_with_interrupt(&mut agent, &prompt, |event| {
+            if let AgentEvent::MessageAdded {
+                message: Message::Assistant(message),
+            } = event
+            {
+                assistant_text = message.text();
+            }
+        })
+        .await?;
+        final_text = assistant_text;
+        end_reason = result.end_reason;
+        if was_interrupted {
+            interrupted = true;
+            end_reason = TurnEndReason::Interrupted;
+            break;
+        }
+    }
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(final_text.as_bytes())?;
+    stdout.flush()?;
+    Ok(print_exit_code(&end_reason, interrupted))
+}
+
+async fn run_json(options: StartupOptions, messages: Vec<String>) -> Result<ExitCode> {
+    let Some(prepared) = prepare_noninteractive(options).await? else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    warn_skipped_prompts(&prepared.skipped_prompt_files);
+    let mut agent = prepared.agent;
+    let cwd = prepared.workspace.display().to_string();
+    let mut stdout = BufWriter::new(io::stdout());
+    write_json_line(&mut stdout, &session_header(agent.session_id(), &cwd))?;
+    write_json_line(&mut stdout, &agent_start())?;
+
+    let mut encoder = JsonEventEncoder::default();
+    let mut end_reason = TurnEndReason::Completed;
+    let mut interrupted = false;
+    for prompt in messages {
+        let mut output_error = None;
+        let (result, was_interrupted) = run_turn_with_interrupt(&mut agent, &prompt, |event| {
+            if output_error.is_some() {
+                return;
+            }
+            for record in encoder.event(&event) {
+                if let Err(error) = write_json_line(&mut stdout, &record) {
+                    output_error = Some(error);
+                    break;
+                }
+            }
+        })
+        .await?;
+        if let Some(error) = output_error {
+            return Err(error);
+        }
+        end_reason = result.end_reason;
+        if was_interrupted {
+            interrupted = true;
+            end_reason = TurnEndReason::Interrupted;
+            break;
+        }
+    }
+    write_json_line(&mut stdout, &agent_end(&end_reason))?;
+    stdout.flush()?;
+    Ok(if interrupted {
+        ExitCode::from(130)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+async fn run_turn_with_interrupt(
+    agent: &mut Agent,
+    prompt: &str,
+    emit: impl FnMut(AgentEvent) + Send,
+) -> Result<(ahx_host::TurnResult, bool)> {
+    let cancellation = CancellationToken::new();
+    let turn = agent.run_turn(prompt, cancellation.clone(), emit);
+    tokio::pin!(turn);
+    tokio::select! {
+        biased;
+        signal = tokio::signal::ctrl_c() => {
+            signal.context("监听 SIGINT 失败")?;
+            cancellation.cancel();
+            Ok((turn.await, true))
+        }
+        result = &mut turn => Ok((result, false)),
+    }
+}
+
+fn print_exit_code(reason: &TurnEndReason, interrupted: bool) -> ExitCode {
+    if interrupted {
+        eprintln!("已中断");
+        return ExitCode::from(130);
+    }
+    match reason {
+        TurnEndReason::Completed => ExitCode::SUCCESS,
+        TurnEndReason::Error { message } => {
+            eprintln!("Error: {message}");
+            ExitCode::FAILURE
+        }
+        TurnEndReason::Length => {
+            eprintln!("Warning: 回复达到长度上限，输出为部分内容");
+            ExitCode::FAILURE
+        }
+        TurnEndReason::ToolRoundLimit => {
+            eprintln!("Warning: 达到工具轮数上限，本轮未完成");
+            ExitCode::FAILURE
+        }
+        TurnEndReason::Interrupted => {
+            eprintln!("已中断");
+            ExitCode::from(130)
+        }
+    }
+}
+
+fn warn_skipped_prompts(files: &[PathBuf]) {
+    if !files.is_empty() {
+        eprintln!("Warning: {}", skipped_prompt_message(files));
+    }
+}
+
+fn skipped_prompt_message(files: &[PathBuf]) -> String {
+    let names: Vec<_> = files
+        .iter()
+        .filter_map(|path| path.file_name())
+        .map(|name| name.to_string_lossy())
+        .collect();
+    format!("未信任：已跳过 .ahx/{}", names.join("、"))
+}
+
+fn write_json_line(writer: &mut impl Write, value: &Value) -> Result<()> {
+    serde_json::to_writer(&mut *writer, value).context("写入 JSON 事件失败")?;
+    writer.write_all(b"\n").context("写入 JSONL 换行失败")?;
+    writer.flush().context("刷新 JSONL 输出失败")?;
+    Ok(())
 }
 
 fn prompt_source_label(source: &PromptSource) -> String {
@@ -210,6 +452,7 @@ async fn run_loop(session: &mut Session, app: &mut App, input: &mut EventStream)
                 let had_toast = app.toast.is_some();
                 app.tick();
                 dirty |= app.reap_task().await;
+                dirty |= app.start_next_initial_prompt();
                 if dirty || was_animating || app.animating() || app.busy
                     || had_toast != app.toast.is_some()
                 {

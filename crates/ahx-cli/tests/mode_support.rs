@@ -1,0 +1,231 @@
+use serde_json::{Value, json};
+use std::{
+    io::{Read, Write},
+    net::{TcpListener, TcpStream},
+    process::{Command, Output, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+
+#[derive(Clone, Copy)]
+pub enum Scenario {
+    Success,
+    Length,
+    ApiError,
+    ToolRoundLimit,
+    Hold,
+}
+
+pub struct MockServer {
+    pub url: String,
+    requests: Arc<Mutex<Vec<Value>>>,
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl MockServer {
+    pub fn start(scenario: Scenario) -> Self {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_requests = Arc::clone(&requests);
+        let thread_stop = Arc::clone(&stop);
+        let thread = thread::spawn(move || {
+            while !thread_stop.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let requests = Arc::clone(&thread_requests);
+                        let stop = Arc::clone(&thread_stop);
+                        thread::spawn(move || serve(stream, scenario, requests, stop));
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        Self {
+            url: format!("http://{address}/v1"),
+            requests,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    pub fn requests(&self) -> Vec<Value> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn serve(
+    mut stream: TcpStream,
+    scenario: Scenario,
+    requests: Arc<Mutex<Vec<Value>>>,
+    stop: Arc<AtomicBool>,
+) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let Some(request) = read_request(&mut stream) else {
+        return;
+    };
+    let request_index = {
+        let mut requests = requests.lock().unwrap();
+        let index = requests.len();
+        requests.push(request.clone());
+        index
+    };
+    if matches!(scenario, Scenario::Hold) {
+        while !stop.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        return;
+    }
+    if matches!(scenario, Scenario::ApiError) {
+        let body = br#"{"error":{"message":"simulated failure"}}"#;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        let _ = stream.write_all(body);
+        return;
+    }
+    let events = match scenario {
+        Scenario::Length => vec![json!({
+            "choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"length"}],
+            "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}
+        })],
+        Scenario::ToolRoundLimit => vec![tool_call_event(request_index, "waiting")],
+        Scenario::Success | Scenario::ApiError | Scenario::Hold => {
+            if request["messages"].as_array().unwrap().last().unwrap()["role"] == "tool" {
+                vec![json!({
+                    "choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],
+                    "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}
+                })]
+            } else {
+                vec![tool_call_event(request_index, "")]
+            }
+        }
+    };
+    let mut body = String::new();
+    for event in events {
+        body.push_str("data: ");
+        body.push_str(&event.to_string());
+        body.push_str("\n\n");
+    }
+    body.push_str("data: [DONE]\n\n");
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(body.as_bytes());
+}
+
+fn tool_call_event(index: usize, text: &str) -> Value {
+    let mut delta = json!({"tool_calls":[{
+        "index":0,
+        "id":format!("call-{index}"),
+        "type":"function",
+        "function":{"name":"read","arguments":"{\"path\":\"README.md\"}"}
+    }]});
+    if !text.is_empty() {
+        delta["content"] = json!(text);
+    }
+    json!({
+        "choices":[{"index":0,"delta":delta,"finish_reason":"tool_calls"}],
+        "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}
+    })
+}
+
+fn read_request(stream: &mut TcpStream) -> Option<Value> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        let count = stream.read(&mut chunk).ok()?;
+        if count == 0 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+        if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
+            break index + 4;
+        }
+    };
+    let header = String::from_utf8_lossy(&bytes[..header_end]);
+    let length = header.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        name.eq_ignore_ascii_case("content-length")
+            .then(|| value.trim().parse::<usize>().ok())
+            .flatten()
+    })?;
+    while bytes.len() < header_end + length {
+        let count = stream.read(&mut chunk).ok()?;
+        if count == 0 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk[..count]);
+    }
+    serde_json::from_slice(&bytes[header_end..header_end + length]).ok()
+}
+
+pub fn command(
+    server: &MockServer,
+    home: &std::path::Path,
+    workspace: &std::path::Path,
+) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ahx"));
+    command
+        .args([
+            "--base-url",
+            &server.url,
+            "--model",
+            "test-model",
+            "--api-key",
+            "test-key",
+            "--workspace",
+        ])
+        .arg(workspace)
+        .current_dir(workspace)
+        .env_clear()
+        .env("AHX_HOME", home);
+    command
+}
+
+pub fn invoke(
+    server: &MockServer,
+    home: &std::path::Path,
+    workspace: &std::path::Path,
+    args: &[&str],
+    stdin: Option<&[u8]>,
+) -> Output {
+    let mut command = command(server, home, workspace);
+    command
+        .args(args)
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    if let Some(input) = stdin {
+        child.stdin.take().unwrap().write_all(input).unwrap();
+    }
+    child.wait_with_output().unwrap()
+}

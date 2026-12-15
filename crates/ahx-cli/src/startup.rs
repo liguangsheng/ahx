@@ -1,5 +1,5 @@
 use crate::{terminal::Session, ui};
-use ahx_host::{TrustChoice, TrustDecider, TrustPrompt, async_trait};
+use ahx_host::{TrustChoice, TrustDecider, TrustDecision, TrustPrompt, async_trait};
 use anyhow::Result;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
 use futures::StreamExt;
@@ -28,7 +28,7 @@ impl TrustDialog {
 
 #[async_trait]
 impl TrustDecider for TrustDialog {
-    async fn decide(&mut self, prompt: TrustPrompt) -> Result<Option<TrustChoice>> {
+    async fn decide(&mut self, prompt: TrustPrompt) -> Result<TrustDecision> {
         self.enter()?;
         let labels: Vec<String> = prompt
             .choices
@@ -43,9 +43,9 @@ impl TrustDecider for TrustDialog {
         )
         .await?
         else {
-            return Ok(None);
+            return Ok(TrustDecision::Cancel);
         };
-        Ok(prompt.choices.get(index).copied())
+        Ok(TrustDecision::Choice(prompt.choices[index]))
     }
 }
 

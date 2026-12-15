@@ -2,7 +2,7 @@ use crate::app::App;
 use ahx_core::{
     Agent, AgentConfig, CompletionRequest, Model, ModelError, TextSink, ToolRegistry, async_trait,
 };
-use ahx_host::{ModelCatalog, StartupOptions, TrustChoice, TrustDecider, TrustPrompt, prepare};
+use ahx_host::{ModelCatalog, StartupOptions, TrustDecider, TrustDecision, TrustPrompt, prepare};
 use anyhow::Result;
 use std::{fs, time::Duration};
 use tempfile::tempdir;
@@ -28,7 +28,7 @@ struct NoTrust;
 
 #[async_trait]
 impl TrustDecider for NoTrust {
-    async fn decide(&mut self, _: TrustPrompt) -> Result<Option<TrustChoice>> {
+    async fn decide(&mut self, _: TrustPrompt) -> Result<TrustDecision> {
         panic!("test catalog has no project prompt files")
     }
 }

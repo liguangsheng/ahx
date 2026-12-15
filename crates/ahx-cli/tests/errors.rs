@@ -18,6 +18,7 @@ fn ahx(args: &[&str]) -> Output {
         .arg("--workspace")
         .arg(workspace.path())
         .args(args)
+        .arg("probe")
         // 隔离用户的 ~/.ahx 与 AHX_* 变量，并强制打开回溯，确认输出里仍然没有它。
         .env_clear()
         .env("AHX_HOME", home.path())

@@ -38,6 +38,10 @@ impl Agent {
         self.model.name()
     }
 
+    pub fn session_id(&self) -> SessionId {
+        self.session_id
+    }
+
     /// 换模型不清历史：已提交的对话原样交给新模型。`&mut self` 保证只在两轮之间发生。
     pub fn set_model(
         &mut self,
@@ -90,6 +94,7 @@ impl Agent {
         );
 
         for round in 0..=self.config.max_tool_rounds {
+            emit(AgentEvent::AssistantStarted);
             emit(AgentEvent::ModelThinking { round: round + 1 });
             let context = crate::project_context(&self.history);
             let request = CompletionRequest {

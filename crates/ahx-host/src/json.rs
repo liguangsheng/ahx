@@ -1,0 +1,305 @@
+use crate::{
+    AgentEvent, AssistantMessage, ContentBlock, Message, SessionId, StopReason, ToolResultMessage,
+    TurnEndReason, Usage,
+};
+use ahx_core::ToolCall;
+use serde_json::{Map, Value, json};
+use std::collections::HashMap;
+
+#[derive(Default)]
+pub struct JsonEventEncoder {
+    assistant_open: bool,
+    tool_calls: HashMap<String, ToolCall>,
+    tool_results: HashMap<String, ToolResultMessage>,
+}
+
+pub fn session_header(id: SessionId, cwd: &str) -> Value {
+    json!({"type": "session", "version": 1, "id": id.to_string(), "cwd": cwd})
+}
+
+pub fn agent_start() -> Value {
+    json!({"type": "agent_start"})
+}
+
+pub fn agent_end(reason: &TurnEndReason) -> Value {
+    let (reason, error) = match reason {
+        TurnEndReason::Completed => ("completed", None),
+        TurnEndReason::ToolRoundLimit => ("toolRoundLimit", None),
+        TurnEndReason::Length => ("length", None),
+        TurnEndReason::Error { message } => ("error", Some(message.as_str())),
+        TurnEndReason::Interrupted => ("aborted", None),
+    };
+    let mut event = json!({"type": "agent_end", "reason": reason});
+    if let Some(error) = error {
+        event["errorMessage"] = json!(error);
+    }
+    event
+}
+
+pub fn message_value(message: &Message) -> Value {
+    match message {
+        Message::User(user) => json!({"role": "user", "content": user.content}),
+        Message::Assistant(assistant) => assistant_value(assistant),
+        Message::ToolResult(result) => tool_result_value(result),
+    }
+}
+
+impl JsonEventEncoder {
+    pub fn event(&mut self, event: &AgentEvent) -> Vec<Value> {
+        match event {
+            AgentEvent::AssistantStarted => {
+                self.assistant_open = true;
+                vec![json!({
+                    "type": "message_start",
+                    "message": {
+                        "role": "assistant",
+                        "content": [],
+                        "usage": usage_value(&Usage::default()),
+                        "stopReason": "pending"
+                    }
+                })]
+            }
+            AgentEvent::ModelThinking { .. } => Vec::new(),
+            AgentEvent::TextDelta(delta) => vec![json!({
+                "type": "message_update",
+                "assistantMessageEvent": {
+                    "type": "text_delta",
+                    "contentIndex": 0,
+                    "delta": delta
+                }
+            })],
+            AgentEvent::MessageAdded { message } => {
+                let value = message_value(message);
+                let mut events = Vec::new();
+                if !matches!(message, Message::Assistant(_)) || !self.assistant_open {
+                    events.push(json!({"type": "message_start", "message": value}));
+                }
+                events.push(json!({"type": "message_end", "message": value}));
+                self.assistant_open = false;
+                if let Message::ToolResult(result) = message {
+                    self.tool_results
+                        .insert(result.tool_call_id.clone(), result.clone());
+                }
+                if let Message::Assistant(assistant) = message {
+                    for call in assistant.tool_calls() {
+                        self.tool_calls.insert(call.id.clone(), call.clone());
+                    }
+                }
+                events
+            }
+            AgentEvent::ToolCallStarted {
+                call_id,
+                name,
+                arguments,
+            } => {
+                self.tool_calls.insert(
+                    call_id.clone(),
+                    ToolCall {
+                        id: call_id.clone(),
+                        name: name.clone(),
+                        arguments: arguments.clone(),
+                    },
+                );
+                vec![json!({
+                    "type": "tool_execution_start",
+                    "toolCallId": call_id,
+                    "toolName": name,
+                    "args": arguments
+                })]
+            }
+            AgentEvent::ToolCallFinished {
+                call_id,
+                duration_ms,
+                ..
+            } => {
+                let (Some(call), Some(result)) = (
+                    self.tool_calls.remove(call_id),
+                    self.tool_results.remove(call_id),
+                ) else {
+                    return Vec::new();
+                };
+                vec![json!({
+                    "type": "tool_execution_end",
+                    "toolCallId": call_id,
+                    "toolName": call.name,
+                    "result": tool_result_body(&result),
+                    "isError": result.is_error,
+                    "durationMs": (*duration_ms).min(u64::MAX as u128) as u64
+                })]
+            }
+            AgentEvent::TurnFinished { .. } => Vec::new(),
+        }
+    }
+}
+
+fn assistant_value(message: &AssistantMessage) -> Value {
+    let content: Vec<Value> = message
+        .content
+        .iter()
+        .map(|block| match block {
+            ContentBlock::Text { text } => json!({"type": "text", "text": text}),
+            ContentBlock::ToolCall(call) => json!({
+                "type": "toolCall",
+                "id": call.id,
+                "name": call.name,
+                "arguments": call.arguments
+            }),
+        })
+        .collect();
+    let mut object = Map::new();
+    object.insert("role".into(), json!("assistant"));
+    object.insert("content".into(), json!(content));
+    object.insert("usage".into(), usage_value(&message.usage));
+    object.insert("stopReason".into(), json!(stop_reason(message.stop_reason)));
+    if let Some(error) = &message.error_message {
+        object.insert("errorMessage".into(), json!(error));
+    }
+    Value::Object(object)
+}
+
+fn tool_result_value(result: &ToolResultMessage) -> Value {
+    json!({
+        "role": "toolResult",
+        "toolCallId": result.tool_call_id,
+        "toolName": result.tool_name,
+        "content": [{"type": "text", "text": result.content}],
+        "details": result.details,
+        "isError": result.is_error
+    })
+}
+
+fn tool_result_body(result: &ToolResultMessage) -> Value {
+    json!({
+        "content": [{"type": "text", "text": result.content}],
+        "details": result.details
+    })
+}
+
+fn usage_value(usage: &Usage) -> Value {
+    json!({
+        "input": usage.input,
+        "output": usage.output,
+        "totalTokens": usage.total_tokens
+    })
+}
+
+fn stop_reason(reason: StopReason) -> &'static str {
+    match reason {
+        StopReason::Stop => "stop",
+        StopReason::ToolUse => "toolUse",
+        StopReason::Length => "length",
+        StopReason::Error => "error",
+        StopReason::Aborted => "aborted",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ahx_core::ToolCall;
+    use serde_json::json;
+
+    #[test]
+    fn serializes_messages_with_pi_roles_and_camel_case_keys() {
+        let message = Message::Assistant(AssistantMessage {
+            content: vec![
+                ContentBlock::Text {
+                    text: "read".into(),
+                },
+                ContentBlock::ToolCall(ToolCall {
+                    id: "call-1".into(),
+                    name: "read".into(),
+                    arguments: json!({"path":"README.md"}),
+                }),
+            ],
+            usage: Usage {
+                input: 2,
+                output: 3,
+                total_tokens: 5,
+            },
+            stop_reason: StopReason::ToolUse,
+            error_message: None,
+        });
+        assert_eq!(
+            message_value(&message),
+            json!({
+                "role":"assistant",
+                "content":[
+                    {"type":"text","text":"read"},
+                    {"type":"toolCall","id":"call-1","name":"read","arguments":{"path":"README.md"}}
+                ],
+                "usage":{"input":2,"output":3,"totalTokens":5},
+                "stopReason":"toolUse"
+            })
+        );
+        assert_eq!(
+            session_header(SessionId::nil(), "/work"),
+            json!({"type":"session","version":1,"id":SessionId::nil().to_string(),"cwd":"/work"})
+        );
+    }
+
+    #[test]
+    fn emits_stream_lifecycle_and_tool_result_events_in_order() {
+        let mut encoder = JsonEventEncoder::default();
+        let call = ToolCall {
+            id: "call-1".into(),
+            name: "read".into(),
+            arguments: json!({"path":"README.md"}),
+        };
+        let assistant = Message::Assistant(AssistantMessage {
+            content: vec![
+                ContentBlock::Text {
+                    text: "file".into(),
+                },
+                ContentBlock::ToolCall(call.clone()),
+            ],
+            usage: Usage::default(),
+            stop_reason: StopReason::ToolUse,
+            error_message: None,
+        });
+        let result = Message::ToolResult(ToolResultMessage {
+            tool_call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            content: "contents".into(),
+            details: Some(json!({"path":"README.md"})),
+            is_error: false,
+        });
+        let mut records = encoder.event(&AgentEvent::AssistantStarted);
+        records.extend(encoder.event(&AgentEvent::TextDelta("file".into())));
+        records.extend(encoder.event(&AgentEvent::MessageAdded {
+            message: assistant.clone(),
+        }));
+        records.extend(encoder.event(&AgentEvent::ToolCallStarted {
+            call_id: call.id.clone(),
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+        }));
+        records.extend(encoder.event(&AgentEvent::MessageAdded { message: result }));
+        records.extend(encoder.event(&AgentEvent::ToolCallFinished {
+            call_id: call.id.clone(),
+            duration_ms: 12,
+            cancelled: false,
+        }));
+
+        let types: Vec<_> = records
+            .iter()
+            .map(|record| record["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            types,
+            [
+                "message_start",
+                "message_update",
+                "message_end",
+                "tool_execution_start",
+                "message_start",
+                "message_end",
+                "tool_execution_end"
+            ]
+        );
+        assert_eq!(records[1]["assistantMessageEvent"]["contentIndex"], 0);
+        assert_eq!(records[2]["message"], message_value(&assistant));
+        assert_eq!(records[6]["durationMs"], 12);
+        assert_eq!(records[6]["result"]["content"][0]["text"], "contents");
+    }
+}

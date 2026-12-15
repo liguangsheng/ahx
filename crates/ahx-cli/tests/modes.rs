@@ -1,0 +1,381 @@
+mod mode_support;
+
+use mode_support::{MockServer, Scenario, command, invoke};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    process::Stdio,
+    thread,
+    time::{Duration, Instant},
+};
+use tempfile::tempdir;
+
+fn layout() -> (tempfile::TempDir, tempfile::TempDir) {
+    let home = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    fs::write(workspace.path().join("README.md"), "sandbox fixture").unwrap();
+    (home, workspace)
+}
+
+fn output_json(output: &[u8]) -> Vec<Value> {
+    assert!(output.ends_with(b"\n"), "JSONL must end with LF");
+    output
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect()
+}
+
+fn last_user(request: &Value) -> &str {
+    request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|message| message["role"] == "user")
+        .unwrap()["content"]
+        .as_str()
+        .unwrap()
+}
+
+#[test]
+fn piped_input_is_prepended_and_messages_share_history() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["first", "second"],
+        Some(b"piped prefix"),
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"ok");
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let requests = server.requests();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(last_user(&requests[0]), "piped prefix\n\nfirst");
+    assert_eq!(last_user(&requests[2]), "second");
+    let history = requests[2]["messages"].as_array().unwrap();
+    assert!(history.iter().any(|message| {
+        message["role"] == "user" && message["content"] == "piped prefix\n\nfirst"
+    }));
+    assert!(history.iter().any(|message| message["role"] == "tool"));
+}
+
+#[test]
+fn redirected_stdout_selects_print_without_print_flag() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--print", "--", "-look"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"ok");
+    assert!(output.stderr.is_empty());
+    assert_eq!(last_user(&server.requests()[0]), "-look");
+}
+
+#[test]
+fn json_mode_streams_pi_shaped_events_and_authoritative_messages() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--mode", "json", "hello"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let records = output_json(&output.stdout);
+    assert_eq!(records[0]["type"], "session");
+    assert_eq!(records[0]["version"], 1);
+    assert_eq!(
+        records[0]["cwd"],
+        workspace.path().to_string_lossy().as_ref()
+    );
+    assert_eq!(records[1], json!({"type":"agent_start"}));
+    assert_eq!(records.last().unwrap()["type"], "agent_end");
+    assert_eq!(records.last().unwrap()["reason"], "completed");
+
+    let end_messages: Vec<_> = records
+        .iter()
+        .filter(|record| record["type"] == "message_end")
+        .map(|record| record["message"].clone())
+        .collect();
+    assert_eq!(end_messages.len(), 4);
+    assert_eq!(end_messages[0], json!({"role":"user","content":"hello"}));
+    assert_eq!(end_messages[1]["role"], "assistant");
+    assert_eq!(end_messages[1]["content"][0]["type"], "toolCall");
+    assert_eq!(end_messages[1]["content"][0]["name"], "read");
+    assert_eq!(end_messages[2]["role"], "toolResult");
+    assert_eq!(
+        end_messages[2]["toolCallId"],
+        end_messages[1]["content"][0]["id"]
+    );
+    assert_eq!(end_messages[2]["content"][0]["text"], "sandbox fixture");
+    assert_eq!(
+        end_messages[3]["content"],
+        json!([{"type":"text","text":"ok"}])
+    );
+
+    let kinds: Vec<_> = records
+        .iter()
+        .map(|record| record["type"].as_str().unwrap())
+        .collect();
+    let assistant_start = records
+        .iter()
+        .position(|record| {
+            record["type"] == "message_start" && record["message"]["role"] == "assistant"
+        })
+        .unwrap();
+    let update = kinds
+        .iter()
+        .position(|kind| *kind == "message_update")
+        .unwrap();
+    let tool_start = kinds
+        .iter()
+        .position(|kind| *kind == "tool_execution_start")
+        .unwrap();
+    let tool_end = kinds
+        .iter()
+        .position(|kind| *kind == "tool_execution_end")
+        .unwrap();
+    let agent_end = kinds.iter().position(|kind| *kind == "agent_end").unwrap();
+    assert!(
+        assistant_start < tool_start
+            && tool_start < tool_end
+            && tool_end < update
+            && update < agent_end
+    );
+    assert_eq!(
+        records[update]["assistantMessageEvent"]["type"],
+        "text_delta"
+    );
+    assert!(records[tool_end]["durationMs"].as_u64().is_some());
+}
+
+#[test]
+fn print_length_error_and_tool_round_limit_have_distinct_exit_contracts() {
+    let (home, workspace) = layout();
+    let length_server = MockServer::start(Scenario::Length);
+    let length = invoke(
+        &length_server,
+        home.path(),
+        workspace.path(),
+        &["--print", "long answer"],
+        None,
+    );
+    assert_eq!(length.status.code(), Some(1));
+    assert_eq!(length.stdout, b"partial");
+    assert!(String::from_utf8_lossy(&length.stderr).contains("长度上限"));
+
+    let error_server = MockServer::start(Scenario::ApiError);
+    let error = invoke(
+        &error_server,
+        home.path(),
+        workspace.path(),
+        &["--print", "fail"],
+        None,
+    );
+    assert_eq!(error.status.code(), Some(1));
+    assert!(error.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&error.stderr).contains("simulated failure"));
+
+    let limit_server = MockServer::start(Scenario::ToolRoundLimit);
+    let limit = invoke(
+        &limit_server,
+        home.path(),
+        workspace.path(),
+        &["--print", "limited", "--max-tool-rounds", "0"],
+        None,
+    );
+    assert_eq!(limit.status.code(), Some(1));
+    assert_eq!(limit.stdout, b"waiting");
+    assert!(String::from_utf8_lossy(&limit.stderr).contains("工具轮数上限"));
+}
+
+#[test]
+fn json_length_and_tool_limit_are_events_not_invocation_failures() {
+    let (home, workspace) = layout();
+    let length_server = MockServer::start(Scenario::Length);
+    let length = invoke(
+        &length_server,
+        home.path(),
+        workspace.path(),
+        &["--mode", "json", "length"],
+        None,
+    );
+    assert_eq!(length.status.code(), Some(0));
+    assert!(length.stderr.is_empty());
+    let records = output_json(&length.stdout);
+    assert_eq!(records.last().unwrap()["reason"], "length");
+    let assistant = records
+        .iter()
+        .find(|record| record["type"] == "message_end" && record["message"]["role"] == "assistant")
+        .unwrap();
+    assert_eq!(assistant["message"]["stopReason"], "length");
+    assert_eq!(assistant["message"]["content"][0]["text"], "partial");
+
+    let limit_server = MockServer::start(Scenario::ToolRoundLimit);
+    let limit = invoke(
+        &limit_server,
+        home.path(),
+        workspace.path(),
+        &["--mode", "json", "--max-tool-rounds", "0", "limited"],
+        None,
+    );
+    assert_eq!(limit.status.code(), Some(0));
+    assert!(limit.stderr.is_empty());
+    let records = output_json(&limit.stdout);
+    assert_eq!(records.last().unwrap()["reason"], "toolRoundLimit");
+    assert!(
+        records
+            .iter()
+            .any(|record| record["type"] == "tool_execution_end" && record["isError"] == true)
+    );
+}
+
+#[test]
+fn no_message_without_piped_input_fails_before_startup() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let output = invoke(&server, home.path(), workspace.path(), &[], None);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("需要消息参数或 stdin 输入"));
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn json_model_error_is_an_event_and_keeps_zero_exit_status() {
+    let server = MockServer::start(Scenario::ApiError);
+    let (home, workspace) = layout();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--mode", "json", "fail"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let records = output_json(&output.stdout);
+    let assistant = records
+        .iter()
+        .find(|record| record["type"] == "message_end" && record["message"]["role"] == "assistant")
+        .unwrap();
+    assert_eq!(assistant["message"]["stopReason"], "error");
+    assert!(
+        assistant["message"]["errorMessage"]
+            .as_str()
+            .unwrap()
+            .contains("simulated failure")
+    );
+    assert_eq!(records.last().unwrap()["reason"], "error");
+}
+
+#[test]
+fn noninteractive_trust_uses_flags_saved_choice_and_default_policy() {
+    let cases = [
+        ("ask", None, None, false),
+        ("always", None, None, true),
+        ("never", Some("--approve"), None, true),
+        ("always", Some("--no-approve"), None, false),
+        ("ask", None, Some(true), true),
+        ("ask", None, Some(false), false),
+    ];
+    for (policy, flag, saved, expected_trusted) in cases {
+        let server = MockServer::start(Scenario::Success);
+        let (home, workspace) = layout();
+        let project = workspace.path().join(".ahx");
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("SYSTEM.md"), "PROJECT-TRUST-MARKER").unwrap();
+        fs::write(
+            home.path().join("settings.toml"),
+            format!("default_project_trust = \"{policy}\"\n"),
+        )
+        .unwrap();
+        if let Some(saved) = saved {
+            let key = workspace
+                .path()
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let mut trust = serde_json::Map::new();
+            trust.insert(key, json!(saved));
+            fs::write(
+                home.path().join("trust.json"),
+                serde_json::to_vec(&trust).unwrap(),
+            )
+            .unwrap();
+        }
+        let mut args = vec!["--print"];
+        if let Some(flag) = flag {
+            args.push(flag);
+        }
+        args.push("trust check");
+        let output = invoke(&server, home.path(), workspace.path(), &args, None);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout, b"ok");
+        let system = &server.requests()[0]["messages"][0]["content"];
+        assert_eq!(
+            system.as_str().unwrap().contains("PROJECT-TRUST-MARKER"),
+            expected_trusted
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr).contains("已跳过 .ahx/SYSTEM.md"),
+            !expected_trusted
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn sigint_cancels_print_turn_and_exits_nonzero() {
+    let server = MockServer::start(Scenario::Hold);
+    let (home, workspace) = layout();
+    let child = command(&server, home.path(), workspace.path())
+        .args(["--print", "wait for signal"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.requests().is_empty() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!server.requests().is_empty(), "model request did not start");
+    let pid = child.id().to_string();
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-INT", &pid])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(130));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("已中断"));
+}

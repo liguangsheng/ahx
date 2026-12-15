@@ -219,6 +219,30 @@ cargo run --release -- --no-motion
 切换保留已提交的会话历史，下一轮请求起使用新模型；请求进行中不能切换。端点只取 `settings.toml` 中该模型的配置：`--provider`、`--base-url`、`--api-key`、`--api-key-env` 及对应环境变量只作用于启动模型，避免把密钥发往别的 provider。`--temperature`、`--max-tool-rounds`、`--timeout-seconds` 是会话级调优，切换后仍优先于 settings。不可用的模型只列出，不能切换；配置了 `api_key_env` 而环境变量不存在时，切换后会提示。
 
 
+## 无界面运行
+
+无界面模式沿用同一套配置、工具和 Agent 组装，不进入终端会话，也不依赖 TUI。
+
+```sh
+# 一次运行，把最终 assistant 文本写到 stdout
+ahx --print "总结这个仓库"
+
+# stdin 会拼在第一条消息之前
+printf '请关注错误处理' | ahx --print "审查这次改动"
+
+# 多条消息按顺序运行，共用同一段历史
+ahx --print "先读取 README" "再总结重点"
+
+# JSONL：stdout 只包含协议事件，诊断写到 stderr
+ahx --mode json "检查工具调用" > events.jsonl
+```
+
+位置参数是消息；用 `--` 可以让以 `-` 开头的消息停止选项解析。`--print` 和 `--mode json` 总是选择无界面路径。没有显式选择模式时，只要 stdin 或 stdout 任一不是终端，就使用打印模式；两者都是终端时，`ahx "消息"` 进入全屏界面并自动提交首条消息。打印或 JSON 模式既没有消息参数也没有 stdin 内容时会报错。
+
+打印模式的 stdout 只有最后一条 assistant 回复文本；警告和错误写 stderr。出错、中断、长度截断和工具轮数上限都会返回非零退出码，其中长度截断仍输出已收到的文本。JSON 模式的 stdout 是以 LF 结尾的 JSONL：首行为 `session`，随后是 `agent_start`、消息和工具生命周期事件，最后是 `agent_end`；assistant 出错或中断只体现在事件中，不单独导致非零退出码。收到 SIGINT 会协作式取消当前运行，按正常事件规则收尾后以非零码退出。
+
+无界面模式不能弹出项目文件信任对话框：`--approve` / `--no-approve` 优先；否则使用已保存决定。没有保存决定时，`default_project_trust = "always"` 才加载项目 `.ahx` 提示词，`ask` 和 `never` 跳过并向 stderr 发出提示。
+
 ## Workspace
 
 ```text

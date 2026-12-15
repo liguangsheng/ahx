@@ -10,7 +10,7 @@ use ahx_host::{
     Agent, AgentEvent, CancellationToken, Message, ModelCatalog, StopReason, TurnEndReason, Usage,
 };
 use ratatui_textarea::{TextArea, WrapMode};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     sync::{Mutex, mpsc},
     task::JoinHandle,
@@ -132,6 +132,7 @@ pub(crate) struct App {
     event_tx: mpsc::UnboundedSender<AgentEvent>,
     pub(crate) event_rx: mpsc::UnboundedReceiver<AgentEvent>,
     turn_task: Option<JoinHandle<()>>,
+    pending_prompts: VecDeque<String>,
     cancel_token: Option<CancellationToken>,
     pub(crate) lines: Vec<UiLine>,
     pub(crate) tool_states: Vec<ToolState>,
@@ -177,6 +178,7 @@ impl App {
             event_tx,
             event_rx,
             turn_task: None,
+            pending_prompts: VecDeque::new(),
             cancel_token: None,
             lines: Vec::new(),
             tool_states: Vec::new(),
@@ -203,6 +205,21 @@ impl App {
             toast: None,
             streaming_line: None,
         }
+    }
+
+    pub(crate) fn set_initial_prompts(&mut self, prompts: Vec<String>) {
+        self.pending_prompts.extend(prompts);
+    }
+
+    pub(crate) fn start_next_initial_prompt(&mut self) -> bool {
+        if self.busy || self.turn_task.is_some() {
+            return false;
+        }
+        let Some(prompt) = self.pending_prompts.pop_front() else {
+            return false;
+        };
+        self.start_turn(prompt);
+        true
     }
 
     pub(crate) fn tick(&mut self) {

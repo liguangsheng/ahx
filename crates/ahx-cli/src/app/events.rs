@@ -1,7 +1,7 @@
 use super::*;
 
 impl App {
-    pub(super) fn start_turn(&mut self, prompt: String) {
+    pub(crate) fn start_turn(&mut self, prompt: String) {
         if self.busy {
             return;
         }
@@ -26,7 +26,7 @@ impl App {
 
     pub(crate) fn apply_event(&mut self, event: AgentEvent) {
         match event {
-            AgentEvent::ModelThinking { .. } => {}
+            AgentEvent::AssistantStarted | AgentEvent::ModelThinking { .. } => {}
             AgentEvent::TextDelta(text) => {
                 let index = match self.streaming_line {
                     Some(index) => index,

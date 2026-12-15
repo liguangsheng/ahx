@@ -1,5 +1,6 @@
 mod config;
 mod fuzzy;
+mod json;
 mod models;
 mod prompt;
 mod tools;
@@ -15,9 +16,10 @@ use tools::Choice;
 use trust::{Decision, TrustStore};
 
 pub use ahx_core::{
-    Agent, AgentEvent, AssistantMessage, CancellationToken, ContentBlock, Message, StopReason,
-    ToolResultMessage, TurnEndReason, Usage, async_trait,
+    Agent, AgentEvent, AssistantMessage, CancellationToken, ContentBlock, Message, SessionId,
+    StopReason, ToolResultMessage, TurnEndReason, TurnResult, Usage, async_trait,
 };
+pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_header};
 pub use models::{ConnectedModel, Entry as ModelEntry, Switch as ModelSwitch};
 pub use prompt::{PromptOrigin as PromptSourceKind, PromptSource};
 pub use trust::TrustChoice;
@@ -51,9 +53,15 @@ pub struct TrustPrompt {
     pub choices: Vec<TrustChoice>,
 }
 
+pub enum TrustDecision {
+    Choice(TrustChoice),
+    Skip,
+    Cancel,
+}
+
 #[async_trait]
 pub trait TrustDecider {
-    async fn decide(&mut self, prompt: TrustPrompt) -> Result<Option<TrustChoice>>;
+    async fn decide(&mut self, prompt: TrustPrompt) -> Result<TrustDecision>;
 }
 
 pub struct PreparedHost {
@@ -132,21 +140,24 @@ pub async fn prepare(
             Decision::Untrusted => false,
             Decision::Ask => {
                 let choices = trust::choices(&workspace);
-                let Some(answer) = decider
+                match decider
                     .decide(TrustPrompt {
                         workspace: workspace.clone(),
                         files: project_files,
                         choices: choices.clone(),
                     })
                     .await?
-                else {
-                    return Ok(None);
-                };
-                if !choices.contains(&answer) {
-                    bail!("信任决定返回了当前请求不可用的选项");
+                {
+                    TrustDecision::Cancel => return Ok(None),
+                    TrustDecision::Skip => false,
+                    TrustDecision::Choice(answer) => {
+                        if !choices.contains(&answer) {
+                            bail!("信任决定返回了当前请求不可用的选项");
+                        }
+                        store.save(&answer.updates(&workspace))?;
+                        answer.trusted()
+                    }
                 }
-                store.save(&answer.updates(&workspace))?;
-                answer.trusted()
             }
         }
     };
