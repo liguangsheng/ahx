@@ -68,7 +68,7 @@ pub(crate) fn connect(config: &Config) -> Result<OpenAiCompatible> {
         api_key: config.resolve_api_key(),
         model: config.model.clone(),
         display_name: Some(config.model_name.clone()),
-        timeout: Duration::from_secs(config.timeout_seconds),
+        idle_timeout: Duration::from_secs(config.timeout_seconds),
         stream: true,
     })
     .with_context(|| {

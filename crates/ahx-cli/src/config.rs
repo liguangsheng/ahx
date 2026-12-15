@@ -198,7 +198,8 @@ impl Settings {
             .or(model_settings.timeout_seconds)
             .or(provider_settings.timeout_seconds)
             .or(self.timeout_seconds)
-            .unwrap_or(120);
+            // 空闲超时，不是总时限；默认同 Pi 的 httpIdleTimeoutMs（300000）。
+            .unwrap_or(300);
         let temperature = overrides
             .temperature
             .or(model_settings.temperature)

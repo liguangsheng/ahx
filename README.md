@@ -126,6 +126,8 @@ ahx --api-key-env PROJECT_LLM_KEY
 
 `model` 既可以是 `[models.<alias>]` 中的别名，也可以直接是 provider 接受的模型 ID。`api_key_env` 只保存环境变量名，不保存密钥本身；优先级为模型、provider、顶层。命令行 `--api-key-env` 和 `AHX_API_KEY_ENV` 可覆盖配置；明文 `--api-key` / `AHX_API_KEY` 优先级最高。
 
+`timeout_seconds` 是空闲超时，不是总时限：等响应头的最长时间，以及流式响应相邻两段数据之间的最长间隔。只要数据还在来，长回复和推理模型就不会被切断。默认 300 秒，同 Pi 的 `httpIdleTimeoutMs`；取值 1–3600，优先级为模型、provider、顶层，`--timeout-seconds` / `AHX_TIMEOUT_SECONDS` 可覆盖。连接超时固定 30 秒，地址不通时不必等满空闲超时。超时的报错写明是哪一种、多少秒，例如 `timed out waiting for stream data after 300s (idle timeout)`。
+
 `default_tools` 对应 Pi 的 `defaultTools`，决定启动时的默认工具选择：
 
 - 普通名字（也可以是 `*` 模式）组成选择，取代内置默认 `read`、`ls`、`grep`；随后 `+名字` / `-名字` 按顺序增删，例如 `["ls", "+write"]` 得到 `ls`、`write`。

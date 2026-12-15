@@ -50,7 +50,11 @@ struct Args {
     workspace: Option<PathBuf>,
     #[arg(long, env = "AHX_MAX_TOOL_ROUNDS")]
     max_tool_rounds: Option<usize>,
-    #[arg(long, env = "AHX_TIMEOUT_SECONDS")]
+    #[arg(
+        long,
+        env = "AHX_TIMEOUT_SECONDS",
+        help = "Idle timeout: max seconds to wait for response headers or between streamed chunks (default 300)"
+    )]
     timeout_seconds: Option<u64>,
     #[arg(
         long,

@@ -4,20 +4,33 @@ use ahx_core::{
     ChatMessage, CompletionRequest, CompletionResponse, Model, ModelError, Role, TextSink,
     async_trait,
 };
-use eventsource_stream::Eventsource;
+use eventsource_stream::{EventStreamError, Eventsource};
 use futures::TryStreamExt;
 use reply::Reply;
 use reqwest::{Client, Url, header, redirect};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+// 地址不通时尽快失败，不必等满空闲超时。固定值，不做成配置项。
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+
 pub struct OpenAiConfig {
     pub base_url: String,
     pub api_key: Option<String>,
     pub model: String,
     pub display_name: Option<String>,
-    pub timeout: Duration,
+    /// 空闲超时：等响应头的最长时间，以及响应体相邻两次数据之间的最长间隔。
+    /// 不限制总时长：只要数据还在来，长回复和推理模型就不会被切断。
+    pub idle_timeout: Duration,
     pub stream: bool,
+}
+
+/// 请求出错时所处的阶段，用来说明是哪一种超时。
+#[derive(Clone, Copy)]
+enum Phase {
+    Headers,
+    Stream,
+    Body,
 }
 
 pub struct OpenAiCompatible {
@@ -44,11 +57,14 @@ impl OpenAiCompatible {
             "{}/chat/completions",
             endpoint.path().trim_end_matches('/')
         ));
+        // read_timeout 在等响应头和每次读响应体时计时，读到数据后重置。
+        // 不用 timeout：它是从连接到读完响应体的总时限，会切断仍在输出的流。
         let client = Client::builder()
-            .timeout(config.timeout)
+            .connect_timeout(CONNECT_TIMEOUT)
+            .read_timeout(config.idle_timeout)
             .redirect(redirect::Policy::none())
             .build()
-            .map_err(transport)?;
+            .map_err(|error| ModelError::Request(error.to_string()))?;
         Ok(Self {
             client,
             endpoint,
@@ -76,6 +92,29 @@ impl OpenAiCompatible {
                 .collect();
         }
         body
+    }
+
+    /// 超时说明哪一种、多少秒，例如 "timed out waiting for stream data after 300s (idle timeout)"。
+    fn transport(&self, error: reqwest::Error, phase: Phase) -> ModelError {
+        if !error.is_timeout() {
+            return ModelError::Request(error.to_string());
+        }
+        let idle = self.config.idle_timeout.as_secs_f64();
+        ModelError::Request(match phase {
+            Phase::Headers if error.is_connect() => format!(
+                "timed out connecting after {}s (connect timeout)",
+                CONNECT_TIMEOUT.as_secs()
+            ),
+            Phase::Headers => {
+                format!("timed out waiting for response headers after {idle}s (idle timeout)")
+            }
+            Phase::Stream => {
+                format!("timed out waiting for stream data after {idle}s (idle timeout)")
+            }
+            Phase::Body => {
+                format!("timed out reading the response body after {idle}s (idle timeout)")
+            }
+        })
     }
 }
 
@@ -123,7 +162,10 @@ impl Model for OpenAiCompatible {
         if let Some(key) = &self.config.api_key {
             post = post.bearer_auth(key);
         }
-        let response = post.send().await.map_err(transport)?;
+        let response = post
+            .send()
+            .await
+            .map_err(|error| self.transport(error, Phase::Headers))?;
         let status = response.status();
         if !status.is_success() {
             let error = response.json::<Value>().await.unwrap_or_default();
@@ -142,11 +184,11 @@ impl Model for OpenAiCompatible {
         let mut reply = Reply::default();
         if is_sse {
             let mut stream = response.bytes_stream().eventsource();
-            while let Some(event) = stream
-                .try_next()
-                .await
-                .map_err(|e| ModelError::Request(e.to_string()))?
-            {
+            // eventsource 把 reqwest 的错误包在 Transport 里，取出来才能判断是不是超时。
+            while let Some(event) = stream.try_next().await.map_err(|error| match error {
+                EventStreamError::Transport(error) => self.transport(error, Phase::Stream),
+                other => ModelError::Request(other.to_string()),
+            })? {
                 if event.data.trim() == "[DONE]" {
                     return reply.finish();
                 }
@@ -158,14 +200,14 @@ impl Model for OpenAiCompatible {
                 ));
             }
         } else {
-            reply.push(&response.text().await.map_err(transport)?, on_text)?;
+            let text = response
+                .text()
+                .await
+                .map_err(|error| self.transport(error, Phase::Body))?;
+            reply.push(&text, on_text)?;
         }
         reply.finish()
     }
-}
-
-fn transport(error: reqwest::Error) -> ModelError {
-    ModelError::Request(error.to_string())
 }
 
 #[cfg(test)]
@@ -179,7 +221,7 @@ mod tests {
             api_key: None,
             model: "vendor/model-id".into(),
             display_name: Some("Friendly Model Name".into()),
-            timeout: Duration::from_secs(10),
+            idle_timeout: Duration::from_secs(10),
             stream: true,
         })
         .unwrap();
