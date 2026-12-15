@@ -7,7 +7,7 @@ BINDIR ?= $(DESTDIR)$(PREFIX)/bin
 PACKAGE ?= ahx
 RELEASE_BIN := target/release/$(PACKAGE)
 
-.PHONY: all build check test fmt fmt-check lint install uninstall smoke clean help
+.PHONY: all build check test fmt fmt-check lint install uninstall smoke verify clean help
 
 all: build
 
@@ -40,6 +40,13 @@ uninstall:
 smoke: build
 	python3 scripts/ui_smoke.py --binary "$(RELEASE_BIN)"
 
+# 依次执行，任何一项失败即停止；用子 make 而不是依赖列表，make -j 时顺序也不变。
+verify:
+	@$(MAKE) --no-print-directory fmt-check
+	@$(MAKE) --no-print-directory lint
+	@$(MAKE) --no-print-directory test
+	@$(MAKE) --no-print-directory smoke
+
 clean:
 	$(CARGO) clean
 
@@ -52,5 +59,6 @@ help:
 	  'make lint        运行严格 Clippy' \
 	  'make fmt-check   检查 Rust 格式' \
 	  'make smoke       运行真实 PTY 界面测试' \
+	  'make verify      依次运行 fmt-check、lint、test、smoke' \
 	  '' \
 	  '覆盖安装路径：make install PREFIX=/opt 或 BINDIR=/custom/bin'

@@ -268,11 +268,14 @@ registry.register_plugin(MyPlugin)?;
 ## 验证
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build --release -p ahx
-
-# Linux / macOS：本地模拟模型 + 真实伪终端，无需 API key
-python3 scripts/ui_smoke.py --binary target/release/ahx
+make verify
 ```
+
+依次运行下面四项，任何一项失败即停止：
+
+| 目标 | 内容 |
+| --- | --- |
+| `make fmt-check` | `cargo fmt --all -- --check` |
+| `make lint` | `cargo clippy --locked --workspace --all-targets -- -D warnings` |
+| `make test` | `cargo test --locked --workspace` |
+| `make smoke` | 构建 release，再用本地模拟模型和真实伪终端运行 `scripts/ui_smoke.py`；仅 Linux / macOS，无需 API key |
