@@ -1,0 +1,428 @@
+use super::*;
+use crate::{
+    models::{Catalog, Tuning},
+    test_support,
+};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use serde_json::json;
+
+fn key(code: KeyCode, modifiers: KeyModifiers) -> Event {
+    Event::Key(KeyEvent::new(code, modifiers))
+}
+
+#[test]
+fn scroll_tracks_the_real_viewport_without_jumping_on_append() {
+    let mut scroll = Scroll::default();
+    scroll.update(100, 20);
+    assert_eq!(scroll.position(), 80);
+    scroll.up(8);
+    assert_eq!(scroll.position(), 72);
+    scroll.update(150, 20);
+    assert_eq!(scroll.position(), 72);
+    scroll.down(100);
+    assert_eq!(scroll.position(), 130);
+    assert!(scroll.offset.is_none());
+}
+
+#[test]
+fn scroll_clamps_when_content_shrinks() {
+    let mut scroll = Scroll::default();
+    scroll.update(100, 20);
+    scroll.up(10);
+    scroll.update(22, 20);
+    assert_eq!(scroll.position(), 2);
+}
+
+#[test]
+fn streaming_preserves_manual_scroll_and_commits_one_message() {
+    let mut app = test_support::app();
+    app.scroll.offset = Some(12);
+    app.apply_event(AgentEvent::TextDelta("你".into()));
+    app.apply_event(AgentEvent::TextDelta("好".into()));
+    assert_eq!(app.lines.len(), 1);
+    assert!(app.is_streaming(0));
+    assert_eq!(app.scroll.offset, Some(12));
+    app.apply_event(AgentEvent::AssistantMessage {
+        content: "你好".into(),
+    });
+    assert!(!app.is_streaming(0));
+    assert_eq!(app.lines.len(), 1);
+    assert_eq!(app.lines[0].text, "你好");
+}
+
+#[test]
+fn tool_status_uses_call_id_not_tool_name() {
+    let mut app = test_support::app();
+    for id in ["one", "two"] {
+        app.apply_event(AgentEvent::ToolCallStarted {
+            call_id: id.into(),
+            name: "read".into(),
+            arguments: json!({"path":"README.md"}),
+        });
+    }
+    app.apply_event(AgentEvent::ToolCallFinished {
+        call_id: "one".into(),
+        name: "read".into(),
+        output: json!({"content":"ok"}).to_string(),
+        success: true,
+        duration_ms: 10,
+    });
+    assert!(app.tool_states[0].status == ToolStatus::Done);
+    assert!(app.tool_states[1].status == ToolStatus::Running);
+    assert_eq!(app.lines[0].text, "ok");
+    assert_eq!(app.lines.len(), 2);
+}
+
+#[tokio::test]
+async fn paste_and_multiline_input_never_submit() {
+    let mut app = test_support::app();
+    app.handle_event(Event::Paste("你好\n/quit\x1b".into()))
+        .await;
+    assert_eq!(app.input.lines().join("\n"), "你好\n/quit");
+    assert!(!app.should_quit);
+    assert!(!app.busy);
+    app.handle_event(key(KeyCode::Enter, KeyModifiers::ALT))
+        .await;
+    assert_eq!(app.input.lines().len(), 3);
+}
+
+#[tokio::test]
+async fn escape_cancels_but_keeps_draft_and_session_usable() {
+    let mut app = test_support::app();
+    app.input.insert_str("first request");
+    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
+        .await;
+    assert!(app.busy);
+    app.input.insert_str("next draft");
+    app.handle_event(key(KeyCode::Esc, KeyModifiers::NONE))
+        .await;
+    assert!(!app.busy);
+    assert!(!app.should_quit);
+    assert_eq!(app.outcome, Outcome::Cancelled);
+    assert_eq!(app.input.lines()[0], "next draft");
+    assert!(app.agent.lock().await.history().is_empty());
+    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
+        .await;
+    assert!(app.busy);
+    app.shutdown().await;
+}
+
+#[tokio::test]
+async fn shortcuts_and_motion_command_update_the_view() {
+    let mut app = test_support::app();
+    app.handle_event(key(KeyCode::Char('t'), KeyModifiers::CONTROL))
+        .await;
+    assert!(app.expand_tools);
+    app.handle_event(key(KeyCode::F(1), KeyModifiers::NONE))
+        .await;
+    assert!(app.show_help);
+    app.handle_event(key(KeyCode::Esc, KeyModifiers::NONE))
+        .await;
+    app.input.insert_str("/motion");
+    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
+        .await;
+    assert!(!app.motion.reduced);
+}
+
+async fn submit(app: &mut App, text: &str) {
+    app.input.insert_str(text);
+    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
+        .await;
+}
+
+fn model_app() -> App {
+    let mut app = test_support::app();
+    app.catalog = test_support::catalog();
+    app
+}
+
+fn alias(app: &App, index: usize) -> &str {
+    &app.catalog.entries()[index].alias
+}
+
+#[tokio::test]
+async fn exact_model_reference_switches_without_picker() {
+    let mut app = model_app();
+    submit(&mut app, "/model compat/glm-5.4").await;
+    assert!(app.picker.is_none());
+    assert_eq!(app.model, "GLM-5.4");
+    assert_eq!(alias(&app, app.current_model.unwrap()), "glm");
+    assert_eq!(app.agent.lock().await.model_name(), "GLM-5.4");
+    let notice = app.lines.last().unwrap();
+    assert!(notice.kind == LineKind::System && notice.text.contains("compat"));
+    assert!(
+        app.toast
+            .as_ref()
+            .unwrap()
+            .0
+            .contains("AHX_TEST_KEY_THAT_IS_NEVER_SET")
+    );
+    // 命令不应当作消息发给模型。
+    assert!(!app.busy);
+}
+
+#[tokio::test]
+async fn fuzzy_term_opens_filtered_picker_and_enter_switches() {
+    let mut app = model_app();
+    submit(&mut app, "/model fla").await;
+    let picker = app.picker.as_ref().expect("picker");
+    assert_eq!(picker.query, "fla");
+    assert_eq!(picker.matches.len(), 1);
+
+    // 继续输入会重新筛选；退格后恢复。
+    app.handle_event(key(KeyCode::Char('z'), KeyModifiers::NONE))
+        .await;
+    assert!(app.picker.as_ref().unwrap().matches.is_empty());
+    app.handle_event(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .await;
+    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
+        .await;
+    assert!(app.picker.is_none());
+    assert_eq!(app.model, "GLM 5.3 Flash");
+}
+
+#[tokio::test]
+async fn picker_arrows_wrap_and_unsupported_model_keeps_it_open() {
+    let mut app = model_app();
+    submit(&mut app, "/model").await;
+    // 空查询：默认模型 glm 排第一。
+    let first = app.picker.as_ref().unwrap().matches[0];
+    assert_eq!(alias(&app, first), "glm");
+
+    // 方向键在两端循环；翻页停在两端。
+    app.handle_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
+    let picker = app.picker.as_ref().unwrap();
+    assert_eq!(picker.selected, picker.matches.len() - 1);
+    app.handle_event(key(KeyCode::Down, KeyModifiers::NONE))
+        .await;
+    assert_eq!(app.picker.as_ref().unwrap().selected, 0);
+    for _ in 0..2 {
+        app.handle_event(key(KeyCode::PageDown, KeyModifiers::NONE))
+            .await;
+    }
+    let picker = app.picker.as_ref().unwrap();
+    assert_eq!(picker.selected, picker.matches.len() - 1);
+    assert_eq!(alias(&app, picker.matches[picker.selected]), "opus");
+
+    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
+        .await;
+    assert!(app.picker.is_some(), "协议不支持时保持打开");
+    assert!(app.toast.as_ref().unwrap().0.contains("anthropic-messages"));
+    assert_eq!(app.model, "test-model");
+
+    app.handle_event(key(KeyCode::Esc, KeyModifiers::NONE))
+        .await;
+    assert!(app.picker.is_none());
+    assert_eq!(app.agent.lock().await.model_name(), "test-model");
+}
+
+#[tokio::test]
+async fn clearing_the_query_keeps_the_selection() {
+    let mut app = model_app();
+    submit(&mut app, "/model").await;
+    app.handle_event(key(KeyCode::Char('g'), KeyModifiers::NONE))
+        .await;
+    assert_eq!(app.picker.as_ref().unwrap().selected, 0);
+    app.handle_event(key(KeyCode::Down, KeyModifiers::NONE))
+        .await;
+    app.handle_event(key(KeyCode::Backspace, KeyModifiers::NONE))
+        .await;
+    let picker = app.picker.as_ref().unwrap();
+    assert!(picker.query.is_empty());
+    assert_eq!((picker.selected, picker.matches.len()), (1, 3));
+}
+
+#[tokio::test]
+async fn model_command_without_catalog_explains_where_to_configure() {
+    let mut app = test_support::app();
+    submit(&mut app, "/model glm").await;
+    assert!(app.picker.is_none());
+    assert!(app.toast.as_ref().unwrap().0.contains("[models]"));
+    assert!(!app.busy);
+
+    app.toast = None;
+    app.handle_event(key(KeyCode::Char('l'), KeyModifiers::CONTROL))
+        .await;
+    assert!(app.picker.is_none());
+    app.handle_event(key(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await;
+    assert!(app.toast.as_ref().unwrap().0.contains("[models]"));
+}
+
+#[tokio::test]
+async fn ctrl_l_opens_the_model_picker_like_pi() {
+    let mut app = model_app();
+    app.handle_event(key(KeyCode::Char('l'), KeyModifiers::CONTROL))
+        .await;
+    let picker = app.picker.as_ref().expect("picker");
+    assert!(picker.query.is_empty());
+    assert_eq!(picker.matches.len(), 3);
+}
+
+#[tokio::test]
+async fn ctrl_p_cycles_usable_models_and_keeps_one_marker() {
+    let mut app = model_app();
+    let ctrl = KeyModifiers::CONTROL;
+    let mut press = async |code, modifiers| {
+        app.handle_event(key(code, modifiers)).await;
+        app.model.clone()
+    };
+    // 启动模型不在目录里：下一个取第一个可用模型；不可用的 opus 被跳过。
+    assert_eq!(press(KeyCode::Char('p'), ctrl).await, "GLM 5.3 Flash");
+    assert_eq!(press(KeyCode::Char('p'), ctrl).await, "GLM-5.4");
+    assert_eq!(press(KeyCode::Char('p'), ctrl).await, "GLM 5.3 Flash");
+    // kitty 协议下 Shift-Ctrl-P 可能报成 SHIFT 修饰或大写字母；Alt-P 是备用键。
+    let shift = ctrl | KeyModifiers::SHIFT;
+    assert_eq!(press(KeyCode::Char('p'), shift).await, "GLM-5.4");
+    assert_eq!(press(KeyCode::Char('P'), ctrl).await, "GLM 5.3 Flash");
+    assert_eq!(
+        press(KeyCode::Char('p'), KeyModifiers::ALT).await,
+        "GLM-5.4"
+    );
+
+    let markers: Vec<_> = app
+        .lines
+        .iter()
+        .filter(|line| line.label == "MODEL")
+        .collect();
+    assert_eq!(markers.len(), 1, "连续切换只更新同一张卡片");
+    assert_eq!(markers[0].text, "GLM-5.4 · compat");
+    assert!(
+        app.input.lines().concat().is_empty(),
+        "快捷键不应写进输入框"
+    );
+    assert!(app.picker.is_none());
+}
+
+async fn type_text(app: &mut App, text: &str) {
+    for c in text.chars() {
+        app.handle_event(key(KeyCode::Char(c), KeyModifiers::NONE))
+            .await;
+    }
+}
+
+fn labels(app: &App) -> Vec<String> {
+    app.completion
+        .iter()
+        .flat_map(|completion| &completion.items)
+        .map(|item| item.label.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn typing_a_model_argument_filters_live_and_tab_completes() {
+    let mut app = model_app();
+    type_text(&mut app, "/model 5").await;
+    // 三个都命中 "5"；不可用的 opus 沉底。
+    let all = labels(&app);
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[2], "claude-opus-5-5");
+
+    type_text(&mut app, "4").await;
+    assert_eq!(labels(&app), ["glm-5.4"]);
+    assert!(!app.completion.as_ref().unwrap().command);
+    app.handle_event(key(KeyCode::Tab, KeyModifiers::NONE))
+        .await;
+    assert!(app.completion.is_none());
+    assert_eq!(app.input.lines(), ["/model compat/glm-5.4"]);
+
+    // 补全结果是精确引用，再按 Enter 直接切换。
+    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
+        .await;
+    assert_eq!(app.model, "GLM-5.4");
+    assert!(app.picker.is_none());
+}
+
+#[tokio::test]
+async fn enter_in_the_argument_menu_completes_without_running() {
+    let mut app = model_app();
+    type_text(&mut app, "/model fla").await;
+    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
+        .await;
+    assert_eq!(app.input.lines(), ["/model compat/glm-5.3-flash"]);
+    assert_eq!(app.model, "test-model");
+    assert!(!app.busy);
+
+    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
+        .await;
+    assert_eq!(app.model, "GLM 5.3 Flash");
+}
+
+#[tokio::test]
+async fn enter_in_the_command_menu_completes_and_runs() {
+    let mut app = model_app();
+    type_text(&mut app, "/mo").await;
+    assert!(app.completion.as_ref().unwrap().command);
+    let both = labels(&app);
+    assert!(both.contains(&"/model".into()) && both.contains(&"/motion".into()));
+
+    type_text(&mut app, "d").await;
+    assert_eq!(labels(&app), ["/model"]);
+    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
+        .await;
+    // 补全成 "/model " 后立即执行：无参数，打开选择器。
+    assert!(app.picker.is_some());
+    assert!(app.input.is_empty());
+    assert!(app.completion.is_none());
+}
+
+#[tokio::test]
+async fn menu_navigation_and_closing_follow_pi() {
+    let mut app = model_app();
+    type_text(&mut app, "/model ").await;
+    let last = labels(&app).len() - 1;
+    app.handle_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
+    assert_eq!(app.completion.as_ref().unwrap().selected, last);
+    app.handle_event(key(KeyCode::Down, KeyModifiers::NONE))
+        .await;
+    assert_eq!(app.completion.as_ref().unwrap().selected, 0);
+
+    // Esc 只关菜单，不打开帮助；Tab 重新打开且不插入制表符。
+    app.handle_event(key(KeyCode::Esc, KeyModifiers::NONE))
+        .await;
+    assert!(app.completion.is_none() && !app.show_help);
+    app.handle_event(key(KeyCode::Tab, KeyModifiers::NONE))
+        .await;
+    assert!(app.completion.is_some());
+    assert_eq!(app.input.lines(), ["/model "]);
+
+    // 粘贴和换行都关闭菜单；继续输入会重新打开。
+    app.handle_event(Event::Paste("g".into())).await;
+    assert!(app.completion.is_none());
+    type_text(&mut app, "l").await;
+    assert!(app.completion.is_some());
+    app.handle_event(key(KeyCode::Char('j'), KeyModifiers::CONTROL))
+        .await;
+    assert!(app.completion.is_none());
+
+    for text in ["/foo bar", "hello /model", "/zzz"] {
+        let mut app = model_app();
+        type_text(&mut app, text).await;
+        assert!(app.completion.is_none(), "{text}");
+    }
+}
+
+#[tokio::test]
+async fn cycling_with_a_single_usable_model_says_so() {
+    let mut app = test_support::app();
+    app.catalog = Catalog::new(
+        toml::from_str("[models.only]\nmodel = \"only-id\"").unwrap(),
+        Tuning::default(),
+    );
+    app.handle_event(key(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await;
+    assert_eq!(app.model, "only");
+    app.handle_event(key(KeyCode::Char('p'), KeyModifiers::CONTROL))
+        .await;
+    assert_eq!(app.toast.as_ref().unwrap().0, "只有一个可用模型");
+}
+
+#[tokio::test]
+async fn model_switch_is_refused_while_a_turn_runs() {
+    let mut app = model_app();
+    submit(&mut app, "hello").await;
+    assert!(app.busy);
+    assert!(!app.switch_model(0).await);
+    assert_eq!(app.model, "test-model");
+    app.shutdown().await;
+}

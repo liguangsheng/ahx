@@ -1,0 +1,278 @@
+# AHX
+
+AHX 是一个用 Rust 编写的极简 agent harness：会话、工具循环、OpenAI-compatible 模型适配和 fullscreen TUI 只有一个清晰边界，扩展不使用动态加载。
+
+## 运行
+
+```sh
+export AHX_API_KEY='...'
+cargo run --release -- \
+  --model gpt-4o-mini \
+  --workspace .
+```
+
+兼容本地或网关服务：
+
+```sh
+cargo run -- --base-url http://127.0.0.1:8000/v1 --model local-model
+```
+
+工作区工具与 Pi 同名：`ls`、`read`、`grep`、`write`。默认只声明 `read`、`ls`、`grep`，保持只读；Pi 默认全开，这里故意不同。明确需要写文件时才启用 `write`：
+
+```sh
+cargo run -- --workspace ./sandbox --allow-write
+```
+
+工具选择规则同 Pi：
+
+```sh
+ahx --tools read,ls        # 白名单，取代默认选择
+ahx --tools 're*'          # 条目可以是模式，* 匹配任意字符
+ahx --tools -grep,+write   # 只有 +名字 / -名字 时，在默认选择上按顺序增删
+ahx --exclude-tools write  # 最后剔除，只接受名字或模式
+ahx --no-tools --tools +read  # 默认选择变为空，--tools 照常生效
+```
+
+- `--tools` 里的名字不能和 `+名字` / `-名字` 混用；`+` / `-` 条目只接受确切名字，不接受模式。
+- `--exclude-tools` 没有增删语义，带 `+` / `-` 前缀的条目直接报错。
+- 求值顺序：
+  1. 默认选择 = `default_tools` 的解析结果，没配则是内置默认；设置里的 `allow_write = true` 或环境变量 `AHX_ALLOW_WRITE` 再加上 `write`；给了 `--no-tools` 则整个清空。
+  2. `--tools`：增删条目改默认选择，白名单取代它，没给则沿用。
+  3. 命令行上显式的 `--allow-write` 加上 `write`。
+  4. 剔除 `--exclude-tools` 命中的，对两种写权限都生效。
+- 写权限按来源分层，与“命令行 > 环境变量 > settings”一致：常驻配置只是默认值，所以开了 `allow_write = true` 的人用 `ahx --tools read,ls,grep` 或 `ahx --no-tools` 仍然得到不含 `write` 的选择，`--tools -write` 也能去掉它；命令行上的 `--allow-write` 在 `--tools` 之后生效，`--allow-write --tools read` 得到 `read`、`write`。
+- 未知的确切名字在启动时报错并指出名字，`--tools`、`--exclude-tools`、`default_tools` 都检查；Pi 是静默忽略。模式不匹配任何工具不算错。
+- 不提供 Pi 的 `--no-builtin-tools` 和短参数 `-xt`、`-nt`。
+
+```sh
+# 构建 release
+make build
+
+# 默认安装到 ~/.local/bin/ahx
+make install
+
+# 覆盖安装前缀或目录
+make install PREFIX=/opt
+make install BINDIR=/custom/bin
+
+# 如果 ~/.local/bin 不在 PATH 中：
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+`make install` 会先执行 `cargo build --locked --release -p ahx`，然后以 `0755` 权限安装 `ahx`。也可以用 `make uninstall` 删除用户目录中的已安装版本。
+
+## 配置
+
+ahx 默认读取用户设置：
+
+```text
+~/.ahx/settings.toml
+```
+
+也可以通过 `AHX_HOME` 指定配置目录，或用 `--config path/to/settings.toml` 指定文件。`--config` 指向的文件必须存在；默认文件不存在时使用内置默认值。
+
+示例：
+
+```toml
+# 默认选择
+# default_provider = "hosted"
+# default_model = "hosted-coder"
+
+# 根级配置必须放在 [providers] / [models] 表之前。
+workspace = "~/Projects"
+max_tool_rounds = 8
+# 只把 write 加进默认工具选择；命令行的 --tools / --no-tools 会取代它
+allow_write = false
+# 对应 Pi 的 defaultTools，见下文
+# default_tools = ["-grep", "+write"]
+no_motion = false
+
+[providers.hosted]
+api = "openai-completions"
+base_url = "https://api.example.com/v1"
+api_key_env = "HOSTED_API_KEY"
+timeout_seconds = 120
+
+[providers.local]
+api = "openai-completions"
+base_url = "http://127.0.0.1:8000/v1"
+api_key_env = "LOCAL_API_KEY"
+timeout_seconds = 600
+
+[models.hosted-coder]
+provider = "hosted"
+model = "vendor/coder-model"
+
+[models.local-coder]
+provider = "local"
+model = "qwen3-coder"
+# 可针对单模型指定密钥环境变量、超时或温度
+# api_key_env = "CODER_API_KEY"
+# timeout_seconds = 900
+# temperature = 0.2
+```
+
+模型和 provider 的选择：
+
+```sh
+ahx --model local-coder
+ahx --provider hosted --model vendor/coder-model
+ahx --api-key-env PROJECT_LLM_KEY
+```
+
+`~/.ahx/settings.toml` 的 provider/model 清单来自 Pi 的 `models.json`，包括显示名、协议类型和 base URL。密钥只以 `api_key_env` 引用环境变量，不从 Pi 复制明文；价格、上下文长度、thinking 映射和 compat 开关 AHX 尚未使用，未迁移。
+
+同一个模型 ID 出现在多个 provider 时，别名带 provider 前缀，例如 `wildtoken-openai/gpt-6.3-astra`。Pi 默认的 `wildtoken-openai` 走 Responses API，而 AHX 目前只有 `openai-completions` adapter，所以默认改用 `wildtoken-openai-compat / gpt-6.3-astra`。选择 `anthropic-messages`、`openai-responses` 或 `google-generative-ai` 的模型时，ahx 启动前即报错，不会把请求发到错误端点。
+
+`model` 既可以是 `[models.<alias>]` 中的别名，也可以直接是 provider 接受的模型 ID。`api_key_env` 只保存环境变量名，不保存密钥本身；优先级为模型、provider、顶层。命令行 `--api-key-env` 和 `AHX_API_KEY_ENV` 可覆盖配置；明文 `--api-key` / `AHX_API_KEY` 优先级最高。
+
+`default_tools` 对应 Pi 的 `defaultTools`，决定启动时的默认工具选择：
+
+- 普通名字（也可以是 `*` 模式）组成选择，取代内置默认 `read`、`ls`、`grep`；随后 `+名字` / `-名字` 按顺序增删，例如 `["ls", "+write"]` 得到 `ls`、`write`。
+- 只有增删条目时在内置默认上修改，例如 `["-grep", "+write"]` 得到 `read`、`ls`、`write`。
+- 空列表 `[]` 表示全部禁用。
+- 未知的确切名字启动即报错；`+` / `-` 条目不接受模式。
+- `allow_write = true`（或 `AHX_ALLOW_WRITE`）在 `default_tools` 的结果上再加 `write`。命令行的 `--no-tools`、`--tools` 在这之后生效，可以清空、取代或增删这个默认选择。
+
+配置优先级：
+
+```text
+命令行参数 > AHX_* 环境变量 > ~/.ahx/settings.toml > 内置默认值
+```
+
+密钥通过 `api_key_env` 或 `AHX_API_KEY` 显式指定，不会自动读取其他 provider 的环境变量。配置文件中的 `workspace = "~"` 会展开为当前用户的 home 目录。
+
+## 系统提示词
+
+与 Pi 相同，系统提示词由 Markdown 文件提供，不写在 `settings.toml` 里：
+
+| 文件 | 作用 |
+| --- | --- |
+| `~/.ahx/SYSTEM.md` | 替换内置提示词 |
+| `~/.ahx/APPEND_SYSTEM.md` | 追加到提示词末尾 |
+| `<workspace>/.ahx/SYSTEM.md` | 项目级替换，需信任 |
+| `<workspace>/.ahx/APPEND_SYSTEM.md` | 项目级追加，需信任 |
+
+- 同名文件不合并：已信任的项目文件存在时，完全取代全局同名文件；文件为空则回到内置提示词。
+- `--system-prompt <TEXT|PATH>` 优先于所有 `SYSTEM.md`；`--append-system-prompt <TEXT|PATH>` 可多次给出，取代 `APPEND_SYSTEM.md`。参数指向已存在的文件时读文件，否则按字面文本处理。旧参数 `--system` 仍可用。
+- 最终顺序：基础提示词 → 插件的工具说明 → 追加段。追加段在最后，可以覆盖前面的约定。
+- 启动页显示实际生效的来源，例如 `SYSTEM.md · 项目`。
+
+项目文件可能来自克隆的仓库，因此加载前需要信任决定，规则同 Pi：
+
+1. `--approve`（`-a`）或 `--no-approve` 仅对本次进程生效；
+2. 否则查 `~/.ahx/trust.json`，当前目录或最近祖先目录的决定生效；
+3. 否则按 `default_project_trust`（`ask` / `always` / `never`，默认 `ask`）。
+
+`ask` 时启动会弹出全屏对话框：信任此目录、信任上级目录、仅本次信任、不信任、仅本次不信任。`Esc` 等同仅本次不信任。只有存在本次会用到的项目文件时才询问；未信任时跳过项目文件并提示。工作区就是 home 时，`.ahx` 即全局目录，不需要信任。`trust.json` 与 Pi 同格式，权限 0600。
+
+## 全屏工作台
+
+界面使用 `ratatui` + `ratatui-textarea`，极简深色风格，不依赖 Nerd Font。屏幕只有三段：
+
+- **顶栏**：左边 `ahx`，右边依次是可写标记（仅 `--allow-write` 时）、本轮耗时或累计 tokens、模型、状态点。状态点请求中转动，空闲时为绿色；上一轮被取消为琥珀色，失败为红色。
+- **对话**：每条消息是一张没有标题的卡片，只靠左侧色条区分：蓝色是你，绿色是回复，琥珀色是进行中的工具，紫色是系统消息，红色是错误。回答支持 Markdown、代码块和表格。工具调用压成一行（名称、关键参数、状态与耗时），`Ctrl-T` 展开参数与结果。宽屏上内容居中，最宽 112 列。
+- **输入框**：圆角边框，没有标题和占位说明。短暂提示嵌在底边右侧；向上翻看历史时右上角显示 `↓`。
+
+启动页只有 logo、工作区路径和生效的提示词来源。屏幕上不列快捷键：输入 `/` 弹出命令菜单，`F1` 打开按键表。插件列表用 `/plugins` 查看。
+
+动效包括启动淡入、新消息入场、流式回复的色条呼吸、等待首字时的转圈和请求中输入框的呼吸。动画按时间驱动，约 30 FPS；空闲时不持续重绘。
+
+```sh
+# 关闭装饰动效，保留状态更新
+cargo run --release -- --no-motion
+# 也可设置 AHX_NO_MOTION=true；运行时输入 /motion 切换
+```
+
+| 操作 | 快捷键 |
+| --- | --- |
+| 发送 | `Enter` |
+| 换行 | `Shift+Enter` / `Alt+Enter` / `Ctrl-J` |
+| 取消当前请求 | `Esc` |
+| 帮助 | `F1`；空闲时也可按 `Esc` |
+| 滚动历史 | `PageUp` / `PageDown` / 鼠标滚轮 |
+| 回到最新消息 | `Ctrl-End` |
+| 展开 / 收起工具详情 | `Ctrl-T` |
+| 选择模型（同 `/model`） | `Ctrl-L` |
+| 切到下一个 / 上一个模型 | `Ctrl-P` / `Shift+Ctrl-P`（或 `Alt-P`） |
+| 退出并恢复终端 | `Ctrl-C` |
+
+模型快捷键与 Pi 相同。ahx 启动时开启 kitty 键盘协议，`Shift+Enter`、`Shift+Ctrl-P` 靠它与 `Enter`、`Ctrl-P` 区分；不支持该协议的终端用 `Alt+Enter` 换行、`Alt-P` 切到上一个模型。
+
+忙碌时仍可编辑下一条草稿；粘贴多行文本不会直接执行命令。向上滚动后，流式输出不会强制把视图拉回底部。
+
+`/clear` 开启新会话，`/plugins` 查看扩展，`/help` 查看快捷键，`/quit` 退出。取消只终止当前请求，不撤销已执行的文件写入。
+
+### 切换模型
+
+`/model` 的行为与 Pi 相同：
+
+- `/model`：打开选择器。当前模型（✓）和 `default_model`（标“默认”）排在最前；其余可用模型在前，协议尚无 adapter 的标“不可用”排在后面。
+- 输入 `/model ` 后的词时，输入框上方实时列出模糊匹配的模型（最多 5 行）。`↑↓` 选择，`Tab` 或 `Enter` 把 `provider/模型ID` 补进输入框，再按 `Enter` 切换；`Esc` 关闭菜单，`Tab` 重新打开。输入 `/` 时同样列出命令，`Enter` 补全并执行。这套按键与 Pi 一致。
+- 不补全、直接提交 `/model <词>`：精确命中别名、`provider/模型ID` 或唯一的模型 ID 时直接切换；否则以该词为筛选词打开选择器。
+- `Ctrl-L` 等同 `/model`。`Ctrl-P` / `Shift+Ctrl-P` 按目录顺序在可用模型间切到下一个 / 上一个，到头循环；当前模型不在目录里时从第一个（或最后一个）开始。连续切换之间没有新消息时，会话里只保留一张 `MODEL` 卡片。
+- 筛选是模糊匹配（`nucleo-matcher`）：按空格或 `/` 拆词，每个词的字符都要在 `provider/模型ID`、显示名和别名里依次出现。结果按匹配度排序，不可用的沉底；输入 `default` 的前缀时默认模型置顶。例如 `/model glm 54`、`/model compat/flash`。
+- 选择器里直接输入继续筛选。`↑↓` 或 `Ctrl-P` / `Ctrl-N` 移动，到头循环；`PgUp` / `PgDn` 翻页；`Enter` 切换，`Ctrl-U` 清空，`Esc` 关闭。底部一行显示选中模型的名称、provider 和协议；不可用时显示原因。
+
+切换保留已提交的会话历史，下一轮请求起使用新模型；请求进行中不能切换。端点只取 `settings.toml` 中该模型的配置：`--provider`、`--base-url`、`--api-key`、`--api-key-env` 及对应环境变量只作用于启动模型，避免把密钥发往别的 provider。`--temperature`、`--max-tool-rounds`、`--timeout-seconds` 是会话级调优，切换后仍优先于 settings。不可用的模型只列出，不能切换；配置了 `api_key_env` 而环境变量不存在时，切换后会提示。
+
+
+## Workspace
+
+```text
+crates/ahx-core       协议、Model/Tool/Plugin trait、会话与工具循环
+crates/ahx-openai     OpenAI Chat Completions 兼容适配器，支持 JSON/SSE
+crates/ahx-cli        fullscreen ratatui 应用
+plugins/ahx-workspace 工作区文件插件
+```
+
+`ahx-core` 不依赖 HTTP 或 TUI。模型通过 `Model` trait 接入；插件 crate 实现 `Plugin`，在宿主显式 `register_plugin`。一个插件的所有工具会先完成名称和 JSON Schema 校验，校验失败不会部分注册。
+
+插件总是注册全部工具，宿主再用 `ToolRegistry::retain` 按名字保留子集；`names()` 列出注册过的全部工具名，供匹配和校验。未保留的工具不出现在 `definitions()` 里，`get()` 也取不到，模型调用时按未知工具处理。
+
+```rust
+use ahx_core::{Plugin, PluginManifest, Tool, ToolRegistry};
+
+pub struct MyPlugin;
+
+impl Plugin for MyPlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            name: "my-plugin".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            description: "one application-specific capability".into(),
+        }
+    }
+
+    fn tools(&self) -> Vec<Box<dyn Tool>> {
+        vec![/* Box::new(MyTool) */]
+    }
+}
+
+// host startup:
+registry.register_plugin(MyPlugin)?;
+```
+
+插件边界是静态 Rust ABI：后续扩展直接增加 workspace member crate，并在宿主显式注册。没有运行时扫描、`libloading`、脚本执行或隐式权限提升。
+
+## 安全边界
+
+- 工作区路径通过 `cap-std::fs::Dir` 访问；工具不使用进程当前目录做 I/O。
+- 绝对路径、`..`、符号链接、`.git`、`.pi`、`.ahx` 和 `.env*` 被拒绝或隐藏。`.ahx` 里是项目提示词，模型不能读写它，避免改写下一次会话的指令。
+- 读取、搜索、写入都有大小和数量上限；写入通过目录内临时文件完整写入后替换。
+- 内置默认只选 `read`、`ls`、`grep`。`write` 只有被明确选中才声明：设置里的 `allow_write = true` / `AHX_ALLOW_WRITE`（只改默认选择，显式的 `--tools`、`--no-tools` 会取代它）、`default_tools`、`--tools` 里的 `+write` 或含 `write` 的白名单、命令行上的 `--allow-write`；`--exclude-tools write` 优先于上述所有方式。未选中的工具模型根本看不到；即使模型直接调用，也按未知工具拒绝。顶栏的“可写”按最终选择里有没有 `write` 显示。
+- 工具名写错在启动时报错退出，不会静默地少开或多开工具。
+- 模型返回的工具参数必须是对象；未知工具、失败和非法参数都会作为 tool 消息交回模型。
+- 会话历史按整轮提交；请求取消或模型失败时，未完成轮次不会写入历史。已经产生的外部写入不做事务回滚。
+
+## 验证
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+cargo build --release -p ahx
+
+# Linux / macOS：本地模拟模型 + 真实伪终端，无需 API key
+python3 scripts/ui_smoke.py --binary target/release/ahx
+```

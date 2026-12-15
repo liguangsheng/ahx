@@ -1,0 +1,318 @@
+use super::theme::*;
+use crate::app::{App, CANCELLED, FAILED, LineKind, RenderCache, ToolStatus, UiLine};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::Color,
+    text::{Line, Span, Text},
+    widgets::{
+        Block, BorderType, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState,
+        Wrap,
+    },
+};
+use std::{path::Path, time::Duration};
+
+/// 对话区：每条消息是一张无标题卡片，只靠左侧色条区分角色。
+pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
+    if area.width < 8 || area.height == 0 {
+        return;
+    }
+    if app.lines.is_empty() && !app.busy {
+        welcome(frame, area, app);
+        app.scroll.update(0, area.height as usize);
+        return;
+    }
+    // 右侧两列留给滚动条；正文在色条右边空一列。
+    let area = Rect::new(area.x, area.y, area.width - 2, area.height);
+    let width = area.width.saturating_sub(2).max(1);
+    let mut total = 0;
+    for message in &mut app.lines {
+        if message
+            .rendered
+            .as_ref()
+            .is_none_or(|c| c.width != width || c.expanded != app.expand_tools)
+        {
+            message.rendered = Some(prepare(message, width, app.expand_tools));
+        }
+        total += rows(message) + 1;
+    }
+    let thinking = app.busy
+        && !app
+            .lines
+            .iter()
+            .enumerate()
+            .any(|(i, _)| app.is_streaming(i))
+        && !app
+            .tool_states
+            .iter()
+            .any(|t| t.status == ToolStatus::Running);
+    if thinking {
+        total += 2;
+    }
+    // 最后一张卡片后面不留空行。
+    let total = total.saturating_sub(1);
+    app.scroll.update(total, area.height as usize);
+    let offset = app.scroll.position();
+
+    let mut start = 0;
+    for (index, message) in app.lines.iter().enumerate() {
+        let height = rows(message);
+        if let Some((visible, skipped)) = clip(area, start, height, offset) {
+            card(frame, visible, skipped, index, message, app);
+        }
+        start += height + 1;
+    }
+    // 等待第一个字时只有一条色条和转动的点。
+    if thinking && let Some((visible, _)) = clip(area, start, 1, offset) {
+        bar(frame, visible, MINT);
+        frame.render_widget(
+            Paragraph::new(Span::styled(app.motion.spinner(), style(MINT))),
+            inset(visible),
+        );
+    }
+    if app.scroll.max > 0 {
+        let mut state = ScrollbarState::new(total)
+            .position(offset)
+            .viewport_content_length(area.height as usize);
+        frame.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .begin_symbol(None)
+                .end_symbol(None)
+                .track_symbol(Some("│"))
+                .track_style(style(BG))
+                .thumb_style(style(BORDER)),
+            Rect::new(area.right() + 1, area.y, 1, area.height),
+            &mut state,
+        );
+    }
+}
+
+// 工具卡片多一行实时标题；其余卡片至少占一行，流式回复的第一个字到来前也有位置。
+fn rows(message: &UiLine) -> usize {
+    let body = message.rendered.as_ref().map_or(0, |c| c.height);
+    if message.kind == LineKind::Tool {
+        body + 1
+    } else {
+        body.max(1)
+    }
+}
+
+fn card(
+    frame: &mut Frame,
+    visible: Rect,
+    skipped: usize,
+    index: usize,
+    message: &UiLine,
+    app: &App,
+) {
+    let reveal = app.motion.reveal(message.arrived, 0.35);
+    let mut color = accent(message, app);
+    if app.is_streaming(index) {
+        color = mix(BORDER, color, 0.45 + app.motion.pulse(0.0) * 0.55);
+    }
+    bar(frame, visible, mix(BG, color, reveal));
+    let mut body = inset(visible);
+    let mut skip = skipped;
+    if message.kind == LineKind::Tool {
+        if skip == 0 {
+            let header = Rect { height: 1, ..body };
+            frame.render_widget(
+                Paragraph::new(tool_header(message, app, body.width)),
+                header,
+            );
+            body.y += 1;
+            body.height -= 1;
+        } else {
+            skip -= 1;
+        }
+    }
+    let Some(cache) = &message.rendered else {
+        return;
+    };
+    if body.height == 0 || cache.height == 0 {
+        return;
+    }
+    frame.render_widget(
+        Paragraph::new(cache.text.clone())
+            .style(style(mix(MUTED, TEXT, reveal)))
+            .wrap(Wrap { trim: false })
+            .scroll((skip.min(u16::MAX as usize) as u16, 0)),
+        body,
+    );
+}
+
+fn bar(frame: &mut Frame, area: Rect, color: Color) {
+    frame.render_widget(
+        Block::default()
+            .borders(Borders::LEFT)
+            .border_type(BorderType::Thick)
+            .border_style(style(color)),
+        area,
+    );
+}
+
+fn inset(area: Rect) -> Rect {
+    Rect {
+        x: area.x + 2,
+        width: area.width.saturating_sub(2),
+        ..area
+    }
+}
+
+/// 工具卡片的一行：名称、关键参数、状态。例如 "read  README.md   ✓ 12ms"。
+fn tool_header(message: &UiLine, app: &App, width: u16) -> Line<'static> {
+    let tool = message
+        .tool_id
+        .as_ref()
+        .and_then(|id| app.tool_states.iter().find(|t| &t.id == id));
+    let (state, color) = match tool.map(|t| (t.status, t.duration_ms)) {
+        Some((ToolStatus::Done, ms)) => (format!("✓ {}", duration(ms)), DIM),
+        Some((ToolStatus::Failed, ms)) => (format!("× {}", duration(ms)), RED),
+        Some((ToolStatus::Cancelled, _)) => ("×".into(), DIM),
+        Some((ToolStatus::Running, _)) | None => (app.motion.spinner().into(), AMBER),
+    };
+    let room = width.saturating_sub(state.chars().count() as u16 + 2);
+    let title = fit(&message.label, room);
+    let (name, detail) = title.split_once("  ").unwrap_or((title.as_str(), ""));
+    let mut spans = vec![Span::styled(name.to_owned(), style(TEXT))];
+    if !detail.is_empty() {
+        spans.push(Span::styled(format!("  {detail}"), style(MUTED)));
+    }
+    spans.push(Span::styled(format!("  {state}"), style(color)));
+    Line::from(spans)
+}
+
+fn duration(ms: u128) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    }
+}
+
+fn prepare(message: &UiLine, width: u16, expanded: bool) -> RenderCache {
+    let source = clean(&message.text);
+    let text = match message.kind {
+        LineKind::Assistant => {
+            let options = tui_markdown::Options::new(Markdown).table_width(width);
+            own(tui_markdown::from_str_with_options(&source, &options))
+        }
+        // 工具默认只有标题行；Ctrl-T 展开参数或结果。
+        LineKind::Tool if !expanded => Text::default(),
+        LineKind::Tool | LineKind::System => Text::styled(source, style(MUTED)),
+        LineKind::Error => Text::styled(source, style(RED)),
+        LineKind::User => Text::from(source),
+    };
+    let height = if text.lines.is_empty() {
+        0
+    } else {
+        Paragraph::new(text.clone())
+            .wrap(Wrap { trim: false })
+            .line_count(width)
+    };
+    RenderCache {
+        width,
+        expanded,
+        text,
+        height,
+    }
+}
+
+fn own(text: Text<'_>) -> Text<'static> {
+    Text {
+        alignment: text.alignment,
+        style: text.style,
+        lines: text
+            .lines
+            .into_iter()
+            .map(|line| Line {
+                style: line.style,
+                alignment: line.alignment,
+                spans: line
+                    .spans
+                    .into_iter()
+                    .map(|s| Span::styled(s.content.into_owned(), s.style))
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+fn accent(message: &UiLine, app: &App) -> Color {
+    match message.kind {
+        LineKind::User => BLUE,
+        // 被打断的回复只换色条颜色，不加文字。
+        LineKind::Assistant => match message.label.as_str() {
+            CANCELLED => AMBER,
+            FAILED => RED,
+            _ => MINT,
+        },
+        LineKind::System => LILAC,
+        LineKind::Error => RED,
+        LineKind::Tool => match message
+            .tool_id
+            .as_ref()
+            .and_then(|id| app.tool_states.iter().find(|t| &t.id == id))
+            .map(|t| t.status)
+        {
+            Some(ToolStatus::Failed) => RED,
+            Some(ToolStatus::Done | ToolStatus::Cancelled) => DIM,
+            _ => AMBER,
+        },
+    }
+}
+
+fn clip(area: Rect, start: usize, height: usize, offset: usize) -> Option<(Rect, usize)> {
+    let first = start.max(offset);
+    let end = (start + height).min(offset + area.height as usize);
+    (first < end).then(|| {
+        (
+            Rect::new(
+                area.x,
+                area.y + (first - offset) as u16,
+                area.width,
+                (end - first) as u16,
+            ),
+            first - start,
+        )
+    })
+}
+
+/// 启动页：logo、工作区、生效的提示词来源。
+fn welcome(frame: &mut Frame, area: Rect, app: &App) {
+    let fade = app.motion.reveal(Duration::ZERO, 0.6);
+    let mut lines = vec![
+        Line::from(vec![
+            Span::styled("◆ ", bold(mix(BG, MINT, fade))),
+            Span::styled("ahx", bold(mix(BG, TEXT, fade))),
+        ]),
+        Line::from(""),
+        Line::styled(
+            fit(&home(&app.workspace), area.width),
+            style(mix(BG, MUTED, fade)),
+        ),
+    ];
+    if !app.prompt_sources.is_empty() {
+        lines.push(Line::styled(
+            fit(&app.prompt_sources.join("   "), area.width),
+            style(mix(BG, DIM, fade)),
+        ));
+    }
+    let height = (lines.len() as u16).min(area.height);
+    let content = Rect::new(
+        area.x,
+        area.y + area.height.saturating_sub(height) / 2,
+        area.width,
+        height,
+    );
+    frame.render_widget(Paragraph::new(lines).centered(), content);
+}
+
+// 家目录缩写成 ~，例如 /home/me/Projects/ahx → ~/Projects/ahx。
+fn home(path: &Path) -> String {
+    match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}

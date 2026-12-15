@@ -1,0 +1,537 @@
+use crate::trust::DefaultTrust;
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    io::ErrorKind,
+    path::{Path, PathBuf},
+};
+
+const DEFAULT_MODEL: &str = "gpt-4o-mini";
+const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
+// 只有这一种协议有 adapter。其余协议可以登记，但不能发请求。
+const SUPPORTED_API: &str = "openai-completions";
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct Settings {
+    pub(crate) default_provider: Option<String>,
+    pub(crate) default_model: Option<String>,
+    pub(crate) provider: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) base_url: Option<String>,
+    pub(crate) api_key: Option<String>,
+    pub(crate) api_key_env: Option<String>,
+    pub(crate) providers: BTreeMap<String, ProviderSettings>,
+    pub(crate) models: BTreeMap<String, ModelSettings>,
+    pub(crate) workspace: Option<PathBuf>,
+    pub(crate) max_tool_rounds: Option<usize>,
+    pub(crate) timeout_seconds: Option<u64>,
+    /// 旧键，只用来报错。系统提示词已移到 SYSTEM.md，忽略它会让旧配置惄悄失效。
+    #[serde(alias = "system_prompt")]
+    pub(crate) system: Option<toml::Value>,
+    /// 对应 Pi 的 defaultProjectTrust：ask、always 或 never。
+    pub(crate) default_project_trust: Option<DefaultTrust>,
+    pub(crate) temperature: Option<f32>,
+    pub(crate) allow_write: Option<bool>,
+    /// 对应 Pi 的 defaultTools：普通名字取代内置默认，+名字 / -名字 按顺序增删；空列表全部禁用。
+    pub(crate) default_tools: Option<Vec<String>>,
+    pub(crate) no_motion: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct ProviderSettings {
+    pub(crate) name: Option<String>,
+    pub(crate) api: Option<String>,
+    pub(crate) base_url: Option<String>,
+    pub(crate) api_key: Option<String>,
+    pub(crate) api_key_env: Option<String>,
+    pub(crate) timeout_seconds: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct ModelSettings {
+    pub(crate) name: Option<String>,
+    pub(crate) api: Option<String>,
+    pub(crate) provider: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) base_url: Option<String>,
+    pub(crate) api_key: Option<String>,
+    pub(crate) api_key_env: Option<String>,
+    pub(crate) timeout_seconds: Option<u64>,
+    pub(crate) max_tool_rounds: Option<usize>,
+    pub(crate) temperature: Option<f32>,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Overrides {
+    pub(crate) provider: Option<String>,
+    pub(crate) model: Option<String>,
+    pub(crate) base_url: Option<String>,
+    pub(crate) api_key: Option<String>,
+    pub(crate) api_key_env: Option<String>,
+    pub(crate) workspace: Option<PathBuf>,
+    pub(crate) max_tool_rounds: Option<usize>,
+    pub(crate) timeout_seconds: Option<u64>,
+    pub(crate) temperature: Option<f32>,
+    pub(crate) allow_write: Option<bool>,
+    pub(crate) no_motion: Option<bool>,
+}
+
+#[derive(Debug)]
+pub(crate) struct Config {
+    pub(crate) provider: String,
+    pub(crate) provider_name: String,
+    pub(crate) api: String,
+    pub(crate) model: String,
+    pub(crate) model_name: String,
+    pub(crate) base_url: String,
+    pub(crate) api_key: Option<String>,
+    pub(crate) api_key_env: Option<String>,
+    pub(crate) workspace: PathBuf,
+    pub(crate) max_tool_rounds: usize,
+    pub(crate) timeout_seconds: u64,
+    pub(crate) project_trust: DefaultTrust,
+    pub(crate) temperature: Option<f32>,
+    pub(crate) allow_write: bool,
+    pub(crate) default_tools: Option<Vec<String>>,
+    pub(crate) no_motion: bool,
+}
+
+impl Settings {
+    /// 全局配置目录：AHX_HOME，否则 ~/.ahx。settings、SYSTEM.md、trust.json 都在这里。
+    pub(crate) fn home() -> Option<PathBuf> {
+        env::var_os("AHX_HOME")
+            .map(PathBuf::from)
+            .or_else(|| dirs::home_dir().map(|home| home.join(".ahx")))
+    }
+
+    pub(crate) fn default_path() -> Option<PathBuf> {
+        Some(Self::home()?.join("settings.toml"))
+    }
+
+    pub(crate) fn load(path: Option<&Path>, required: bool) -> Result<Self> {
+        let Some(path) = path else {
+            return Ok(Self::default());
+        };
+        let contents = match fs::read_to_string(path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == ErrorKind::NotFound && !required => {
+                return Ok(Self::default());
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("读取设置文件 {} 失败", path.display()));
+            }
+        };
+        toml::from_str(&contents).with_context(|| format!("解析设置文件 {} 失败", path.display()))
+    }
+
+    pub(crate) fn resolve(&self, overrides: Overrides) -> Result<Config> {
+        let model_ref = overrides
+            .model
+            .clone()
+            .or_else(|| self.model.clone())
+            .or_else(|| self.default_model.clone())
+            .unwrap_or_else(|| DEFAULT_MODEL.into());
+        let model_settings = self.models.get(&model_ref).cloned().unwrap_or_default();
+
+        let provider = overrides
+            .provider
+            .clone()
+            .or_else(|| model_settings.provider.clone())
+            .or_else(|| self.provider.clone())
+            .or_else(|| self.default_provider.clone())
+            .unwrap_or_else(|| "default".into());
+        let provider_settings = self.providers.get(&provider).cloned().unwrap_or_default();
+        let provider_name = provider_settings
+            .name
+            .clone()
+            .unwrap_or_else(|| provider.clone());
+        let provider_configured = provider == "default"
+            || self.providers.contains_key(&provider)
+            || model_settings.base_url.is_some()
+            || self.base_url.is_some()
+            || overrides.base_url.is_some();
+
+        let model = model_settings
+            .model
+            .clone()
+            .unwrap_or_else(|| model_ref.clone());
+        let model_name = model_settings
+            .name
+            .clone()
+            .unwrap_or_else(|| model_ref.clone());
+        let api = model_settings
+            .api
+            .or(provider_settings.api)
+            .unwrap_or_else(|| SUPPORTED_API.into());
+        let base_url = overrides
+            .base_url
+            .or(model_settings.base_url)
+            .or(provider_settings.base_url)
+            .or_else(|| self.base_url.clone())
+            .unwrap_or_else(|| DEFAULT_BASE_URL.into());
+        let api_key_env = overrides
+            .api_key_env
+            .or(model_settings.api_key_env)
+            .or(provider_settings.api_key_env)
+            .or_else(|| self.api_key_env.clone());
+        let api_key = overrides
+            .api_key
+            .or(model_settings.api_key)
+            .or(provider_settings.api_key)
+            .or_else(|| self.api_key.clone());
+        let workspace = overrides
+            .workspace
+            .or_else(|| self.workspace.clone())
+            .unwrap_or_else(|| PathBuf::from("."));
+        let max_tool_rounds = overrides
+            .max_tool_rounds
+            .or(model_settings.max_tool_rounds)
+            .or(self.max_tool_rounds)
+            .unwrap_or(8);
+        let timeout_seconds = overrides
+            .timeout_seconds
+            .or(model_settings.timeout_seconds)
+            .or(provider_settings.timeout_seconds)
+            .or(self.timeout_seconds)
+            .unwrap_or(120);
+        let temperature = overrides
+            .temperature
+            .or(model_settings.temperature)
+            .or(self.temperature);
+        let allow_write = overrides.allow_write.or(self.allow_write).unwrap_or(false);
+        let no_motion = overrides.no_motion.or(self.no_motion).unwrap_or(false);
+
+        if self.system.is_some() {
+            bail!(
+                "settings: system 已改为 SYSTEM.md；请把内容移到配置目录下的 SYSTEM.md（默认 ~/.ahx/SYSTEM.md），并删除该键"
+            );
+        }
+        if model.trim().is_empty() {
+            bail!("settings: model 不能为空");
+        }
+        if provider.trim().is_empty() {
+            bail!("settings: provider 不能为空");
+        }
+        if !provider_configured {
+            bail!("settings: provider '{provider}' 未定义；请在 [providers.{provider}] 中配置它");
+        }
+        if base_url.trim().is_empty() {
+            bail!("settings: base_url 不能为空");
+        }
+        if max_tool_rounds > 64 {
+            bail!("settings: max_tool_rounds 不能超过 64");
+        }
+        if timeout_seconds == 0 || timeout_seconds > 3600 {
+            bail!("settings: timeout_seconds 必须在 1..=3600 内");
+        }
+
+        Ok(Config {
+            provider,
+            provider_name,
+            api,
+            model,
+            model_name,
+            base_url,
+            api_key,
+            api_key_env,
+            workspace: expand_tilde(workspace),
+            max_tool_rounds,
+            timeout_seconds,
+            project_trust: self.default_project_trust.unwrap_or_default(),
+            temperature,
+            allow_write,
+            default_tools: self.default_tools.clone(),
+            no_motion,
+        })
+    }
+}
+
+impl Config {
+    // 登记与运行分开：清单可以完整对齐 Pi，但协议不匹配时不能把请求发到错误端点。
+    pub(crate) fn ensure_supported_api(&self) -> Result<()> {
+        if self.api != SUPPORTED_API {
+            bail!(
+                "模型 {} 的 provider '{}' 使用 '{}' 协议；ahx 目前只支持 '{SUPPORTED_API}'",
+                self.model_name,
+                self.provider,
+                self.api
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn resolve_api_key(&self) -> Option<String> {
+        self.resolve_api_key_with(|name| env::var(name).ok())
+    }
+
+    fn resolve_api_key_with(&self, lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+        self.api_key
+            .clone()
+            .or_else(|| self.api_key_env.as_deref().and_then(lookup))
+    }
+}
+
+fn expand_tilde(path: PathBuf) -> PathBuf {
+    let value = path.to_string_lossy();
+    let Some(home) = dirs::home_dir() else {
+        return path;
+    };
+    if value == "~" {
+        return home;
+    }
+    if let Some(relative) = value.strip_prefix("~/") {
+        return home.join(relative);
+    }
+    path
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn default_path_uses_ahx_directory() {
+        let path = Settings::default_path().unwrap();
+        assert!(path.ends_with(".ahx/settings.toml"));
+    }
+    #[test]
+    fn missing_default_file_is_optional() {
+        let directory = tempdir().unwrap();
+        let settings =
+            Settings::load(Some(&directory.path().join("settings.toml")), false).unwrap();
+        let config = settings.resolve(Overrides::default()).unwrap();
+        assert_eq!(config.model, DEFAULT_MODEL);
+        assert_eq!(config.max_tool_rounds, 8);
+    }
+
+    #[test]
+    fn toml_values_are_overridden_by_explicit_values() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        fs::write(&path, "model = 'from-file'\nmax_tool_rounds = 3\nallow_write = true\nworkspace = '~/project'\n").unwrap();
+        let settings = Settings::load(Some(&path), true).unwrap();
+        let config = settings
+            .resolve(Overrides {
+                model: Some("from-cli".into()),
+                allow_write: Some(false),
+                ..Overrides::default()
+            })
+            .unwrap();
+        assert_eq!(config.model, "from-cli");
+        assert_eq!(config.max_tool_rounds, 3);
+        assert!(!config.allow_write);
+        assert!(config.workspace.ends_with("project"));
+    }
+
+    #[test]
+    fn provider_and_model_alias_resolve_api_key_environment_name() {
+        let settings: Settings = toml::from_str(
+            r#"
+            default_provider = "local"
+            default_model = "coding"
+            [providers.local]
+            name = "Local Gateway"
+            api = "openai-completions"
+            base_url = "http://local/v1"
+            api_key_env = "LOCAL_KEY"
+            timeout_seconds = 600
+            [models.coding]
+            name = "Coding Large"
+            provider = "local"
+            model = "vendor/coding"
+        "#,
+        )
+        .unwrap();
+        let config = settings.resolve(Overrides::default()).unwrap();
+        assert_eq!(config.api, "openai-completions");
+        assert_eq!(config.provider, "local");
+        assert_eq!(config.provider_name, "Local Gateway");
+        assert_eq!(config.model_name, "Coding Large");
+        assert_eq!(config.model, "vendor/coding");
+        assert_eq!(config.base_url, "http://local/v1");
+        assert_eq!(config.api_key_env.as_deref(), Some("LOCAL_KEY"));
+        assert_eq!(config.timeout_seconds, 600);
+    }
+
+    #[test]
+    fn cli_provider_selects_provider_while_model_alias_selects_model_id() {
+        let settings: Settings = toml::from_str(
+            r#"
+            default_provider = "primary"
+            default_model = "coder"
+            [providers.primary]
+            base_url = "https://primary.example/v1"
+            api_key_env = "PRIMARY_KEY"
+            [providers.secondary]
+            base_url = "http://secondary/v1"
+            api_key_env = "SECONDARY_KEY"
+            [models.coder]
+            provider = "primary"
+            model = "vendor/coder-large"
+            api_key_env = "CODER_KEY"
+        "#,
+        )
+        .unwrap();
+
+        let default = settings.resolve(Overrides::default()).unwrap();
+        assert_eq!(default.provider, "primary");
+        assert_eq!(default.model, "vendor/coder-large");
+        assert_eq!(default.api_key_env.as_deref(), Some("CODER_KEY"));
+
+        let selected = settings
+            .resolve(Overrides {
+                provider: Some("secondary".into()),
+                model: Some("coder".into()),
+                ..Overrides::default()
+            })
+            .unwrap();
+        assert_eq!(selected.provider, "secondary");
+        assert_eq!(selected.model, "vendor/coder-large");
+        assert_eq!(selected.base_url, "http://secondary/v1");
+        assert_eq!(selected.api_key_env.as_deref(), Some("CODER_KEY"));
+
+        let key_override = settings
+            .resolve(Overrides {
+                provider: Some("secondary".into()),
+                model: Some("coder".into()),
+                api_key_env: Some("CLI_KEY".into()),
+                ..Overrides::default()
+            })
+            .unwrap();
+        assert_eq!(key_override.api_key_env.as_deref(), Some("CLI_KEY"));
+    }
+
+    #[test]
+    fn api_key_env_is_resolved_without_storing_secret_in_config() {
+        let settings: Settings = toml::from_str(
+            r#"
+            api_key_env = "GLOBAL_KEY"
+            [providers.remote]
+            base_url = "https://remote.example/v1"
+            [models.secure]
+            provider = "remote"
+            model = "secure-model"
+            api_key_env = "MODEL_KEY"
+        "#,
+        )
+        .unwrap();
+        let config = settings
+            .resolve(Overrides {
+                model: Some("secure".into()),
+                ..Overrides::default()
+            })
+            .unwrap();
+        assert_eq!(config.api_key, None);
+        assert_eq!(config.api_key_env.as_deref(), Some("MODEL_KEY"));
+        assert_eq!(
+            config
+                .resolve_api_key_with(|name| Some(name.to_owned()))
+                .as_deref(),
+            Some("MODEL_KEY")
+        );
+        assert_eq!(config.resolve_api_key_with(|_| None), None);
+    }
+
+    #[test]
+    fn unknown_named_provider_requires_a_definition_or_endpoint() {
+        let settings = Settings {
+            default_provider: Some("missing".into()),
+            ..Settings::default()
+        };
+        assert!(settings.resolve(Overrides::default()).is_err());
+    }
+    #[test]
+    fn model_can_override_provider_protocol_and_keep_it_visible() {
+        let settings: Settings = toml::from_str(
+            r#"
+            default_provider = "mixed"
+            default_model = "responses-model"
+            [providers.mixed]
+            api = "openai-completions"
+            base_url = "http://gateway/v1"
+            [models.responses-model]
+            api = "openai-responses"
+            model = "gpt-6.3-astra"
+        "#,
+        )
+        .unwrap();
+        let config = settings.resolve(Overrides::default()).unwrap();
+        assert_eq!(config.api, "openai-responses");
+        assert_eq!(config.model, "gpt-6.3-astra");
+    }
+    #[test]
+    fn unsupported_protocol_is_listed_but_not_runnable() {
+        let settings: Settings = toml::from_str(
+            r#"
+            default_provider = "messages"
+            default_model = "claude"
+            [providers.messages]
+            api = "anthropic-messages"
+            base_url = "http://gateway"
+            [providers.compat]
+            api = "openai-completions"
+            base_url = "http://gateway/v1"
+            [models.claude]
+            provider = "messages"
+            model = "claude-opus-5-5"
+        "#,
+        )
+        .unwrap();
+        let listed = settings.resolve(Overrides::default()).unwrap();
+        assert_eq!(listed.api, "anthropic-messages");
+        assert!(listed.ensure_supported_api().is_err());
+
+        let compat = settings
+            .resolve(Overrides {
+                provider: Some("compat".into()),
+                model: Some("glm-5.4".into()),
+                ..Overrides::default()
+            })
+            .unwrap();
+        assert!(compat.ensure_supported_api().is_ok());
+        assert!(
+            Settings::default()
+                .resolve(Overrides::default())
+                .unwrap()
+                .ensure_supported_api()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn legacy_system_key_is_rejected_with_migration_hint() {
+        for key in ["system", "system_prompt"] {
+            let settings: Settings = toml::from_str(&format!("{key} = 'old prompt'")).unwrap();
+            let error = settings.resolve(Overrides::default()).unwrap_err();
+            assert!(error.to_string().contains("SYSTEM.md"), "{error}");
+        }
+    }
+
+    #[test]
+    fn default_project_trust_follows_pi_values() {
+        let ask = Settings::default().resolve(Overrides::default()).unwrap();
+        assert_eq!(ask.project_trust, DefaultTrust::Ask);
+        let always: Settings = toml::from_str("default_project_trust = 'always'").unwrap();
+        assert_eq!(
+            always.resolve(Overrides::default()).unwrap().project_trust,
+            DefaultTrust::Always
+        );
+        assert!(toml::from_str::<Settings>("default_project_trust = 'sometimes'").is_err());
+    }
+
+    #[test]
+    fn malformed_or_missing_explicit_file_is_rejected() {
+        let directory = tempdir().unwrap();
+        let missing = directory.path().join("missing.toml");
+        assert!(Settings::load(Some(&missing), true).is_err());
+        let invalid = directory.path().join("invalid.toml");
+        fs::write(&invalid, "model = [").unwrap();
+        assert!(Settings::load(Some(&invalid), true).is_err());
+    }
+}

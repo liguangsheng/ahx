@@ -1,0 +1,301 @@
+use super::{draw, theme::*};
+use crate::{app::App, test_support};
+use ahx_core::{AgentEvent, Usage};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::{Terminal, backend::TestBackend, style::Color};
+use serde_json::json;
+use std::path::Path;
+
+fn picker_app(query: &str, selected: usize) -> App {
+    let mut app = test_support::app();
+    app.catalog = test_support::catalog();
+    app.current_model = Some(1);
+    let matches = app.catalog.filter(query, app.current_model);
+    app.picker = Some(crate::app::Picker {
+        query: query.into(),
+        matches,
+        selected,
+    });
+    app
+}
+
+#[tokio::test]
+async fn completion_menu_sits_above_the_composer() {
+    let mut app = test_support::app();
+    app.catalog = test_support::catalog();
+    for c in "/model ".chars() {
+        let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+        app.handle_event(Event::Key(key)).await;
+    }
+    let text = squash(&render(&mut app, 80, 24));
+    // 默认模型在最前并被选中；不可用的标注原因分类。
+    assert!(text.contains("›glm-5.4compat·默认"), "{text}");
+    assert!(text.contains("claude-opus-5-5messages·不可用"), "{text}");
+    for (width, height) in [(1, 1), (40, 12), (120, 36)] {
+        let _ = render(&mut app, width, height);
+    }
+
+    app.show_help = true;
+    let text = squash(&render(&mut app, 80, 24));
+    assert!(!text.contains("claude-opus-5-5"), "帮助打开时不显示菜单");
+}
+
+#[test]
+fn model_picker_marks_current_selected_and_unsupported_at_any_size() {
+    for (width, height) in [(1, 1), (40, 12), (80, 24), (120, 36)] {
+        let mut app = picker_app("", 2);
+        let text = squash(&render(&mut app, width, height));
+        if width >= 80 {
+            assert!(text.contains("╭模型─"), "{text}");
+            assert!(text.contains("3/3"), "{text}");
+            assert!(text.contains("✓glm-5.4·glm[compat]·默认"), "{text}");
+            assert!(text.contains("glm-5.3-flash·flash[compat]"), "{text}");
+            assert!(
+                text.contains("›claude-opus-5-5·opus[messages]·不可用"),
+                "{text}"
+            );
+            // 原因在详情行完整显示，不在行尾被截断。
+            assert!(
+                text.contains("ClaudeOpus5.5·anthropic-messages协议未支持"),
+                "{text}"
+            );
+        }
+    }
+    let mut usable = picker_app("", 0);
+    let text = squash(&render(&mut usable, 80, 24));
+    assert!(text.contains("GLM-5.4·compat·openai-completions"), "{text}");
+    let mut empty = picker_app("zzz", 0);
+    let text = squash(&render(&mut empty, 120, 36));
+    assert!(text.contains("没有匹配的模型"), "{text}");
+    assert!(text.contains("0/3"), "{text}");
+}
+
+fn render(app: &mut App, width: u16, height: u16) -> String {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| draw(frame, app)).unwrap();
+    assert_eq!(terminal.backend().buffer().cell((0, 0)).unwrap().bg, BG);
+    screen(&terminal)
+}
+
+fn screen(terminal: &Terminal<TestBackend>) -> String {
+    let buffer = terminal.backend().buffer();
+    (0..buffer.area.height)
+        .map(|y| {
+            (0..buffer.area.width)
+                .map(|x| buffer.cell((x, y)).unwrap().symbol())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// 宽字符后面的占位格是空格，比较中文前先去掉空格。
+fn squash(text: &str) -> String {
+    text.chars().filter(|c| *c != ' ').collect()
+}
+
+fn conversation(app: &mut App) {
+    app.apply_event(AgentEvent::AssistantMessage {
+        content: "## 一个清晰的边界\n\n用 **Rust** 组合能力，保留 `Model`、`Tool` 和 `Plugin` 三个接口。\n\n```rust\nregistry.register_plugin(WorkspacePlugin::new(root)?)?;\n```".into(),
+    });
+    app.apply_event(AgentEvent::ToolCallStarted {
+        call_id: "call-1".into(),
+        name: "read".into(),
+        arguments: json!({"path":"README.md"}),
+    });
+    app.apply_event(AgentEvent::ToolCallFinished {
+        call_id: "call-1".into(),
+        name: "read".into(),
+        output: json!({"content":"# AHX\n\nA small agent workspace."}).to_string(),
+        success: true,
+        duration_ms: 12,
+    });
+    app.apply_event(AgentEvent::TurnFinished {
+        usage: Some(Usage {
+            total_tokens: 1234,
+            ..Usage::default()
+        }),
+        rounds: 2,
+    });
+}
+
+#[test]
+fn fit_keeps_unicode_terminal_width_bounded() {
+    assert_eq!(fit("hello", 5), "hello");
+    assert_eq!(fit("abcdef", 5), "abcd…");
+    for width in 0..10 {
+        assert!(
+            unicode_width::UnicodeWidthStr::width(fit("你好 abc 世界", width).as_str())
+                <= width as usize
+        );
+    }
+    assert!(!fit("bad\x1b[2J", 30).contains('\x1b'));
+}
+
+#[test]
+fn mix_interpolates_rgb_colors() {
+    assert_eq!(mix(BG, MINT, 0.0), BG);
+    assert_eq!(mix(BG, MINT, 1.0), MINT);
+    assert!(matches!(mix(Color::Red, MINT, 0.5), Color::Rgb(_, _, _)));
+}
+
+#[test]
+fn welcome_and_conversation_adapt_to_terminal_sizes() {
+    for (width, height) in [(1, 1), (39, 11), (40, 12), (80, 24), (120, 36), (180, 50)] {
+        let mut app = test_support::app();
+        let welcome = render(&mut app, width, height);
+        if width >= 80 {
+            assert!(welcome.contains("ahx"));
+            assert!(welcome.contains("/workspace/ahx"));
+        }
+        conversation(&mut app);
+        let output = render(&mut app, width, height);
+        if width >= 80 {
+            assert!(output.contains("1.2k"));
+            assert!(output.contains("read  README.md"));
+        }
+        app.show_help = true;
+        let help = render(&mut app, width, height);
+        if (width, height) == (80, 24) {
+            // 同 Pi 的模型快捷键；全部快捷键与提示都在 24 行内放得下。
+            assert!(help.contains("Ctrl-L                 选"), "{help}");
+            assert!(help.contains("Ctrl-P / Shift-Ctrl-P  下"), "{help}");
+            let flat = squash(&help);
+            assert!(flat.contains("选择模型"), "{help}");
+            assert!(flat.contains("下一个/上一个模型"), "{help}");
+            assert!(!flat.contains("清屏"), "{help}");
+            assert!(flat.contains("/model/clear/plugins/motion/quit"), "{help}");
+        }
+    }
+}
+
+#[test]
+fn long_multiline_response_can_scroll_to_both_ends() {
+    let mut app = test_support::app();
+    let content = (0..100)
+        .map(|n| format!("line {n:03} — 中文内容"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    // 用户文本保留硬换行，不依赖 Markdown 的软换行规则。
+    app.input.insert_str(content);
+    let text = app.input.lines().join("\n");
+    app.input = ratatui_textarea::TextArea::default();
+    app.lines.push(crate::app::UiLine {
+        kind: crate::app::LineKind::User,
+        label: "YOU".into(),
+        text,
+        arrived: app.motion.now,
+        tool_id: None,
+        rendered: None,
+    });
+    let bottom = render(&mut app, 80, 24);
+    assert!(bottom.contains("line 099"));
+    assert!(!bottom.contains("line 000"));
+    app.scroll.up(1000);
+    let top = render(&mut app, 80, 24);
+    assert!(top.contains("line 000"));
+    assert!(!top.contains("line 099"));
+}
+
+#[test]
+fn markdown_is_rendered_and_tool_cards_collapse_in_place() {
+    let mut app = test_support::app();
+    conversation(&mut app);
+    let output = render(&mut app, 120, 36);
+    assert!(!output.contains("**Rust**"));
+    assert!(output.contains("Rust"));
+    assert_eq!(app.lines.len(), 2);
+    let collapsed = app.scroll.max;
+    app.expand_tools = true;
+    let _ = render(&mut app, 120, 36);
+    assert!(app.scroll.max >= collapsed);
+}
+
+#[test]
+fn reduced_motion_renders_identical_frames() {
+    let mut app = test_support::app();
+    conversation(&mut app);
+    let first = render(&mut app, 120, 36);
+    app.motion.now += std::time::Duration::from_secs(10);
+    let second = render(&mut app, 120, 36);
+    assert_eq!(first, second);
+}
+
+#[test]
+fn conversation_cards_have_no_labels_or_hints() {
+    let mut app = test_support::app();
+    conversation(&mut app);
+    let output = render(&mut app, 120, 36);
+    let flat = squash(&output);
+    // 工具只占一行：名称、关键参数、状态；顶栏只有 tokens、模型、状态点。
+    assert!(flat.contains("┃readREADME.md✓12ms"), "{output}");
+    assert!(flat.contains("1.2ktest-model●"), "{output}");
+    for noise in [
+        "AHX",
+        "YOU",
+        "CONVERSATION",
+        "WORKSPACE",
+        "SESSION",
+        "F1",
+        "Enter",
+    ] {
+        assert!(!output.contains(noise), "{noise}\n{output}");
+    }
+}
+
+#[test]
+fn top_bar_shows_write_mode_and_outcome_only_when_notable() {
+    let mut app = test_support::app();
+    assert!(!render(&mut app, 100, 24).contains("可写"));
+    app.allow_write = true;
+    app.outcome = crate::app::Outcome::Failed;
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+    assert!(screen(&terminal).lines().next().unwrap().contains("可 写"));
+    let buffer = terminal.backend().buffer();
+    let dot = (0..100)
+        .map(|x| buffer.cell((x, 0)).unwrap())
+        .find(|cell| cell.symbol() == "●")
+        .unwrap();
+    assert_eq!(dot.fg, RED);
+}
+
+#[test]
+fn welcome_lists_workspace_and_prompt_sources() {
+    let mut app = test_support::app();
+    let plain = squash(&render(&mut app, 120, 36));
+    assert!(
+        plain.contains("◆ahx") && plain.contains("/workspace/ahx"),
+        "{plain}"
+    );
+    assert!(!plain.contains("SYSTEM.md"), "{plain}");
+    app.prompt_sources = vec!["SYSTEM.md · 项目".into(), "APPEND_SYSTEM.md · 全局".into()];
+    let output = squash(&render(&mut app, 120, 36));
+    assert!(
+        output.contains("SYSTEM.md·项目APPEND_SYSTEM.md·全局"),
+        "{output}"
+    );
+}
+
+#[test]
+fn trust_dialog_lists_files_and_marks_selection_at_any_size() {
+    let files = [
+        ".ahx/SYSTEM.md".to_owned(),
+        ".ahx/APPEND_SYSTEM.md".to_owned(),
+    ];
+    let choices = ["信任此目录", "仅本次信任", "仅本次不信任"];
+    for (width, height) in [(1, 1), (30, 8), (80, 24), (140, 42)] {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| {
+                super::trust::draw(frame, Path::new("/work/repo"), &files, &choices, 2);
+            })
+            .unwrap();
+        if width >= 80 {
+            let text = squash(&screen(&terminal));
+            assert!(text.contains("╭信任此目录？"), "{text}");
+            assert!(text.contains(".ahx/APPEND_SYSTEM.md"), "{text}");
+            assert!(text.contains("›3.仅本次不信任"), "{text}");
+        }
+    }
+}

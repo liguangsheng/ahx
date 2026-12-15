@@ -1,0 +1,4 @@
+/target/
+/.pi/
+.env
+__pycache__/

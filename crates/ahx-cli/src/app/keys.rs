@@ -1,0 +1,158 @@
+use super::*;
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
+
+impl App {
+    pub(crate) async fn handle_event(&mut self, event: Event) {
+        match event {
+            Event::Key(key) if key.kind != KeyEventKind::Release => self.handle_key(key).await,
+            Event::Paste(text) if self.picker.is_some() => self.picker_append(&text),
+            Event::Paste(text) if !self.show_help => {
+                // 粘贴只插入文本；其中的换行不会提交消息或命令。
+                let text: String = text
+                    .chars()
+                    .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+                    .take(32_768)
+                    .collect();
+                self.input.insert_str(text);
+                // 同 Pi：粘贴关闭补全菜单。
+                self.completion = None;
+            }
+            Event::Mouse(mouse) if self.picker.is_some() => match mouse.kind {
+                MouseEventKind::ScrollUp => self.picker_move(-1),
+                MouseEventKind::ScrollDown => self.picker_move(1),
+                _ => {}
+            },
+            Event::Mouse(mouse) if !self.show_help => match mouse.kind {
+                MouseEventKind::ScrollUp => self.scroll.up(3),
+                MouseEventKind::ScrollDown => self.scroll.down(3),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    async fn handle_key(&mut self, key: KeyEvent) {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if ctrl && key.code == KeyCode::Char('c') {
+            self.should_quit = true;
+            return;
+        }
+        if self.picker.is_some() {
+            self.picker_key(key).await;
+            return;
+        }
+        if self.show_help {
+            if matches!(key.code, KeyCode::Esc | KeyCode::F(1) | KeyCode::Enter) {
+                self.show_help = false;
+            }
+            return;
+        }
+        if self.completion_key(key) {
+            return;
+        }
+        match key.code {
+            KeyCode::F(1) => self.open_help(),
+            KeyCode::Esc if self.busy => self.cancel_turn().await,
+            KeyCode::Esc => self.open_help(),
+            KeyCode::Char('t') if ctrl => self.expand_tools = !self.expand_tools,
+            // 同 Pi：Ctrl-L 选模型；Ctrl-P / Shift-Ctrl-P 切到下一个 / 上一个。
+            // Shift-Ctrl-P 只在 kitty 键盘协议下能与 Ctrl-P 区分，Alt-P 是其他终端的备用键。
+            KeyCode::Char('l') if ctrl => self.model_command("").await,
+            KeyCode::Char(c @ ('p' | 'P')) if ctrl => {
+                let back = c == 'P' || key.modifiers.contains(KeyModifiers::SHIFT);
+                self.cycle_model(!back).await;
+            }
+            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::ALT) => {
+                self.cycle_model(false).await
+            }
+            KeyCode::End if ctrl => self.scroll.offset = None,
+            KeyCode::PageUp => self
+                .scroll
+                .up(self.scroll.viewport.saturating_sub(2).max(1)),
+            KeyCode::PageDown => self
+                .scroll
+                .down(self.scroll.viewport.saturating_sub(2).max(1)),
+            KeyCode::Enter
+                if key
+                    .modifiers
+                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
+            {
+                self.input.insert_newline();
+                self.completion = None;
+            }
+            KeyCode::Char('j') if ctrl => {
+                self.input.insert_newline();
+                self.completion = None;
+            }
+            KeyCode::Enter if self.busy => self.notify("请求进行中"),
+            KeyCode::Enter => self.submit_input().await,
+            // 同 Pi：Tab 在命令里打开补全，否则照常输入。
+            KeyCode::Tab => {
+                self.refresh_completion();
+                if self.completion.is_none() {
+                    self.input.input(key);
+                }
+            }
+            // 改了文本就重算菜单；菜单打开时光标移动也要重算，因为只看光标前的文本。
+            _ => {
+                if self.input.input(key) || self.completion.is_some() {
+                    self.refresh_completion();
+                }
+            }
+        }
+    }
+
+    fn open_help(&mut self) {
+        self.show_help = true;
+        self.help_opened = self.motion.now;
+    }
+
+    async fn submit_input(&mut self) {
+        let prompt = self.input.lines().join("\n");
+        let command = prompt.trim();
+        if command.is_empty() {
+            return;
+        }
+        self.input = editor();
+        self.completion = None;
+        if let Some(rest) = command.strip_prefix("/model")
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            self.model_command(rest.trim()).await;
+            return;
+        }
+        match command {
+            "/help" => self.open_help(),
+            "/clear" => {
+                self.agent.lock().await.clear_history();
+                self.lines.clear();
+                self.tool_states.clear();
+                self.scroll = Scroll::default();
+                self.usage = Usage::default();
+                self.outcome = Outcome::Done;
+            }
+            "/plugins" => {
+                self.push(
+                    LineKind::System,
+                    "PLUGINS",
+                    if self.plugins.is_empty() {
+                        "没有已注册插件".into()
+                    } else {
+                        self.plugins.join("\n")
+                    },
+                );
+                self.scroll.offset = None;
+            }
+            "/motion" => {
+                self.motion.reduced = !self.motion.reduced;
+                self.notify(if self.motion.reduced {
+                    "动效已关闭"
+                } else {
+                    "动效已开启"
+                });
+            }
+            "/quit" | "/exit" => self.should_quit = true,
+            _ => self.start_turn(prompt),
+        }
+    }
+}

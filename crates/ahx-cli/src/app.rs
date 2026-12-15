@@ -1,0 +1,294 @@
+mod complete;
+mod events;
+mod keys;
+mod model;
+#[cfg(test)]
+mod tests;
+
+use crate::{models::Catalog, motion::Motion};
+use ahx_core::{Agent, AgentEvent, Usage};
+use ratatui_textarea::{TextArea, WrapMode};
+use std::{path::PathBuf, sync::Arc, time::Duration};
+use tokio::{
+    sync::{Mutex, mpsc},
+    task::JoinHandle,
+};
+
+/// 上一轮的结局，决定空闲时顶栏状态点的颜色。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    #[default]
+    Done,
+    Cancelled,
+    Failed,
+}
+
+// 流式回复被打断时的内部标记；界面只用它给色条上色，不显示文字。
+pub(crate) const CANCELLED: &str = "cancelled";
+pub(crate) const FAILED: &str = "failed";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LineKind {
+    User,
+    Assistant,
+    Tool,
+    System,
+    Error,
+}
+
+pub(crate) struct RenderCache {
+    pub(crate) width: u16,
+    pub(crate) expanded: bool,
+    pub(crate) text: ratatui::text::Text<'static>,
+    pub(crate) height: usize,
+}
+
+pub(crate) struct UiLine {
+    pub(crate) kind: LineKind,
+    pub(crate) label: String,
+    pub(crate) text: String,
+    pub(crate) arrived: Duration,
+    pub(crate) tool_id: Option<String>,
+    pub(crate) rendered: Option<RenderCache>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolStatus {
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+}
+
+pub(crate) struct ToolState {
+    pub(crate) id: String,
+    pub(crate) status: ToolStatus,
+    pub(crate) duration_ms: u128,
+}
+
+#[derive(Default)]
+pub(crate) struct Scroll {
+    pub(crate) offset: Option<usize>,
+    pub(crate) max: usize,
+    pub(crate) viewport: usize,
+}
+
+impl Scroll {
+    pub(crate) fn update(&mut self, total: usize, viewport: usize) {
+        self.viewport = viewport;
+        self.max = total.saturating_sub(viewport);
+        if let Some(offset) = self.offset {
+            self.offset = Some(offset.min(self.max));
+        }
+    }
+
+    pub(crate) fn position(&self) -> usize {
+        self.offset.unwrap_or(self.max)
+    }
+
+    pub(crate) fn up(&mut self, amount: usize) {
+        self.offset = Some(self.position().saturating_sub(amount));
+    }
+
+    pub(crate) fn down(&mut self, amount: usize) {
+        let next = self.position().saturating_add(amount).min(self.max);
+        self.offset = (next < self.max).then_some(next);
+    }
+}
+
+/// 补全菜单一次显示的行数，同 Pi 的 autocompleteMaxVisible；翻页也按这个步长。
+pub(crate) const COMPLETION_ROWS: usize = 5;
+
+/// 输入框上方的补全菜单，同 Pi：输入 /命令 或 /model 参数时实时模糊筛选。
+pub(crate) struct Completion {
+    pub(crate) items: Vec<Suggestion>,
+    pub(crate) selected: usize,
+    /// 采纳后光标前的文本变成 keep + value，例如 "/model " + "compat/glm-5.4"。
+    keep: String,
+    /// 命令名菜单：Enter 补全后直接执行；参数菜单只补全。
+    pub(crate) command: bool,
+}
+
+pub(crate) struct Suggestion {
+    /// 写进输入框的文本。
+    pub(crate) value: String,
+    pub(crate) label: String,
+    pub(crate) detail: String,
+    pub(crate) current: bool,
+    pub(crate) usable: bool,
+}
+
+/// /model 打开的选择器。matches 是目录下标，已按显示顺序排好。
+pub(crate) struct Picker {
+    pub(crate) query: String,
+    pub(crate) matches: Vec<usize>,
+    pub(crate) selected: usize,
+}
+
+pub(crate) struct App {
+    agent: Arc<Mutex<Agent>>,
+    event_tx: mpsc::UnboundedSender<AgentEvent>,
+    pub(crate) event_rx: mpsc::UnboundedReceiver<AgentEvent>,
+    turn_task: Option<JoinHandle<()>>,
+    pub(crate) lines: Vec<UiLine>,
+    pub(crate) tool_states: Vec<ToolState>,
+    pub(crate) input: TextArea<'static>,
+    pub(crate) busy: bool,
+    pub(crate) outcome: Outcome,
+    pub(crate) should_quit: bool,
+    pub(crate) show_help: bool,
+    pub(crate) expand_tools: bool,
+    pub(crate) scroll: Scroll,
+    pub(crate) model: String,
+    pub(crate) workspace: PathBuf,
+    pub(crate) plugins: Vec<String>,
+    /// 实际生效的提示词来源，例如 "SYSTEM.md · 项目"；空表示内置。
+    pub(crate) prompt_sources: Vec<String>,
+    /// /model 可选的模型；当前模型不在目录里时 current_model 为 None。
+    pub(crate) catalog: Catalog,
+    pub(crate) current_model: Option<usize>,
+    pub(crate) picker: Option<Picker>,
+    pub(crate) completion: Option<Completion>,
+    pub(crate) allow_write: bool,
+    pub(crate) motion: Motion,
+    pub(crate) help_opened: Duration,
+    pub(crate) turn_started: Option<Duration>,
+    pub(crate) usage: Usage,
+    pub(crate) toast: Option<(String, Duration)>,
+    streaming_line: Option<usize>,
+}
+
+impl App {
+    pub(crate) fn new(agent: Agent, workspace: PathBuf, reduced_motion: bool) -> Self {
+        let model = agent.model_name().to_owned();
+        let plugins = agent
+            .tools()
+            .manifests()
+            .iter()
+            .map(|p| format!("{} · {}", p.name, p.version))
+            .collect();
+        let allow_write = agent.tools().get("write").is_some();
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        Self {
+            agent: Arc::new(Mutex::new(agent)),
+            event_tx,
+            event_rx,
+            turn_task: None,
+            lines: Vec::new(),
+            tool_states: Vec::new(),
+            input: editor(),
+            busy: false,
+            outcome: Outcome::Done,
+            should_quit: false,
+            show_help: false,
+            expand_tools: false,
+            scroll: Scroll::default(),
+            model,
+            workspace,
+            plugins,
+            prompt_sources: Vec::new(),
+            catalog: Catalog::default(),
+            current_model: None,
+            picker: None,
+            completion: None,
+            allow_write,
+            motion: Motion::new(reduced_motion),
+            help_opened: Duration::ZERO,
+            turn_started: None,
+            usage: Usage::default(),
+            toast: None,
+            streaming_line: None,
+        }
+    }
+
+    pub(crate) fn tick(&mut self) {
+        self.motion.tick();
+        if self
+            .toast
+            .as_ref()
+            .is_some_and(|(_, until)| self.motion.now >= *until)
+        {
+            self.toast = None;
+        }
+    }
+
+    pub(crate) fn animating(&self) -> bool {
+        !self.motion.reduced
+            && (self.busy
+                || self.motion.now < Duration::from_millis(650)
+                || self.lines.last().is_some_and(|m| {
+                    self.motion.now.saturating_sub(m.arrived) < Duration::from_millis(400)
+                })
+                || (self.show_help
+                    && self.motion.now.saturating_sub(self.help_opened)
+                        < Duration::from_millis(180)))
+    }
+
+    pub(crate) fn is_streaming(&self, index: usize) -> bool {
+        self.streaming_line == Some(index)
+    }
+
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.turn_started.map_or(Duration::ZERO, |started| {
+            self.motion.now.saturating_sub(started)
+        })
+    }
+
+    pub(crate) fn notify(&mut self, message: impl Into<String>) {
+        self.toast = Some((message.into(), self.motion.now + Duration::from_secs(3)));
+    }
+
+    fn push(&mut self, kind: LineKind, label: impl Into<String>, text: String) -> usize {
+        let index = self.lines.len();
+        self.lines.push(UiLine {
+            kind,
+            label: label.into(),
+            text,
+            arrived: self.motion.now,
+            tool_id: None,
+            rendered: None,
+        });
+        index
+    }
+
+    pub(crate) fn drain_events(&mut self) {
+        for _ in 0..256 {
+            let Ok(event) = self.event_rx.try_recv() else {
+                break;
+            };
+            self.apply_event(event);
+        }
+    }
+
+    pub(crate) async fn reap_task(&mut self) -> bool {
+        if self
+            .turn_task
+            .as_ref()
+            .is_some_and(|task| task.is_finished())
+        {
+            let result = self.turn_task.take().expect("finished task").await;
+            self.drain_events();
+            if let Err(error) = result {
+                self.apply_event(AgentEvent::Failed {
+                    message: format!("请求任务异常：{error}"),
+                });
+            }
+            return true;
+        }
+        false
+    }
+
+    pub(crate) async fn shutdown(&mut self) {
+        if let Some(task) = self.turn_task.take() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
+}
+
+fn editor() -> TextArea<'static> {
+    let mut input = TextArea::default();
+    input.set_wrap_mode(WrapMode::WordOrGlyph);
+    input.set_max_histories(100);
+    input
+}

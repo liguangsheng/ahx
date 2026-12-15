@@ -1,0 +1,373 @@
+//! 模型目录：settings 里的模型别名列成可切换的条目，并负责建立连接。
+
+use crate::{
+    config::{Config, Overrides, Settings},
+    fuzzy,
+};
+use ahx_openai::{OpenAiCompatible, OpenAiConfig};
+use anyhow::{Context, Result, bail};
+use std::{cmp::Reverse, time::Duration};
+
+pub(crate) struct Entry {
+    /// [models.<alias>] 的键，也是 --model 和 /model 接受的名字。
+    pub(crate) alias: String,
+    pub(crate) name: String,
+    pub(crate) model: String,
+    pub(crate) provider: String,
+    pub(crate) provider_name: String,
+    pub(crate) api: String,
+    /// 不能切换的原因：协议没有 adapter，或配置无法解析。
+    pub(crate) problem: Option<String>,
+    search: String,
+}
+
+/// 启动参数里与端点无关的调优项，切换后继续覆盖 settings，优先级不变。
+/// --provider、--base-url、--api-key 等端点参数不在其中：带到别的 provider 会把密钥发往错误的地址。
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Tuning {
+    pub(crate) max_tool_rounds: Option<usize>,
+    pub(crate) timeout_seconds: Option<u64>,
+    pub(crate) temperature: Option<f32>,
+}
+
+impl Tuning {
+    fn select(self, alias: &str) -> Overrides {
+        Overrides {
+            model: Some(alias.to_owned()),
+            max_tool_rounds: self.max_tool_rounds,
+            timeout_seconds: self.timeout_seconds,
+            temperature: self.temperature,
+            ..Overrides::default()
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Catalog {
+    settings: Settings,
+    tuning: Tuning,
+    entries: Vec<Entry>,
+    default: Option<usize>,
+}
+
+/// 切换所需的全部内容：已连接的模型，以及按该模型解析出的运行参数。
+pub(crate) struct Switch {
+    pub(crate) model: OpenAiCompatible,
+    pub(crate) name: String,
+    pub(crate) temperature: Option<f32>,
+    pub(crate) max_tool_rounds: usize,
+    /// 配置了 api_key_env 但环境变量不存在。
+    pub(crate) missing_key: Option<String>,
+}
+
+/// 启动和切换共用同一条连接路径，两边行为一致。
+pub(crate) fn connect(config: &Config) -> Result<OpenAiCompatible> {
+    config.ensure_supported_api()?;
+    OpenAiCompatible::new(OpenAiConfig {
+        base_url: config.base_url.clone(),
+        api_key: config.resolve_api_key(),
+        model: config.model.clone(),
+        display_name: Some(config.model_name.clone()),
+        timeout: Duration::from_secs(config.timeout_seconds),
+        stream: true,
+    })
+    .with_context(|| {
+        format!(
+            "初始化模型 {} / {} 失败",
+            config.provider_name, config.model_name
+        )
+    })
+}
+
+impl Catalog {
+    pub(crate) fn new(settings: Settings, tuning: Tuning) -> Self {
+        let mut entries: Vec<Entry> = settings
+            .models
+            .keys()
+            .map(|alias| entry(&settings, tuning, alias))
+            .collect();
+        // 可用的在前；其余与 Pi 一样按 provider 分组，组内按别名排序。
+        // 例如 anthropic/gemini 的模型尚不能运行，不应挤在可用模型前面。
+        entries.sort_by(|a, b| {
+            (a.problem.is_some(), &a.provider, &a.alias).cmp(&(
+                b.problem.is_some(),
+                &b.provider,
+                &b.alias,
+            ))
+        });
+        let default = settings
+            .default_model
+            .as_deref()
+            .and_then(|alias| entries.iter().position(|entry| entry.alias == alias));
+        Self {
+            settings,
+            tuning,
+            entries,
+            default,
+        }
+    }
+
+    pub(crate) fn entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
+    pub(crate) fn is_default(&self, index: usize) -> bool {
+        self.default == Some(index)
+    }
+
+    pub(crate) fn position(&self, provider: &str, model: &str) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| entry.provider == provider && entry.model == model)
+    }
+
+    /// 精确引用，同 Pi：别名、provider/模型 ID，或唯一的模型 ID；不区分大小写。
+    pub(crate) fn exact(&self, term: &str) -> Option<usize> {
+        let term = term.trim();
+        let same = |text: &str| text.eq_ignore_ascii_case(term);
+        self.unique(|entry| same(&entry.alias))
+            .or_else(|| self.unique(|entry| same(&format!("{}/{}", entry.provider, entry.model))))
+            .or_else(|| self.unique(|entry| same(&entry.model)))
+    }
+
+    /// Ctrl-P / Shift-Ctrl-P 的目标，同 Pi：只在可用模型里按目录顺序循环。
+    /// 当前模型不在其中时，下一个取第一个、上一个取最后一个；只有当前这一个时返回 None。
+    pub(crate) fn cycle(&self, current: Option<usize>, forward: bool) -> Option<usize> {
+        let usable: Vec<usize> = (0..self.entries.len())
+            .filter(|&index| self.entries[index].problem.is_none())
+            .collect();
+        let Some(at) =
+            current.and_then(|current| usable.iter().position(|&index| index == current))
+        else {
+            return if forward {
+                usable.first()
+            } else {
+                usable.last()
+            }
+            .copied();
+        };
+        let len = usable.len();
+        let next = (if forward { at + 1 } else { at + len - 1 }) % len;
+        (len > 1).then(|| usable[next])
+    }
+
+    /// 空查询：当前模型、默认模型在前，其余保持目录顺序。
+    /// 否则按空格或 / 拆词，每个词都要模糊命中；按分数排序，同分保持目录顺序。
+    pub(crate) fn filter(&self, query: &str, current: Option<usize>) -> Vec<usize> {
+        let query = query.replace('/', " ");
+        let query = query.trim();
+        if query.is_empty() {
+            let lead: Vec<usize> = current
+                .into_iter()
+                .chain(self.default.filter(|index| Some(*index) != current))
+                .collect();
+            let rest = (0..self.entries.len()).filter(|index| !lead.contains(index));
+            return lead.iter().copied().chain(rest).collect();
+        }
+        let mut scored = fuzzy::scores(
+            query,
+            self.entries.iter().map(|entry| entry.search.as_str()),
+        );
+        // 不可用的沉底：第一行尽量是能直接 Enter 的最佳匹配。
+        scored
+            .sort_by_key(|&(index, score)| (self.entries[index].problem.is_some(), Reverse(score)));
+        let mut order: Vec<usize> = scored.into_iter().map(|(index, _)| index).collect();
+        // 输入 "default" 的前缀时默认模型置顶，同 Pi。
+        if let Some(default) = self.default
+            && "default".starts_with(&query.to_lowercase())
+        {
+            order.retain(|&index| index != default);
+            order.insert(0, default);
+        }
+        order
+    }
+
+    /// 端点只取 settings 里该模型的配置；调优项仍按 CLI > 环境变量 > settings。
+    pub(crate) fn connect(&self, index: usize) -> Result<Switch> {
+        let entry = &self.entries[index];
+        if let Some(problem) = &entry.problem {
+            bail!("{problem}");
+        }
+        let config = self.settings.resolve(self.tuning.select(&entry.alias))?;
+        let model = connect(&config)?;
+        // 与连接时同一套取值规则：配置了 api_key_env，却取不到 key。
+        let missing_key = config
+            .api_key_env
+            .clone()
+            .filter(|_| config.resolve_api_key().is_none());
+        Ok(Switch {
+            model,
+            name: config.model_name,
+            temperature: config.temperature,
+            max_tool_rounds: config.max_tool_rounds,
+            missing_key,
+        })
+    }
+
+    fn unique(&self, matches: impl Fn(&Entry) -> bool) -> Option<usize> {
+        let mut hits = (0..self.entries.len()).filter(|index| matches(&self.entries[*index]));
+        let first = hits.next()?;
+        hits.next().is_none().then_some(first)
+    }
+}
+
+fn entry(settings: &Settings, tuning: Tuning, alias: &str) -> Entry {
+    match settings.resolve(tuning.select(alias)) {
+        Ok(config) => Entry {
+            problem: config
+                .ensure_supported_api()
+                .err()
+                .map(|_| format!("{} 协议未支持", config.api)),
+            search: format!(
+                "{}/{} {} {alias}",
+                config.provider, config.model, config.model_name
+            ),
+            alias: alias.to_owned(),
+            name: config.model_name,
+            model: config.model,
+            provider: config.provider,
+            provider_name: config.provider_name,
+            api: config.api,
+        },
+        Err(error) => Entry {
+            alias: alias.to_owned(),
+            name: alias.to_owned(),
+            model: alias.to_owned(),
+            provider: String::new(),
+            provider_name: String::new(),
+            api: String::new(),
+            problem: Some(format!("{error:#}")),
+            search: alias.to_owned(),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{catalog, settings};
+
+    fn aliases(catalog: &Catalog, order: &[usize]) -> Vec<String> {
+        order
+            .iter()
+            .map(|&index| catalog.entries()[index].alias.clone())
+            .collect()
+    }
+
+    #[test]
+    fn entries_are_grouped_by_provider_and_flag_unsupported_protocols() {
+        let catalog = catalog();
+        let all: Vec<usize> = (0..catalog.entries().len()).collect();
+        assert_eq!(aliases(&catalog, &all), ["flash", "glm", "opus"]);
+        assert!(catalog.entries()[0].problem.is_none());
+        let opus = &catalog.entries()[2];
+        assert!(
+            opus.problem
+                .as_deref()
+                .unwrap()
+                .contains("anthropic-messages")
+        );
+    }
+
+    #[test]
+    fn exact_reference_is_alias_provider_id_or_unique_model_id() {
+        let catalog = catalog();
+        let alias = |index: Option<usize>| index.map(|i| catalog.entries()[i].alias.as_str());
+        assert_eq!(alias(catalog.exact("GLM")), Some("glm"));
+        assert_eq!(alias(catalog.exact("compat/glm-5.3-flash")), Some("flash"));
+        assert_eq!(alias(catalog.exact(" claude-opus-5-5 ")), Some("opus"));
+        assert_eq!(catalog.exact("gl"), None);
+    }
+
+    #[test]
+    fn empty_query_lists_current_then_default_then_the_rest() {
+        let catalog = catalog();
+        assert_eq!(
+            aliases(&catalog, &catalog.filter("", Some(2))),
+            ["opus", "glm", "flash"]
+        );
+        assert_eq!(
+            aliases(&catalog, &catalog.filter(" ", None)),
+            ["glm", "flash", "opus"]
+        );
+    }
+
+    #[test]
+    fn every_token_must_match_and_slash_splits_tokens() {
+        let catalog = catalog();
+        assert_eq!(
+            aliases(&catalog, &catalog.filter("glm flash", None)),
+            ["flash"]
+        );
+        assert_eq!(
+            aliases(&catalog, &catalog.filter("compat/54", None)),
+            ["glm"]
+        );
+        assert_eq!(aliases(&catalog, &catalog.filter("OPUS", None)), ["opus"]);
+        assert_eq!(aliases(&catalog, &catalog.filter("glm", None)).len(), 2);
+        assert!(catalog.filter("zzz", None).is_empty());
+    }
+
+    #[test]
+    fn unusable_models_sink_and_default_prefix_lifts_the_default() {
+        let catalog = catalog();
+        let all = aliases(&catalog, &catalog.filter("5", None));
+        assert_eq!(all.len(), 3);
+        assert_eq!(all.last().map(String::as_str), Some("opus"));
+        assert_eq!(aliases(&catalog, &catalog.filter("DE", None))[0], "glm");
+        assert!(catalog.is_default(1) && !catalog.is_default(0));
+    }
+
+    #[test]
+    fn connect_uses_model_settings_and_rejects_unsupported_protocols() {
+        let catalog = catalog();
+        let flash = catalog.connect(0).unwrap();
+        assert_eq!(flash.name, "GLM 5.3 Flash");
+        assert_eq!(flash.temperature, Some(0.3));
+        assert_eq!(
+            flash.missing_key.as_deref(),
+            Some("AHX_TEST_KEY_THAT_IS_NEVER_SET")
+        );
+        let error = catalog.connect(2).err().unwrap().to_string();
+        assert!(error.contains("anthropic-messages"), "{error}");
+        assert!(Catalog::default().entries().is_empty());
+    }
+
+    #[test]
+    fn cycling_wraps_over_usable_models_only() {
+        let catalog = catalog();
+        // 目录：flash(0)、glm(1)、opus(2，不可用)。
+        assert_eq!(catalog.cycle(Some(0), true), Some(1));
+        assert_eq!(catalog.cycle(Some(1), true), Some(0));
+        assert_eq!(catalog.cycle(Some(0), false), Some(1));
+        assert_eq!(catalog.cycle(None, true), Some(0));
+        assert_eq!(catalog.cycle(None, false), Some(1));
+
+        let single = Catalog::new(
+            toml::from_str("[models.only]\nmodel = \"only-id\"").unwrap(),
+            Tuning::default(),
+        );
+        assert_eq!(single.cycle(None, true), Some(0));
+        assert_eq!(single.cycle(Some(0), true), None);
+        assert_eq!(Catalog::default().cycle(None, false), None);
+    }
+
+    #[test]
+    fn startup_tuning_still_beats_model_settings_after_switch() {
+        let tuned = Catalog::new(
+            settings(),
+            Tuning {
+                max_tool_rounds: Some(20),
+                timeout_seconds: Some(900),
+                temperature: Some(0.9),
+            },
+        );
+        let flash = tuned.connect(0).unwrap();
+        assert_eq!(flash.temperature, Some(0.9));
+        assert_eq!(flash.max_tool_rounds, 20);
+
+        let glm = catalog().connect(1).unwrap();
+        assert_eq!(glm.temperature, None);
+        assert_eq!(glm.max_tool_rounds, 8);
+    }
+}
