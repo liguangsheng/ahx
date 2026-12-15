@@ -1,4 +1,4 @@
-use crate::types::{CompletionRequest, CompletionResponse};
+use crate::types::{AssistantMessage, CompletionRequest};
 use async_trait::async_trait;
 use thiserror::Error;
 
@@ -23,5 +23,5 @@ pub trait Model: Send + Sync {
         &self,
         request: CompletionRequest<'_>,
         on_text: &mut TextSink<'_>,
-    ) -> Result<CompletionResponse, ModelError>;
+    ) -> Result<AssistantMessage, ModelError>;
 }

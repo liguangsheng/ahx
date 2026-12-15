@@ -1,113 +1,96 @@
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
 use uuid::Uuid;
 
 pub type SessionId = Uuid;
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Role {
-    System,
-    User,
-    Assistant,
-    Tool,
+#[derive(Clone, Debug, PartialEq)]
+pub enum Message {
+    User(UserMessage),
+    Assistant(AssistantMessage),
+    ToolResult(ToolResultMessage),
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct ChatMessage {
-    pub role: Role,
+#[derive(Clone, Debug, PartialEq)]
+pub struct UserMessage {
     pub content: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tool_calls: Vec<ToolCall>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub tool_call_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub name: Option<String>,
 }
 
-impl ChatMessage {
-    pub fn system(content: impl Into<String>) -> Self {
-        Self::text(Role::System, content)
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssistantMessage {
+    pub content: Vec<ContentBlock>,
+    pub usage: Usage,
+    pub stop_reason: StopReason,
+}
+
+impl AssistantMessage {
+    pub fn text(&self) -> String {
+        self.content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.as_str()),
+                ContentBlock::ToolCall(_) => None,
+            })
+            .collect()
     }
 
-    pub fn user(content: impl Into<String>) -> Self {
-        Self::text(Role::User, content)
-    }
-
-    pub fn assistant(content: impl Into<String>) -> Self {
-        Self::text(Role::Assistant, content)
-    }
-
-    pub fn assistant_with_tools(content: impl Into<String>, tool_calls: Vec<ToolCall>) -> Self {
-        Self {
-            role: Role::Assistant,
-            content: content.into(),
-            tool_calls,
-            tool_call_id: None,
-            name: None,
-        }
-    }
-
-    pub fn tool(
-        call_id: impl Into<String>,
-        name: impl Into<String>,
-        content: impl Into<String>,
-    ) -> Self {
-        Self {
-            role: Role::Tool,
-            content: content.into(),
-            tool_calls: Vec::new(),
-            tool_call_id: Some(call_id.into()),
-            name: Some(name.into()),
-        }
-    }
-
-    fn text(role: Role, content: impl Into<String>) -> Self {
-        Self {
-            role,
-            content: content.into(),
-            tool_calls: Vec::new(),
-            tool_call_id: None,
-            name: None,
-        }
+    pub fn tool_calls(&self) -> impl Iterator<Item = &ToolCall> {
+        self.content.iter().filter_map(|block| match block {
+            ContentBlock::Text { .. } => None,
+            ContentBlock::ToolCall(call) => Some(call),
+        })
     }
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
+pub enum ContentBlock {
+    Text { text: String },
+    ToolCall(ToolCall),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StopReason {
+    Stop,
+    ToolUse,
+    Length,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolResultMessage {
+    pub tool_call_id: String,
+    pub tool_name: String,
+    pub content: String,
+    pub details: Option<Value>,
+    pub is_error: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: Value,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ToolDefinition {
     pub name: String,
     pub description: String,
     pub parameters: Value,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Usage {
-    pub prompt_tokens: u64,
-    pub completion_tokens: u64,
+    pub input: u64,
+    pub output: u64,
     pub total_tokens: u64,
 }
 
 #[derive(Clone, Debug)]
 pub struct CompletionRequest<'a> {
-    pub messages: &'a [ChatMessage],
+    pub system_prompt: &'a str,
+    pub messages: &'a [Message],
     pub tools: &'a [ToolDefinition],
     pub temperature: Option<f32>,
-}
-
-#[derive(Clone, Debug)]
-pub struct CompletionResponse {
-    pub message: ChatMessage,
-    pub usage: Option<Usage>,
-    pub finish_reason: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -163,7 +146,7 @@ pub enum AgentEvent {
         duration_ms: u128,
     },
     TurnFinished {
-        usage: Option<Usage>,
+        usage: Usage,
         rounds: usize,
     },
     Failed {
@@ -174,6 +157,6 @@ pub enum AgentEvent {
 #[derive(Clone, Debug)]
 pub struct TurnResult {
     pub response: String,
-    pub usage: Option<Usage>,
+    pub usage: Usage,
     pub rounds: usize,
 }

@@ -1,8 +1,8 @@
 mod reply;
 
 use ahx_core::{
-    ChatMessage, CompletionRequest, CompletionResponse, Model, ModelError, Role, TextSink,
-    async_trait,
+    AssistantMessage, CompletionRequest, Message, Model, ModelError, TextSink, ToolResultMessage,
+    UserMessage, async_trait,
 };
 use eventsource_stream::{EventStreamError, Eventsource};
 use futures::TryStreamExt;
@@ -76,7 +76,7 @@ impl OpenAiCompatible {
         let mut body = json!({
             "model": self.config.model,
             "stream": self.config.stream,
-            "messages": request.messages.iter().map(wire_message).collect::<Vec<_>>(),
+            "messages": wire_messages(request.system_prompt, request.messages),
         });
         if self.config.stream {
             body["stream_options"] = json!({"include_usage":true});
@@ -88,7 +88,13 @@ impl OpenAiCompatible {
             body["tools"] = request
                 .tools
                 .iter()
-                .map(|definition| json!({"type":"function", "function":definition}))
+                .map(|definition| {
+                    json!({"type":"function", "function":{
+                        "name":definition.name,
+                        "description":definition.description,
+                        "parameters":definition.parameters,
+                    }})
+                })
                 .collect();
         }
         body
@@ -118,26 +124,36 @@ impl OpenAiCompatible {
     }
 }
 
-fn wire_message(message: &ChatMessage) -> Value {
-    let mut wire = json!({"role":message.role, "content":message.content});
-    if message.role == Role::Tool {
-        wire["tool_call_id"] = json!(message.tool_call_id);
-    }
-    if !message.tool_calls.is_empty() {
-        if message.content.is_empty() {
-            wire["content"] = Value::Null;
+fn wire_messages(system_prompt: &str, messages: &[Message]) -> Vec<Value> {
+    let mut wire = vec![json!({"role":"system", "content":system_prompt})];
+    wire.extend(messages.iter().map(|message| match message {
+        Message::User(UserMessage { content }) => json!({"role":"user", "content":content}),
+        Message::Assistant(message) => {
+            let text = message.text();
+            let calls: Vec<_> = message.tool_calls().collect();
+            let mut wire = json!({"role":"assistant", "content":text});
+            if !calls.is_empty() {
+                if text.is_empty() {
+                    wire["content"] = Value::Null;
+                }
+                wire["tool_calls"] = Value::Array(calls.into_iter().map(|call| json!({
+                    "type":"function",
+                    "id":call.id,
+                    "function":{"name":call.name, "arguments":call.arguments.to_string()},
+                })).collect());
+            }
+            wire
         }
-        wire["tool_calls"] = message
-            .tool_calls
-            .iter()
-            .map(|call| {
-                json!({
-                    "type":"function", "id":call.id,
-                    "function":{"name":call.name, "arguments":call.arguments.to_string()}
-                })
-            })
-            .collect();
-    }
+        Message::ToolResult(ToolResultMessage {
+            tool_call_id,
+            content,
+            ..
+        }) => json!({
+            "role":"tool",
+            "content":content,
+            "tool_call_id":tool_call_id,
+        }),
+    }));
     wire
 }
 
@@ -154,7 +170,7 @@ impl Model for OpenAiCompatible {
         &self,
         request: CompletionRequest<'_>,
         on_text: &mut TextSink<'_>,
-    ) -> Result<CompletionResponse, ModelError> {
+    ) -> Result<AssistantMessage, ModelError> {
         let mut post = self
             .client
             .post(self.endpoint.clone())
@@ -213,6 +229,107 @@ impl Model for OpenAiCompatible {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ahx_core::{ContentBlock, StopReason, ToolCall};
+
+    #[test]
+    fn request_wire_shape_preserves_block_order_and_omits_tool_details_and_error_flag() {
+        let model = OpenAiCompatible::new(OpenAiConfig {
+            base_url: "http://localhost:8000/v1".into(),
+            api_key: None,
+            model: "m".into(),
+            display_name: None,
+            idle_timeout: Duration::from_secs(10),
+            stream: false,
+        })
+        .unwrap();
+        let messages = [
+            Message::User(UserMessage {
+                content: "hello".into(),
+            }),
+            Message::Assistant(AssistantMessage {
+                content: vec![
+                    ContentBlock::Text {
+                        text: "before".into(),
+                    },
+                    ContentBlock::ToolCall(ToolCall {
+                        id: "call-2".into(),
+                        name: "second".into(),
+                        arguments: json!({"n":2}),
+                    }),
+                    ContentBlock::Text {
+                        text: " after".into(),
+                    },
+                    ContentBlock::ToolCall(ToolCall {
+                        id: "call-1".into(),
+                        name: "first".into(),
+                        arguments: json!({"path":"README.md"}),
+                    }),
+                ],
+                usage: Default::default(),
+                stop_reason: StopReason::ToolUse,
+            }),
+            Message::ToolResult(ToolResultMessage {
+                tool_call_id: "call-2".into(),
+                tool_name: "second".into(),
+                content: "permission denied".into(),
+                details: Some(json!({"private":"not sent"})),
+                is_error: true,
+            }),
+            Message::ToolResult(ToolResultMessage {
+                tool_call_id: "call-1".into(),
+                tool_name: "first".into(),
+                content: "file data".into(),
+                details: None,
+                is_error: false,
+            }),
+            Message::Assistant(AssistantMessage {
+                content: vec![ContentBlock::Text {
+                    text: "first round done".into(),
+                }],
+                usage: Default::default(),
+                stop_reason: StopReason::Stop,
+            }),
+            Message::User(UserMessage {
+                content: "next turn".into(),
+            }),
+            Message::Assistant(AssistantMessage {
+                content: vec![ContentBlock::Text {
+                    text: "second round".into(),
+                }],
+                usage: Default::default(),
+                stop_reason: StopReason::Stop,
+            }),
+        ];
+        let body = model.body(CompletionRequest {
+            system_prompt: "system",
+            messages: &messages,
+            tools: &[ahx_core::ToolDefinition {
+                name: "read".into(),
+                description: "Read".into(),
+                parameters: json!({"type":"object"}),
+            }],
+            temperature: Some(0.25),
+        });
+        assert_eq!(
+            serde_json::to_string(&body).unwrap(),
+            r#"{"messages":[{"content":"system","role":"system"},{"content":"hello","role":"user"},{"content":"before after","role":"assistant","tool_calls":[{"function":{"arguments":"{\"n\":2}","name":"second"},"id":"call-2","type":"function"},{"function":{"arguments":"{\"path\":\"README.md\"}","name":"first"},"id":"call-1","type":"function"}]},{"content":"permission denied","role":"tool","tool_call_id":"call-2"},{"content":"file data","role":"tool","tool_call_id":"call-1"},{"content":"first round done","role":"assistant"},{"content":"next turn","role":"user"},{"content":"second round","role":"assistant"}],"model":"m","stream":false,"temperature":0.25,"tools":[{"function":{"description":"Read","name":"read","parameters":{"type":"object"}},"type":"function"}]}"#
+        );
+    }
+
+    #[test]
+    fn tool_only_assistant_uses_null_content() {
+        let message = AssistantMessage {
+            content: vec![ContentBlock::ToolCall(ToolCall {
+                id: "call-1".into(),
+                name: "read".into(),
+                arguments: json!({"path":"a"}),
+            })],
+            usage: Default::default(),
+            stop_reason: StopReason::ToolUse,
+        };
+        let wire = wire_messages("system", &[Message::Assistant(message)]);
+        assert_eq!(wire[1]["content"], Value::Null);
+    }
 
     #[test]
     fn display_name_does_not_change_wire_model_id() {
@@ -227,10 +344,15 @@ mod tests {
         .unwrap();
         assert_eq!(Model::name(&model), "Friendly Model Name");
         let body = model.body(CompletionRequest {
+            system_prompt: "system prompt",
             messages: &[],
             tools: &[],
             temperature: None,
         });
         assert_eq!(body["model"], "vendor/model-id");
+        assert_eq!(
+            body["messages"],
+            json!([{"role":"system", "content":"system prompt"}])
+        );
     }
 }

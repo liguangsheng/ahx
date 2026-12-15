@@ -4,8 +4,7 @@ use crate::{
     models::{Catalog, Tuning},
 };
 use ahx_core::{
-    Agent, AgentConfig, CompletionRequest, CompletionResponse, Model, ModelError, TextSink,
-    ToolRegistry, async_trait,
+    Agent, AgentConfig, CompletionRequest, Model, ModelError, TextSink, ToolRegistry, async_trait,
 };
 use std::time::Duration;
 
@@ -21,7 +20,7 @@ impl Model for IdleModel {
         &self,
         _: CompletionRequest<'_>,
         _: &mut TextSink<'_>,
-    ) -> Result<CompletionResponse, ModelError> {
+    ) -> Result<ahx_core::AssistantMessage, ModelError> {
         std::future::pending().await
     }
 }

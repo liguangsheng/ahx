@@ -1,6 +1,7 @@
 use crate::{
-    AgentConfig, AgentEvent, ChatMessage, CompletionRequest, Model, ModelError, Role, SessionId,
-    ToolCall, ToolContext, ToolError, ToolRegistry, TurnResult, Usage,
+    AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, Message, Model, ModelError,
+    SessionId, StopReason, ToolCall, ToolContext, ToolError, ToolRegistry, ToolResultMessage,
+    TurnResult, Usage, UserMessage,
 };
 use std::collections::HashSet;
 use std::time::Instant;
@@ -21,13 +22,13 @@ pub struct Agent {
     tools: ToolRegistry,
     config: AgentConfig,
     session_id: SessionId,
-    history: Vec<ChatMessage>,
+    system_prompt: String,
+    history: Vec<Message>,
 }
 
 impl Agent {
     pub fn new(model: impl Model + 'static, tools: ToolRegistry, config: AgentConfig) -> Self {
-        // 顺序与 Pi 一致：基础提示词、工具说明、追加段。空段不留空行。
-        let prompt = std::iter::once(config.system_prompt.as_str())
+        let system_prompt = std::iter::once(config.system_prompt.as_str())
             .chain(tools.system_prompts().iter().map(String::as_str))
             .chain(config.append_system_prompt.as_deref())
             .filter(|part| !part.trim().is_empty())
@@ -38,7 +39,8 @@ impl Agent {
             tools,
             config,
             session_id: SessionId::new_v4(),
-            history: vec![ChatMessage::system(prompt)],
+            system_prompt,
+            history: Vec::new(),
         }
     }
 
@@ -62,12 +64,12 @@ impl Agent {
         &self.tools
     }
 
-    pub fn history(&self) -> &[ChatMessage] {
-        &self.history[1..]
+    pub fn history(&self) -> &[Message] {
+        &self.history
     }
 
     pub fn clear_history(&mut self) {
-        self.history.truncate(1);
+        self.history.clear();
         self.session_id = SessionId::new_v4();
     }
 
@@ -81,46 +83,45 @@ impl Agent {
             return Err(AgentError::EmptyInput);
         }
         let mut messages = self.history.clone();
-        messages.push(ChatMessage::user(input));
-        let mut usage = None;
+        messages.push(Message::User(UserMessage {
+            content: input.to_owned(),
+        }));
+        let mut usage = Usage::default();
 
         for round in 0..=self.config.max_tool_rounds {
             emit(AgentEvent::ModelThinking { round: round + 1 });
             let request = CompletionRequest {
+                system_prompt: &self.system_prompt,
                 messages: &messages,
                 tools: self.tools.definitions(),
                 temperature: self.config.temperature,
             };
-            let response = self
+            let message = self
                 .model
                 .complete(request, &mut |text| {
                     emit(AgentEvent::TextDelta(text.to_owned()));
                 })
                 .await?;
-            if let Some(reason @ ("length" | "content_filter")) = response.finish_reason.as_deref()
-            {
-                return Err(ModelError::Response(format!("incomplete reply: {reason}")).into());
-            }
-            if let Some(next) = response.usage {
-                let total = usage.get_or_insert_with(Usage::default);
-                total.prompt_tokens += next.prompt_tokens;
-                total.completion_tokens += next.completion_tokens;
-                total.total_tokens += next.total_tokens;
-            }
-
-            let message = response.message;
             validate(&message)?;
-            if !message.content.is_empty() {
+            if message.stop_reason == StopReason::Length {
+                return Err(ModelError::Response("incomplete reply: length".into()).into());
+            }
+            let text = message.text();
+            if !text.is_empty() {
                 emit(AgentEvent::AssistantMessage {
-                    content: message.content.clone(),
+                    content: text.clone(),
                 });
             }
-            if message.tool_calls.is_empty() {
-                let response = message.content.clone();
-                messages.push(message);
+            usage.input += message.usage.input;
+            usage.output += message.usage.output;
+            usage.total_tokens += message.usage.total_tokens;
+
+            let calls: Vec<_> = message.tool_calls().cloned().collect();
+            if calls.is_empty() {
+                messages.push(Message::Assistant(message));
                 self.history = messages;
                 return Ok(TurnResult {
-                    response,
+                    response: text,
                     usage,
                     rounds: round + 1,
                 });
@@ -130,16 +131,20 @@ impl Agent {
             }
 
             let mut results = Vec::new();
-            for call in &message.tool_calls {
+            for call in &calls {
                 results.push(self.execute(call, &mut emit).await);
             }
-            messages.push(message);
-            messages.extend(results);
+            messages.push(Message::Assistant(message));
+            messages.extend(results.into_iter().map(Message::ToolResult));
         }
         unreachable!("the last round cannot call tools")
     }
 
-    async fn execute(&self, call: &ToolCall, emit: &mut impl FnMut(AgentEvent)) -> ChatMessage {
+    async fn execute(
+        &self,
+        call: &ToolCall,
+        emit: &mut impl FnMut(AgentEvent),
+    ) -> ToolResultMessage {
         emit(AgentEvent::ToolCallStarted {
             call_id: call.id.clone(),
             name: call.name.clone(),
@@ -157,39 +162,52 @@ impl Agent {
                 call.name
             ))),
         };
-        let success = result.is_ok();
-        let (content, details) = match result {
-            Ok(output) => (output.content, output.details),
-            // 工具失败由 success 标识，模型拿到的是错误文本本身，不包 JSON。
-            Err(error) => (error.to_string(), None),
+        let result = match result {
+            Ok(output) => ToolResultMessage {
+                tool_call_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                content: output.content,
+                details: output.details,
+                is_error: false,
+            },
+            Err(error) => ToolResultMessage {
+                tool_call_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                content: error.to_string(),
+                details: None,
+                is_error: true,
+            },
         };
         emit(AgentEvent::ToolCallFinished {
-            call_id: call.id.clone(),
-            name: call.name.clone(),
-            content: content.clone(),
-            details,
-            success,
+            call_id: result.tool_call_id.clone(),
+            name: result.tool_name.clone(),
+            content: result.content.clone(),
+            details: result.details.clone(),
+            success: !result.is_error,
             duration_ms: started.elapsed().as_millis(),
         });
-        ChatMessage::tool(&call.id, &call.name, content)
+        result
     }
 }
 
-fn validate(message: &ChatMessage) -> Result<(), ModelError> {
-    if message.role != Role::Assistant
-        || (message.tool_calls.is_empty() && message.content.trim().is_empty())
-    {
+fn validate(message: &AssistantMessage) -> Result<(), ModelError> {
+    if message.tool_calls().next().is_none() && message.text().trim().is_empty() {
         return Err(ModelError::Response(
             "expected an assistant reply or tool call".into(),
         ));
     }
     let mut ids = HashSet::new();
-    for call in &message.tool_calls {
+    for call in message.tool_calls() {
         if call.id.trim().is_empty() || call.name.trim().is_empty() || !ids.insert(&call.id) {
             return Err(ModelError::Response(
                 "invalid or duplicate tool call".into(),
             ));
         }
+    }
+    if message.stop_reason == StopReason::ToolUse && message.tool_calls().next().is_none() {
+        return Err(ModelError::Response(
+            "tool-use stop reason without a tool call".into(),
+        ));
     }
     Ok(())
 }

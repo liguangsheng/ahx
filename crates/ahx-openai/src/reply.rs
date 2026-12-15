@@ -1,4 +1,4 @@
-use ahx_core::{ChatMessage, CompletionResponse, ModelError, ToolCall, Usage};
+use ahx_core::{AssistantMessage, ContentBlock, ModelError, StopReason, ToolCall, Usage};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -7,8 +7,28 @@ use std::collections::BTreeMap;
 struct Chunk {
     #[serde(default)]
     choices: Vec<Choice>,
-    usage: Option<Usage>,
+    usage: Option<WireUsage>,
     error: Option<Value>,
+}
+
+#[derive(Default, Deserialize)]
+struct WireUsage {
+    #[serde(default)]
+    prompt_tokens: u64,
+    #[serde(default)]
+    completion_tokens: u64,
+    #[serde(default)]
+    total_tokens: u64,
+}
+
+impl From<WireUsage> for Usage {
+    fn from(value: WireUsage) -> Self {
+        Self {
+            input: value.prompt_tokens,
+            output: value.completion_tokens,
+            total_tokens: value.total_tokens,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -52,7 +72,7 @@ pub(super) struct Reply {
     content: String,
     calls: BTreeMap<usize, PendingCall>,
     finish_reason: Option<String>,
-    usage: Option<Usage>,
+    usage: Usage,
 }
 
 impl Reply {
@@ -62,16 +82,16 @@ impl Reply {
         on_text: &mut dyn FnMut(&str),
     ) -> Result<(), ModelError> {
         let chunk: Chunk =
-            serde_json::from_str(data).map_err(|e| ModelError::Response(e.to_string()))?;
+            serde_json::from_str(data).map_err(|error| ModelError::Response(error.to_string()))?;
         if let Some(error) = chunk.error {
             return Err(ModelError::Api(
                 error["message"].as_str().unwrap_or("unknown error").into(),
             ));
         }
         if let Some(usage) = chunk.usage {
-            self.usage = Some(usage);
+            self.usage = usage.into();
         }
-        let Some(choice) = chunk.choices.into_iter().find(|c| c.index == 0) else {
+        let Some(choice) = chunk.choices.into_iter().find(|choice| choice.index == 0) else {
             return Ok(());
         };
         if choice.finish_reason.is_some() {
@@ -80,12 +100,16 @@ impl Reply {
         let Some(delta) = choice.delta else {
             return Ok(());
         };
-        if let Some(text) = delta.content.or(delta.refusal).filter(|s| !s.is_empty()) {
+        if let Some(text) = delta
+            .content
+            .or(delta.refusal)
+            .filter(|text| !text.is_empty())
+        {
             on_text(&text);
             self.content.push_str(&text);
         }
-        for (i, part) in delta.tool_calls.unwrap_or_default().into_iter().enumerate() {
-            let call = self.calls.entry(part.index.unwrap_or(i)).or_default();
+        for (index, part) in delta.tool_calls.unwrap_or_default().into_iter().enumerate() {
+            let call = self.calls.entry(part.index.unwrap_or(index)).or_default();
             if let Some(id) = part.id {
                 call.id.push_str(&id);
             }
@@ -103,11 +127,11 @@ impl Reply {
         self.finish_reason.is_some()
     }
 
-    pub(super) fn finish(self) -> Result<CompletionResponse, ModelError> {
+    pub(super) fn finish(self) -> Result<AssistantMessage, ModelError> {
         let mut calls = Vec::new();
         for call in self.calls.into_values() {
-            let arguments: Value = serde_json::from_str(&call.arguments).map_err(|e| {
-                ModelError::Response(format!("invalid arguments for '{}': {e}", call.name))
+            let arguments: Value = serde_json::from_str(&call.arguments).map_err(|error| {
+                ModelError::Response(format!("invalid arguments for '{}': {error}", call.name))
             })?;
             if !arguments.is_object() {
                 return Err(ModelError::Response(
@@ -127,10 +151,25 @@ impl Reply {
                 "missing assistant content or tool calls".into(),
             ));
         }
-        Ok(CompletionResponse {
-            message: ChatMessage::assistant_with_tools(self.content, calls),
+        let stop_reason = match self.finish_reason.as_deref() {
+            Some("content_filter") => {
+                return Err(ModelError::Response(
+                    "incomplete reply: content_filter".into(),
+                ));
+            }
+            Some("length") => StopReason::Length,
+            _ if !calls.is_empty() => StopReason::ToolUse,
+            _ => StopReason::Stop,
+        };
+        let mut content = Vec::new();
+        if !self.content.is_empty() {
+            content.push(ContentBlock::Text { text: self.content });
+        }
+        content.extend(calls.into_iter().map(ContentBlock::ToolCall));
+        Ok(AssistantMessage {
+            content,
             usage: self.usage,
-            finish_reason: self.finish_reason,
+            stop_reason,
         })
     }
 }
@@ -140,40 +179,91 @@ mod tests {
     use super::*;
 
     #[test]
-    fn joins_streamed_text_and_tool_arguments() {
+    fn merges_text_and_preserves_tool_call_order() {
         let mut reply = Reply::default();
         let mut text = String::new();
         let mut sink = |part: &str| text.push_str(part);
         reply
             .push(
-                r#"{"choices":[{"index":0,"delta":{"content":"read "}}]}"#,
+                r#"{"choices":[{"index":0,"delta":{"content":"before "}}]}"#,
                 &mut sink,
             )
             .unwrap();
         reply
             .push(
-                r#"{"choices":[{"index":0,"delta":{"content":"file"}}]}"#,
+                r#"{"choices":[{"index":0,"delta":{"content":"after"}}]}"#,
                 &mut sink,
             )
             .unwrap();
-        let first = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call-1","function":{"name":"read_file","arguments":"{\"path\":\"a"}}]}}]});
+        let first = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[
+            {"index":1,"id":"call-","function":{"name":"sec","arguments":"{\"n\""}},
+            {"index":0,"id":"call-1","function":{"name":"first","arguments":"{\"path\":\"a"}}
+        ]}}]});
         reply.push(&first.to_string(), &mut sink).unwrap();
-        let second = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":".txt\"}"}}]},"finish_reason":"tool_calls"}]});
+        let second = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[
+            {"index":1,"id":"2","function":{"name":"ond","arguments":":2}"}},
+            {"index":0,"function":{"arguments":".txt\"}"}}
+        ]},"finish_reason":"tool_calls"}]});
         reply.push(&second.to_string(), &mut sink).unwrap();
-        let response = reply.finish().unwrap();
+        let message = reply.finish().unwrap();
 
-        assert_eq!(text, "read file");
-        assert_eq!(response.message.tool_calls[0].name, "read_file");
-        assert_eq!(response.message.tool_calls[0].arguments["path"], "a.txt");
+        assert_eq!(text, "before after");
+        assert_eq!(
+            message.content[0],
+            ContentBlock::Text {
+                text: "before after".into()
+            }
+        );
+        let calls: Vec<_> = message.tool_calls().collect();
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| call.id.as_str())
+                .collect::<Vec<_>>(),
+            ["call-1", "call-2"]
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .map(|call| call.name.as_str())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert_eq!(calls[0].arguments["path"], "a.txt");
+        assert_eq!(calls[1].arguments["n"], 2);
+        assert_eq!(message.stop_reason, StopReason::ToolUse);
     }
 
     #[test]
-    fn accepts_non_stream_chat_completion_shape() {
+    fn non_stream_tool_only_reply_has_null_wire_content_shape_and_default_usage() {
         let mut reply = Reply::default();
         let mut sink = |_: &str| {};
-        reply.push(r#"{"choices":[{"index":0,"message":{"content":"done"},"finish_reason":"stop"}],"usage":{"total_tokens":3}}"#, &mut sink).unwrap();
-        let response = reply.finish().unwrap();
-        assert_eq!(response.message.content, "done");
-        assert_eq!(response.usage.unwrap().total_tokens, 3);
+        reply
+            .push(r#"{"choices":[{"index":0,"message":{"content":null,"tool_calls":[{"id":"call-1","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]},"finish_reason":"tool_calls"}]}"#, &mut sink)
+            .unwrap();
+        let message = reply.finish().unwrap();
+        assert_eq!(message.content.len(), 1);
+        assert_eq!(message.tool_calls().next().unwrap().arguments["path"], "a");
+        assert_eq!(message.usage, Usage::default());
+    }
+
+    #[test]
+    fn maps_wire_usage_to_neutral_usage() {
+        let mut reply = Reply::default();
+        let mut sink = |_: &str| {};
+        reply
+            .push(r#"{"choices":[{"index":0,"message":{"content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}"#, &mut sink)
+            .unwrap();
+        let message = reply.finish().unwrap();
+        assert_eq!(message.text(), "done");
+        assert_eq!(
+            message.usage,
+            Usage {
+                input: 4,
+                output: 2,
+                total_tokens: 6
+            }
+        );
+        assert_eq!(message.stop_reason, StopReason::Stop);
     }
 }

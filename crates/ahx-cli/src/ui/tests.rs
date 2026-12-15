@@ -112,10 +112,10 @@ fn conversation(app: &mut App) {
         duration_ms: 12,
     });
     app.apply_event(AgentEvent::TurnFinished {
-        usage: Some(Usage {
+        usage: Usage {
             total_tokens: 1234,
             ..Usage::default()
-        }),
+        },
         rounds: 2,
     });
 }

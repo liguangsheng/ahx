@@ -10,6 +10,7 @@ pub use plugin::{
     Plugin, PluginManifest, RegistryError, Tool, ToolError, ToolOutput, ToolRegistry,
 };
 pub use types::{
-    AgentConfig, AgentEvent, ChatMessage, CompletionRequest, CompletionResponse, Role, SessionId,
-    ToolCall, ToolContext, ToolDefinition, TurnResult, Usage,
+    AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, ContentBlock, Message, SessionId,
+    StopReason, ToolCall, ToolContext, ToolDefinition, ToolResultMessage, TurnResult, Usage,
+    UserMessage,
 };

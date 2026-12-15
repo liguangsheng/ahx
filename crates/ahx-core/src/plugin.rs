@@ -25,7 +25,7 @@ pub enum ToolError {
 pub struct ToolOutput {
     /// 作为 tool 消息原样交给模型，并显示在展开的工具卡片中。
     pub content: String,
-    /// 可选的结构化结果，只随事件提供给宿主界面，不发给模型。
+    /// 可选结构化数据，随工具结果保存在会话中；adapter 不将它发给模型。
     pub details: Option<Value>,
 }
 

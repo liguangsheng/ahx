@@ -97,11 +97,9 @@ impl App {
             }
             AgentEvent::TurnFinished { usage, .. } => {
                 self.finish();
-                if let Some(usage) = usage {
-                    self.usage.prompt_tokens += usage.prompt_tokens;
-                    self.usage.completion_tokens += usage.completion_tokens;
-                    self.usage.total_tokens += usage.total_tokens;
-                }
+                self.usage.input += usage.input;
+                self.usage.output += usage.output;
+                self.usage.total_tokens += usage.total_tokens;
             }
             AgentEvent::Failed { message } => {
                 self.mark_interrupted(FAILED);

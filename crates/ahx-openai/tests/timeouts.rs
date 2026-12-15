@@ -1,6 +1,6 @@
 //! 超时语义：只限制空闲，不限制总时长。本地临时服务端，亚秒级超时，不访问外网。
 
-use ahx_core::{ChatMessage, CompletionRequest, CompletionResponse, Model, ModelError};
+use ahx_core::{CompletionRequest, Message, Model, ModelError, UserMessage};
 use ahx_openai::{OpenAiCompatible, OpenAiConfig};
 use std::{
     io::{Read, Write},
@@ -58,7 +58,7 @@ fn send(stream: &mut TcpStream, bytes: &[u8]) {
     let _ = stream.write_all(bytes).and_then(|()| stream.flush());
 }
 
-async fn complete(base_url: String) -> Result<CompletionResponse, ModelError> {
+async fn complete(base_url: String) -> Result<ahx_core::AssistantMessage, ModelError> {
     let model = OpenAiCompatible::new(OpenAiConfig {
         base_url,
         api_key: None,
@@ -68,8 +68,11 @@ async fn complete(base_url: String) -> Result<CompletionResponse, ModelError> {
         stream: true,
     })
     .unwrap();
-    let messages = [ChatMessage::user("hi")];
+    let messages = [Message::User(UserMessage {
+        content: "hi".into(),
+    })];
     let request = CompletionRequest {
+        system_prompt: "system",
         messages: &messages,
         tools: &[],
         temperature: None,
@@ -89,7 +92,7 @@ async fn stream_longer_than_the_timeout_completes_while_data_keeps_coming() {
         send(stream, &done());
     });
     let response = complete(url).await.unwrap();
-    assert_eq!(response.message.content, "abcdef");
+    assert_eq!(response.text(), "abcdef");
 }
 
 #[tokio::test]

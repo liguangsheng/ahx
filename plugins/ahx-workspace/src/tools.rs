@@ -171,7 +171,6 @@ fn list_output(result: ListResult) -> ToolOutput {
         content,
         details: Some(json!({
             "path": result.path,
-            "entries": result.entries,
             "truncated": result.truncated,
         })),
     }
@@ -192,7 +191,6 @@ fn read_output(result: ReadResult) -> ToolOutput {
         content,
         details: Some(json!({
             "path": result.path,
-            "content": result.content,
             "offset": result.offset,
             "total_chars": result.total_chars,
             "next_offset": result.next_offset,
@@ -219,14 +217,7 @@ fn search_output(result: SearchResult) -> ToolOutput {
     }
     ToolOutput {
         content,
-        details: Some(json!({
-            "matches": result.matches.iter().map(|item| json!({
-                "path": item.path,
-                "line": item.line,
-                "text": item.text,
-            })).collect::<Vec<_>>(),
-            "truncated": result.truncated,
-        })),
+        details: Some(json!({"truncated": result.truncated})),
     }
 }
 

@@ -1,15 +1,16 @@
 use ahx_core::{
-    Agent, AgentConfig, AgentEvent, ChatMessage, CompletionRequest, CompletionResponse, Model,
-    ModelError, Plugin, PluginManifest, RegistryError, TextSink, Tool, ToolCall, ToolContext,
-    ToolDefinition, ToolError, ToolOutput, ToolRegistry, async_trait,
+    Agent, AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, ContentBlock, Message,
+    Model, ModelError, Plugin, PluginManifest, RegistryError, StopReason, TextSink, Tool, ToolCall,
+    ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry, Usage, async_trait,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 struct Script {
-    replies: VecDeque<Result<CompletionResponse, ModelError>>,
-    requests: Vec<Vec<ChatMessage>>,
+    replies: VecDeque<Result<AssistantMessage, ModelError>>,
+    requests: Vec<Vec<Message>>,
+    system_prompts: Vec<String>,
     /// 每次请求发给模型的工具名。
     offered: Vec<Vec<String>>,
 }
@@ -28,15 +29,17 @@ impl Model for MockModel {
         &self,
         request: CompletionRequest<'_>,
         on_text: &mut TextSink<'_>,
-    ) -> Result<CompletionResponse, ModelError> {
+    ) -> Result<AssistantMessage, ModelError> {
         let mut script = self.script.lock().unwrap();
         script.requests.push(request.messages.to_vec());
+        script.system_prompts.push(request.system_prompt.to_owned());
         script
             .offered
             .push(request.tools.iter().map(|tool| tool.name.clone()).collect());
         let response = script.replies.pop_front().unwrap()?;
-        if !response.message.content.is_empty() {
-            on_text(&response.message.content);
+        let text = response.text();
+        if !text.is_empty() {
+            on_text(&text);
         }
         Ok(response)
     }
@@ -83,18 +86,31 @@ impl Plugin for TestPlugin {
     }
 }
 
-fn response(content: &str, calls: Vec<ToolCall>) -> CompletionResponse {
-    CompletionResponse {
-        message: ChatMessage::assistant_with_tools(content, calls),
-        usage: None,
-        finish_reason: Some("stop".into()),
+fn response(content: &str, calls: Vec<ToolCall>) -> AssistantMessage {
+    let stop_reason = if calls.is_empty() {
+        StopReason::Stop
+    } else {
+        StopReason::ToolUse
+    };
+    let mut blocks = Vec::new();
+    if !content.is_empty() {
+        blocks.push(ContentBlock::Text {
+            text: content.into(),
+        });
+    }
+    blocks.extend(calls.into_iter().map(ContentBlock::ToolCall));
+    AssistantMessage {
+        content: blocks,
+        usage: Usage::default(),
+        stop_reason,
     }
 }
 
-fn scripted(replies: Vec<Result<CompletionResponse, ModelError>>) -> Arc<Mutex<Script>> {
+fn scripted(replies: Vec<Result<AssistantMessage, ModelError>>) -> Arc<Mutex<Script>> {
     Arc::new(Mutex::new(Script {
         replies: replies.into(),
         requests: Vec::new(),
+        system_prompts: Vec::new(),
         offered: Vec::new(),
     }))
 }
@@ -215,7 +231,16 @@ async fn unselected_tool_is_not_offered_and_calls_fail_as_unknown() {
     assert!(!failure.starts_with('{'));
     assert!(!failure.contains("\"error\""));
     let script = script.lock().unwrap();
-    assert_eq!(script.requests[1].last().unwrap().content, failure);
+    assert_eq!(
+        script.requests[1].last().unwrap(),
+        &Message::ToolResult(ahx_core::ToolResultMessage {
+            tool_call_id: "call-1".into(),
+            tool_name: "write".into(),
+            content: failure.clone(),
+            details: None,
+            is_error: true,
+        })
+    );
 }
 
 #[tokio::test]
@@ -224,11 +249,18 @@ async fn tool_round_is_committed_in_order() {
     let script = scripted(vec![
         Ok(response(
             "",
-            vec![ToolCall {
-                id: "call-1".into(),
-                name: "echo".into(),
-                arguments: json!({"value":INPUT}),
-            }],
+            vec![
+                ToolCall {
+                    id: "call-1".into(),
+                    name: "echo".into(),
+                    arguments: json!({"value":INPUT}),
+                },
+                ToolCall {
+                    id: "call-2".into(),
+                    name: "echo".into(),
+                    arguments: json!({"value":"second"}),
+                },
+            ],
         )),
         Ok(response("finished", vec![])),
     ]);
@@ -249,7 +281,8 @@ async fn tool_round_is_committed_in_order() {
 
     assert_eq!(result.response, "finished");
     assert_eq!(result.rounds, 2);
-    assert_eq!(agent.history().len(), 4);
+    assert_eq!(agent.history().len(), 5);
+    assert_eq!(result.usage, Usage::default());
     let success = events
         .iter()
         .find_map(|event| match event {
@@ -265,10 +298,25 @@ async fn tool_round_is_committed_in_order() {
     assert_eq!(success.0, format!("echo: {INPUT}"));
     assert_eq!(success.1, Some(json!({"echo":INPUT})));
     let script = script.lock().unwrap();
-    assert_eq!(script.requests[1].last().unwrap().content, success.0);
     assert_eq!(
-        script.requests[1].last().unwrap().role,
-        ahx_core::Role::Tool
+        script.requests[1][2..4]
+            .iter()
+            .map(|message| match message {
+                Message::ToolResult(result) => result.tool_call_id.as_str(),
+                _ => panic!("expected tool result"),
+            })
+            .collect::<Vec<_>>(),
+        ["call-1", "call-2"]
+    );
+    assert_eq!(
+        script.requests[1].last().unwrap(),
+        &Message::ToolResult(ahx_core::ToolResultMessage {
+            tool_call_id: "call-2".into(),
+            tool_name: "echo".into(),
+            content: "echo: second".into(),
+            details: Some(json!({"echo":"second"})),
+            is_error: false,
+        })
     );
 }
 
@@ -291,9 +339,14 @@ async fn system_prompt_is_base_then_plugin_then_append() {
     );
     agent.run_turn("hi", |_| {}).await.unwrap();
 
-    let system = &script.lock().unwrap().requests[0][0];
-    assert_eq!(system.role, ahx_core::Role::System);
-    assert_eq!(system.content, "BASE\n\nPLUGIN-GUIDANCE\n\nAPPEND");
+    let script = script.lock().unwrap();
+    assert_eq!(
+        script.system_prompts[0],
+        "BASE\n\nPLUGIN-GUIDANCE\n\nAPPEND"
+    );
+    assert_eq!(agent.history().len(), 2);
+    assert!(matches!(&agent.history()[0], Message::User(user) if user.content == "hi"));
+    assert!(matches!(&agent.history()[1], Message::Assistant(_)));
 }
 
 #[tokio::test]
@@ -319,11 +372,11 @@ async fn switching_model_keeps_committed_history() {
 
     assert_eq!(result.response, "second answer");
     assert_eq!(first.lock().unwrap().requests.len(), 1);
-    let seen: Vec<_> = second.lock().unwrap().requests[0]
-        .iter()
-        .map(|message| message.content.clone())
-        .collect();
-    assert_eq!(seen[1..], ["one", "first answer", "two"]);
+    let seen = &second.lock().unwrap().requests[0];
+    assert_eq!(seen.len(), 3);
+    assert!(matches!(&seen[0], Message::User(user) if user.content == "one"));
+    assert!(matches!(&seen[1], Message::Assistant(message) if message.text() == "first answer"));
+    assert!(matches!(&seen[2], Message::User(user) if user.content == "two"));
 }
 
 #[tokio::test]

@@ -1,6 +1,6 @@
 use ahx_core::ToolRegistry;
 use ahx_workspace::WorkspacePlugin;
-use serde_json::{Value, json};
+use serde_json::json;
 use tempfile::tempdir;
 
 fn registry(root: &std::path::Path) -> ToolRegistry {
@@ -42,7 +42,8 @@ async fn read_tools_are_sandboxed_and_write_can_be_deselected() {
         .await
         .unwrap();
     assert_eq!(output.content, "hello agent");
-    assert_eq!(output.details.as_ref().unwrap()["content"], "hello agent");
+    assert_eq!(output.details.as_ref().unwrap()["path"], "note.txt");
+    assert!(output.details.as_ref().unwrap().get("content").is_none());
 
     let file_text = "{\"content\":\"not a preview field\"}\nquoted: \"text\"\\path";
     std::fs::write(root.path().join("literal.json"), file_text).unwrap();
@@ -53,7 +54,8 @@ async fn read_tools_are_sandboxed_and_write_can_be_deselected() {
         .await
         .unwrap();
     assert_eq!(raw.content, file_text);
-    assert_eq!(raw.details.as_ref().unwrap()["content"], file_text);
+    assert_eq!(raw.details.as_ref().unwrap()["path"], "literal.json");
+    assert!(raw.details.as_ref().unwrap().get("content").is_none());
 
     let outside = registry
         .get("read")
@@ -96,13 +98,7 @@ async fn agent_cannot_reach_project_prompt_directory() {
         .await
         .unwrap();
     assert!(!listing.content.contains(".ahx"));
-    assert_eq!(
-        listing.details.as_ref().unwrap()["entries"]
-            .as_array()
-            .unwrap()
-            .len(),
-        0
-    );
+    assert_eq!(listing.details.as_ref().unwrap()["truncated"], false);
     for (tool, input) in [
         ("read", json!({"path": ".ahx/SYSTEM.md"})),
         (
@@ -138,7 +134,11 @@ async fn read_returns_file_text_and_a_continuation_hint() {
         "[Showing characters 1-{PAGE} of {}. Use offset={PAGE} to continue.]",
         PAGE + 1
     )));
-    assert_eq!(first.details.as_ref().unwrap()["next_offset"], PAGE);
+    let details = first.details.as_ref().unwrap();
+    assert_eq!(details["offset"], 0);
+    assert_eq!(details["total_chars"], PAGE + 1);
+    assert_eq!(details["next_offset"], PAGE);
+    assert!(details.get("content").is_none());
     assert!(!first.content.starts_with('{'));
 
     let second = registry
@@ -148,7 +148,10 @@ async fn read_returns_file_text_and_a_continuation_hint() {
         .await
         .unwrap();
     assert_eq!(second.content, "!");
-    assert_eq!(second.details.as_ref().unwrap()["next_offset"], Value::Null);
+    assert_eq!(
+        second.details.as_ref().unwrap()["next_offset"],
+        serde_json::Value::Null
+    );
 }
 
 #[tokio::test]
@@ -165,11 +168,8 @@ async fn ls_returns_entries_and_marks_truncation_in_text() {
         .execute(json!({}), context())
         .await
         .unwrap();
-    let entries = result.details.as_ref().unwrap()["entries"]
-        .as_array()
-        .unwrap();
-    assert_eq!(entries.len(), 256);
     assert_eq!(result.details.as_ref().unwrap()["truncated"], true);
+    assert!(result.details.as_ref().unwrap().get("entries").is_none());
     assert!(
         result
             .content
@@ -196,6 +196,7 @@ async fn grep_formats_matches_and_reports_empty_or_truncated_results() {
     assert!(result.content.starts_with("src/lib.rs:1: hit one"));
     assert!(result.content.contains("[Search results truncated;"));
     assert_eq!(result.details.as_ref().unwrap()["truncated"], true);
+    assert!(result.details.as_ref().unwrap().get("matches").is_none());
 
     let empty = registry
         .get("grep")
