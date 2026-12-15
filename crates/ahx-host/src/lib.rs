@@ -1,0 +1,190 @@
+mod config;
+mod fuzzy;
+mod models;
+mod prompt;
+mod tools;
+mod trust;
+
+use ahx_core::{AgentConfig, ToolRegistry};
+use anyhow::{Context, Result, bail};
+use config::{Overrides, Settings};
+use models::{Catalog, Tuning};
+use prompt::Sources;
+use std::path::PathBuf;
+use tools::Choice;
+use trust::{Decision, TrustStore};
+
+pub use ahx_core::{
+    Agent, AgentEvent, AssistantMessage, CancellationToken, ContentBlock, Message, StopReason,
+    ToolResultMessage, TurnEndReason, Usage, async_trait,
+};
+pub use models::{ConnectedModel, Entry as ModelEntry, Switch as ModelSwitch};
+pub use prompt::{PromptOrigin as PromptSourceKind, PromptSource};
+pub use trust::TrustChoice;
+
+#[derive(Clone, Debug, Default)]
+pub struct StartupOptions {
+    pub config_path: Option<PathBuf>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub base_url: Option<String>,
+    pub api_key: Option<String>,
+    pub api_key_env: Option<String>,
+    pub workspace: Option<PathBuf>,
+    pub max_tool_rounds: Option<usize>,
+    pub timeout_seconds: Option<u64>,
+    pub system_prompt: Option<String>,
+    pub append_system_prompt: Vec<String>,
+    pub trust_project_files: Option<bool>,
+    pub temperature: Option<f32>,
+    pub allow_write_by_default: Option<bool>,
+    pub allow_write: bool,
+    pub tools: Option<String>,
+    pub exclude_tools: Option<String>,
+    pub no_tools: bool,
+    pub no_motion: Option<bool>,
+}
+
+pub struct TrustPrompt {
+    pub workspace: PathBuf,
+    pub files: Vec<PathBuf>,
+    pub choices: Vec<TrustChoice>,
+}
+
+#[async_trait]
+pub trait TrustDecider {
+    async fn decide(&mut self, prompt: TrustPrompt) -> Result<Option<TrustChoice>>;
+}
+
+pub struct PreparedHost {
+    pub agent: Agent,
+    pub workspace: PathBuf,
+    pub catalog: ModelCatalog,
+    pub current_model: Option<usize>,
+    pub no_motion: bool,
+    pub prompt_sources: Vec<PromptSource>,
+    pub skipped_prompt_files: Vec<PathBuf>,
+}
+
+pub type ModelCatalog = Catalog;
+
+/// 解析设置、信任提示词、注册插件并建立 Agent；仅在需要交互信任决定时调用 decider。
+pub async fn prepare(
+    options: StartupOptions,
+    decider: &mut impl TrustDecider,
+) -> Result<Option<PreparedHost>> {
+    let home = Settings::home().context("无法确定 ahx 配置目录；请设置 AHX_HOME")?;
+    let settings_path = options.config_path.clone().or_else(Settings::default_path);
+    let settings = Settings::load(settings_path.as_deref(), options.config_path.is_some())?;
+    let config = settings.resolve(Overrides {
+        provider: options.provider,
+        model: options.model,
+        base_url: options.base_url,
+        api_key: options.api_key,
+        api_key_env: options.api_key_env,
+        workspace: options.workspace,
+        max_tool_rounds: options.max_tool_rounds,
+        timeout_seconds: options.timeout_seconds,
+        temperature: options.temperature,
+        allow_write: options.allow_write_by_default,
+        no_motion: options.no_motion,
+    })?;
+    let tuning = Tuning {
+        max_tool_rounds: options.max_tool_rounds,
+        timeout_seconds: options.timeout_seconds,
+        temperature: options.temperature,
+    };
+    let catalog = Catalog::new(settings, tuning);
+    let current_model = catalog.position(&config.provider, &config.model);
+
+    let selected_tools = options.tools.as_deref().map(tools::split);
+    let excluded_tools = options
+        .exclude_tools
+        .as_deref()
+        .map(tools::split)
+        .unwrap_or_default();
+    let choice = Choice {
+        default_tools: config.default_tools.as_deref(),
+        tools: selected_tools.as_deref(),
+        exclude: &excluded_tools,
+        no_tools: options.no_tools,
+        write_by_default: config.allow_write,
+        allow_write: options.allow_write,
+    };
+    let (registry, workspace) = registry(&config.workspace, &choice)?;
+
+    let model = models::connect(&config)?;
+    let project = workspace.join(prompt::PROJECT_DIR);
+    let sources = Sources {
+        system: options.system_prompt.as_deref(),
+        append: &options.append_system_prompt,
+        project: &project,
+        global: &home,
+    };
+    let store = TrustStore::new(&home);
+    let project_files = sources.project_files();
+    let trusted = if project_files.is_empty() {
+        false
+    } else {
+        let saved = store.nearest(&workspace)?;
+        match trust::decide(options.trust_project_files, saved, config.project_trust) {
+            Decision::Trusted => true,
+            Decision::Untrusted => false,
+            Decision::Ask => {
+                let choices = trust::choices(&workspace);
+                let Some(answer) = decider
+                    .decide(TrustPrompt {
+                        workspace: workspace.clone(),
+                        files: project_files,
+                        choices: choices.clone(),
+                    })
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                if !choices.contains(&answer) {
+                    bail!("信任决定返回了当前请求不可用的选项");
+                }
+                store.save(&answer.updates(&workspace))?;
+                answer.trusted()
+            }
+        }
+    };
+    let prompt = sources.assemble(trusted)?;
+    let skipped_prompt_files = prompt.skipped;
+    let agent = Agent::new(
+        model,
+        registry,
+        AgentConfig {
+            system_prompt: prompt.system,
+            append_system_prompt: prompt.append,
+            working_dir: workspace.clone(),
+            max_tool_rounds: config.max_tool_rounds,
+            temperature: config.temperature,
+        },
+    );
+    Ok(Some(PreparedHost {
+        agent,
+        workspace,
+        catalog,
+        current_model,
+        no_motion: config.no_motion,
+        prompt_sources: prompt.sources,
+        skipped_prompt_files,
+    }))
+}
+
+fn registry(workspace: &std::path::Path, choice: &Choice<'_>) -> Result<(ToolRegistry, PathBuf)> {
+    let plugin = ahx_workspace::WorkspacePlugin::new(workspace)?;
+    let root = plugin.root().to_path_buf();
+    let mut registry = ToolRegistry::new();
+    registry.register_plugin(plugin)?;
+    let selected = tools::select(registry.names(), &tools::DEFAULT_TOOLS, choice)?;
+    registry.retain(|name| selected.iter().any(|keep| keep == name));
+    Ok((registry, root))
+}
+
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod tests;

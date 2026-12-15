@@ -222,13 +222,14 @@ cargo run --release -- --no-motion
 ## Workspace
 
 ```text
-crates/ahx-core       协议、Model/Tool/Plugin trait、会话与工具循环
+crates/ahx-core       Model/Tool/Plugin trait、消息、会话与工具循环
+crates/ahx-host       配置、模型目录、提示词、信任、工具选择与 Agent 组装
 crates/ahx-openai     OpenAI Chat Completions 兼容适配器，支持 JSON/SSE
-crates/ahx-cli        fullscreen ratatui 应用
+crates/ahx-cli        命令行入口与 fullscreen ratatui 前端
 plugins/ahx-workspace 工作区文件插件
 ```
 
-`ahx-core` 不依赖 HTTP 或 TUI。模型通过 `Model` trait 接入；插件 crate 实现 `Plugin`，在宿主显式 `register_plugin`。一个插件的所有工具会先完成名称和 JSON Schema 校验，校验失败不会部分注册。
+依赖单向流动：`ahx-cli` 通过 `ahx-host` 获取组装好的 Agent、模型目录和结构化提示词来源；`ahx-host` 依赖 `ahx-core` 并显式注册 adapter 与插件，不依赖终端或界面库。新增打印 / JSON 前端可复用宿主入口，不需要引入 ratatui 或 crossterm。
 
 插件总是注册全部工具，宿主再用 `ToolRegistry::retain` 按名字保留子集；`names()` 列出注册过的全部工具名，供匹配和校验。未保留的工具不出现在 `definitions()` 里，`get()` 也取不到，模型调用时按未知工具处理。
 

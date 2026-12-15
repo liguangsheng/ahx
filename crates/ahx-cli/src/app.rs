@@ -5,8 +5,10 @@ mod model;
 #[cfg(test)]
 mod tests;
 
-use crate::{models::Catalog, motion::Motion};
-use ahx_core::{Agent, AgentEvent, CancellationToken, Message, StopReason, TurnEndReason, Usage};
+use crate::motion::Motion;
+use ahx_host::{
+    Agent, AgentEvent, CancellationToken, Message, ModelCatalog, StopReason, TurnEndReason, Usage,
+};
 use ratatui_textarea::{TextArea, WrapMode};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
@@ -146,7 +148,7 @@ pub(crate) struct App {
     /// 实际生效的提示词来源，例如 "SYSTEM.md · 项目"；空表示内置。
     pub(crate) prompt_sources: Vec<String>,
     /// /model 可选的模型；当前模型不在目录里时 current_model 为 None。
-    pub(crate) catalog: Catalog,
+    pub(crate) catalog: ModelCatalog,
     pub(crate) current_model: Option<usize>,
     pub(crate) picker: Option<Picker>,
     pub(crate) completion: Option<Completion>,
@@ -189,7 +191,7 @@ impl App {
             workspace,
             plugins,
             prompt_sources: Vec::new(),
-            catalog: Catalog::default(),
+            catalog: ModelCatalog::default(),
             current_model: None,
             picker: None,
             completion: None,

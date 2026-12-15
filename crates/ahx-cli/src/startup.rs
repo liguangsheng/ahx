@@ -1,78 +1,94 @@
-//! 启动阶段：项目信任决策与系统提示词装配，规则同 Pi。
-
-use crate::{
-    prompt::{Prompt, Sources},
-    terminal::Session,
-    trust::{self, Choice, Decision, DefaultTrust, TrustStore},
-    ui,
-};
+use crate::{terminal::Session, ui};
+use ahx_host::{TrustChoice, TrustDecider, TrustPrompt, async_trait};
 use anyhow::Result;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
 use futures::StreamExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-pub(crate) struct Trust<'a> {
-    /// --approve / --no-approve；优先于已保存的决定。
-    pub(crate) flag: Option<bool>,
-    pub(crate) default: DefaultTrust,
-    pub(crate) store: &'a TrustStore,
-    /// 规范化后的工作区根目录，也是 trust.json 的键。
-    pub(crate) workspace: &'a Path,
+#[derive(Default)]
+pub(crate) struct TrustDialog {
+    session: Option<Session>,
+    input: Option<EventStream>,
 }
 
-/// 返回 None 表示用户在信任对话框里退出。
-pub(crate) async fn prepare(
-    session: &mut Session,
-    input: &mut EventStream,
-    sources: &Sources<'_>,
-    trust: &Trust<'_>,
-) -> Result<Option<Prompt>> {
-    // 没有会用到的项目文件就不必决策，也不弹框。
-    let files = sources.project_files();
-    let trusted = if files.is_empty() {
-        false
-    } else {
-        let saved = trust.store.nearest(trust.workspace)?;
-        match trust::decide(trust.flag, saved, trust.default) {
-            Decision::Trusted => true,
-            Decision::Untrusted => false,
-            Decision::Ask => {
-                let choices = trust::choices(trust.workspace);
-                let Some(index) = ask(session, input, trust.workspace, &files, &choices).await?
-                else {
-                    return Ok(None);
-                };
-                let choice = &choices[index];
-                trust.store.save(&choice.updates)?;
-                choice.trusted
-            }
+impl TrustDialog {
+    fn enter(&mut self) -> Result<()> {
+        if self.session.is_none() {
+            self.session = Some(Session::enter()?);
+            self.input = Some(EventStream::new());
         }
-    };
-    sources.assemble(trusted).map(Some)
+        Ok(())
+    }
+
+    pub(crate) fn into_session(mut self) -> Result<(Session, EventStream)> {
+        self.enter()?;
+        Ok((self.session.take().unwrap(), self.input.take().unwrap()))
+    }
+}
+
+#[async_trait]
+impl TrustDecider for TrustDialog {
+    async fn decide(&mut self, prompt: TrustPrompt) -> Result<Option<TrustChoice>> {
+        self.enter()?;
+        let labels: Vec<String> = prompt
+            .choices
+            .iter()
+            .map(|choice| choice_label(*choice, &prompt.workspace))
+            .collect();
+        let Some(index) = ask(
+            self.session.as_mut().unwrap(),
+            self.input.as_mut().unwrap(),
+            &prompt,
+            &labels,
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        Ok(prompt.choices.get(index).copied())
+    }
+}
+
+fn choice_label(choice: TrustChoice, workspace: &Path) -> String {
+    match choice {
+        TrustChoice::TrustWorkspace => "信任此目录".into(),
+        TrustChoice::TrustParent => format!(
+            "信任上级目录（{}）",
+            workspace.parent().unwrap_or(workspace).display()
+        ),
+        TrustChoice::TrustOnce => "仅本次信任".into(),
+        TrustChoice::RejectWorkspace => "不信任".into(),
+        TrustChoice::RejectOnce => "仅本次不信任".into(),
+    }
 }
 
 async fn ask(
     session: &mut Session,
     input: &mut EventStream,
-    dir: &Path,
-    files: &[PathBuf],
-    choices: &[Choice],
+    prompt: &TrustPrompt,
+    labels: &[String],
 ) -> Result<Option<usize>> {
-    let files: Vec<String> = files
+    let files: Vec<String> = prompt
+        .files
         .iter()
-        .map(|file| file.strip_prefix(dir).unwrap_or(file).display().to_string())
+        .map(|file| {
+            file.strip_prefix(&prompt.workspace)
+                .unwrap_or(file)
+                .display()
+                .to_string()
+        })
         .collect();
-    let labels: Vec<&str> = choices.iter().map(|choice| choice.label.as_str()).collect();
-    // Esc 等同「仅本次不信任」：不加载，也不留下决定。
-    let decline = choices
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let decline = prompt
+        .choices
         .iter()
-        .rposition(|choice| !choice.trusted && choice.updates.is_empty())
-        .unwrap_or(choices.len() - 1);
+        .position(|choice| *choice == TrustChoice::RejectOnce)
+        .unwrap_or(prompt.choices.len().saturating_sub(1));
     let mut selected = 0;
     loop {
         session
             .terminal
-            .draw(|frame| ui::trust::draw(frame, dir, &files, &labels, selected))?;
+            .draw(|frame| ui::trust::draw(frame, &prompt.workspace, &files, &labels, selected))?;
         let Some(event) = input.next().await else {
             return Ok(None);
         };
@@ -88,11 +104,11 @@ async fn ask(
                 selected = selected.saturating_sub(1);
             }
             KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => {
-                selected = (selected + 1).min(choices.len() - 1);
+                selected = (selected + 1).min(prompt.choices.len() - 1);
             }
             KeyCode::Char(digit @ '1'..='9') => {
                 let index = digit as usize - '1' as usize;
-                if index < choices.len() {
+                if index < prompt.choices.len() {
                     return Ok(Some(index));
                 }
             }

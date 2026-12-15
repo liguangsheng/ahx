@@ -1,6 +1,6 @@
 use super::{draw, theme::*};
 use crate::{app::App, test_support};
-use ahx_core::{
+use ahx_host::{
     AgentEvent, AssistantMessage, ContentBlock, Message, StopReason, ToolResultMessage,
     TurnEndReason, Usage,
 };
@@ -9,9 +9,9 @@ use ratatui::{Terminal, backend::TestBackend, style::Color};
 use serde_json::json;
 use std::path::Path;
 
-fn picker_app(query: &str, selected: usize) -> App {
+async fn picker_app(query: &str, selected: usize) -> App {
     let mut app = test_support::app();
-    app.catalog = test_support::catalog();
+    app.catalog = test_support::catalog().await;
     app.current_model = Some(1);
     let matches = app.catalog.filter(query, app.current_model);
     app.picker = Some(crate::app::Picker {
@@ -25,7 +25,7 @@ fn picker_app(query: &str, selected: usize) -> App {
 #[tokio::test]
 async fn completion_menu_sits_above_the_composer() {
     let mut app = test_support::app();
-    app.catalog = test_support::catalog();
+    app.catalog = test_support::catalog().await;
     for c in "/model ".chars() {
         let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         app.handle_event(Event::Key(key)).await;
@@ -43,10 +43,10 @@ async fn completion_menu_sits_above_the_composer() {
     assert!(!text.contains("claude-opus-5-5"), "帮助打开时不显示菜单");
 }
 
-#[test]
-fn model_picker_marks_current_selected_and_unsupported_at_any_size() {
+#[tokio::test]
+async fn model_picker_marks_current_selected_and_unsupported_at_any_size() {
     for (width, height) in [(1, 1), (40, 12), (80, 24), (120, 36)] {
-        let mut app = picker_app("", 2);
+        let mut app = picker_app("", 2).await;
         let text = squash(&render(&mut app, width, height));
         if width >= 80 {
             assert!(text.contains("╭模型─"), "{text}");
@@ -64,10 +64,10 @@ fn model_picker_marks_current_selected_and_unsupported_at_any_size() {
             );
         }
     }
-    let mut usable = picker_app("", 0);
+    let mut usable = picker_app("", 0).await;
     let text = squash(&render(&mut usable, 80, 24));
     assert!(text.contains("GLM-5.4·compat·openai-completions"), "{text}");
-    let mut empty = picker_app("zzz", 0);
+    let mut empty = picker_app("zzz", 0).await;
     let text = squash(&render(&mut empty, 120, 36));
     assert!(text.contains("没有匹配的模型"), "{text}");
     assert!(text.contains("0/3"), "{text}");

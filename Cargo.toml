@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/ahx-core",
     "crates/ahx-openai",
+    "crates/ahx-host",
     "crates/ahx-cli",
     "plugins/*",
 ]
@@ -16,6 +17,7 @@ rust-version = "1.88"
 [workspace.dependencies]
 ahx-core = { path = "crates/ahx-core" }
 ahx-openai = { path = "crates/ahx-openai" }
+ahx-host = { path = "crates/ahx-host" }
 ahx-workspace = { path = "plugins/ahx-workspace" }
 async-trait = "0.1"
 anyhow = "1"

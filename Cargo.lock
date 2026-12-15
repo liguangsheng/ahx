@@ -7,8 +7,7 @@ name = "ahx"
 version = "0.1.0"
 dependencies = [
  "ahx-core",
- "ahx-openai",
- "ahx-workspace",
+ "ahx-host",
  "anyhow",
  "clap",
  "crossterm",
@@ -17,11 +16,9 @@ dependencies = [
  "nucleo-matcher",
  "ratatui",
  "ratatui-textarea",
- "serde",
  "serde_json",
  "tempfile",
  "tokio",
- "toml",
  "tui-markdown",
  "unicode-width",
 ]
@@ -36,6 +33,22 @@ dependencies = [
  "tokio",
  "tokio-util",
  "uuid",
+]
+
+[[package]]
+name = "ahx-host"
+version = "0.1.0"
+dependencies = [
+ "ahx-core",
+ "ahx-openai",
+ "ahx-workspace",
+ "anyhow",
+ "dirs",
+ "nucleo-matcher",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

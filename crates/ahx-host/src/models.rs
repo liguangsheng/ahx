@@ -4,20 +4,21 @@ use crate::{
     config::{Config, Overrides, Settings},
     fuzzy,
 };
+use ahx_core::{AssistantMessage, CompletionRequest, Model, ModelError, TextSink, async_trait};
 use ahx_openai::{OpenAiCompatible, OpenAiConfig};
 use anyhow::{Context, Result, bail};
 use std::{cmp::Reverse, time::Duration};
 
-pub(crate) struct Entry {
+pub struct Entry {
     /// [models.<alias>] 的键，也是 --model 和 /model 接受的名字。
-    pub(crate) alias: String,
-    pub(crate) name: String,
-    pub(crate) model: String,
-    pub(crate) provider: String,
-    pub(crate) provider_name: String,
-    pub(crate) api: String,
+    pub alias: String,
+    pub name: String,
+    pub model: String,
+    pub provider: String,
+    pub provider_name: String,
+    pub api: String,
     /// 不能切换的原因：协议没有 adapter，或配置无法解析。
-    pub(crate) problem: Option<String>,
+    pub problem: Option<String>,
     search: String,
 }
 
@@ -43,7 +44,7 @@ impl Tuning {
 }
 
 #[derive(Default)]
-pub(crate) struct Catalog {
+pub struct Catalog {
     settings: Settings,
     tuning: Tuning,
     entries: Vec<Entry>,
@@ -51,19 +52,36 @@ pub(crate) struct Catalog {
 }
 
 /// 切换所需的全部内容：已连接的模型，以及按该模型解析出的运行参数。
-pub(crate) struct Switch {
-    pub(crate) model: OpenAiCompatible,
-    pub(crate) name: String,
-    pub(crate) temperature: Option<f32>,
-    pub(crate) max_tool_rounds: usize,
+pub struct Switch {
+    pub model: ConnectedModel,
+    pub name: String,
+    pub temperature: Option<f32>,
+    pub max_tool_rounds: usize,
     /// 配置了 api_key_env 但环境变量不存在。
-    pub(crate) missing_key: Option<String>,
+    pub missing_key: Option<String>,
 }
 
-/// 启动和切换共用同一条连接路径，两边行为一致。
-pub(crate) fn connect(config: &Config) -> Result<OpenAiCompatible> {
+pub struct ConnectedModel(Box<dyn Model>);
+
+#[async_trait]
+impl Model for ConnectedModel {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    async fn complete(
+        &self,
+        request: CompletionRequest<'_>,
+        on_text: &mut TextSink<'_>,
+    ) -> Result<AssistantMessage, ModelError> {
+        self.0.complete(request, on_text).await
+    }
+}
+
+/// 启动和切换共用同一条连接路径，两边行为一致；adapter 类型保持在宿主内部。
+pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
     config.ensure_supported_api()?;
-    OpenAiCompatible::new(OpenAiConfig {
+    let model = OpenAiCompatible::new(OpenAiConfig {
         base_url: config.base_url.clone(),
         api_key: config.resolve_api_key(),
         model: config.model.clone(),
@@ -76,7 +94,8 @@ pub(crate) fn connect(config: &Config) -> Result<OpenAiCompatible> {
             "初始化模型 {} / {} 失败",
             config.provider_name, config.model_name
         )
-    })
+    })?;
+    Ok(ConnectedModel(Box::new(model)))
 }
 
 impl Catalog {
@@ -107,22 +126,22 @@ impl Catalog {
         }
     }
 
-    pub(crate) fn entries(&self) -> &[Entry] {
+    pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
 
-    pub(crate) fn is_default(&self, index: usize) -> bool {
+    pub fn is_default(&self, index: usize) -> bool {
         self.default == Some(index)
     }
 
-    pub(crate) fn position(&self, provider: &str, model: &str) -> Option<usize> {
+    pub fn position(&self, provider: &str, model: &str) -> Option<usize> {
         self.entries
             .iter()
             .position(|entry| entry.provider == provider && entry.model == model)
     }
 
     /// 精确引用，同 Pi：别名、provider/模型 ID，或唯一的模型 ID；不区分大小写。
-    pub(crate) fn exact(&self, term: &str) -> Option<usize> {
+    pub fn exact(&self, term: &str) -> Option<usize> {
         let term = term.trim();
         let same = |text: &str| text.eq_ignore_ascii_case(term);
         self.unique(|entry| same(&entry.alias))
@@ -132,7 +151,7 @@ impl Catalog {
 
     /// Ctrl-P / Shift-Ctrl-P 的目标，同 Pi：只在可用模型里按目录顺序循环。
     /// 当前模型不在其中时，下一个取第一个、上一个取最后一个；只有当前这一个时返回 None。
-    pub(crate) fn cycle(&self, current: Option<usize>, forward: bool) -> Option<usize> {
+    pub fn cycle(&self, current: Option<usize>, forward: bool) -> Option<usize> {
         let usable: Vec<usize> = (0..self.entries.len())
             .filter(|&index| self.entries[index].problem.is_none())
             .collect();
@@ -153,7 +172,7 @@ impl Catalog {
 
     /// 空查询：当前模型、默认模型在前，其余保持目录顺序。
     /// 否则按空格或 / 拆词，每个词都要模糊命中；按分数排序，同分保持目录顺序。
-    pub(crate) fn filter(&self, query: &str, current: Option<usize>) -> Vec<usize> {
+    pub fn filter(&self, query: &str, current: Option<usize>) -> Vec<usize> {
         let query = query.replace('/', " ");
         let query = query.trim();
         if query.is_empty() {
@@ -183,7 +202,7 @@ impl Catalog {
     }
 
     /// 端点只取 settings 里该模型的配置；调优项仍按 CLI > 环境变量 > settings。
-    pub(crate) fn connect(&self, index: usize) -> Result<Switch> {
+    pub fn connect(&self, index: usize) -> Result<Switch> {
         let entry = &self.entries[index];
         if let Some(problem) = &entry.problem {
             bail!("{problem}");

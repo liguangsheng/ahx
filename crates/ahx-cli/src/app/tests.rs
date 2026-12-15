@@ -1,10 +1,8 @@
 use super::*;
-use crate::{
-    models::{Catalog, Tuning},
-    test_support,
-};
-use ahx_core::{
-    AssistantMessage, ContentBlock, Message, StopReason, ToolResultMessage, TurnEndReason,
+use crate::test_support;
+use ahx_host::{
+    AgentEvent, AssistantMessage, ContentBlock, Message, StopReason, ToolResultMessage,
+    TurnEndReason, Usage,
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use serde_json::json;
@@ -222,9 +220,9 @@ async fn submit(app: &mut App, text: &str) {
         .await;
 }
 
-fn model_app() -> App {
+async fn model_app() -> App {
     let mut app = test_support::app();
-    app.catalog = test_support::catalog();
+    app.catalog = test_support::catalog().await;
     app
 }
 
@@ -234,7 +232,7 @@ fn alias(app: &App, index: usize) -> &str {
 
 #[tokio::test]
 async fn exact_model_reference_switches_without_picker() {
-    let mut app = model_app();
+    let mut app = model_app().await;
     submit(&mut app, "/model compat/glm-5.4").await;
     assert!(app.picker.is_none());
     assert_eq!(app.model, "GLM-5.4");
@@ -255,7 +253,7 @@ async fn exact_model_reference_switches_without_picker() {
 
 #[tokio::test]
 async fn fuzzy_term_opens_filtered_picker_and_enter_switches() {
-    let mut app = model_app();
+    let mut app = model_app().await;
     submit(&mut app, "/model fla").await;
     let picker = app.picker.as_ref().expect("picker");
     assert_eq!(picker.query, "fla");
@@ -275,7 +273,7 @@ async fn fuzzy_term_opens_filtered_picker_and_enter_switches() {
 
 #[tokio::test]
 async fn picker_arrows_wrap_and_unsupported_model_keeps_it_open() {
-    let mut app = model_app();
+    let mut app = model_app().await;
     submit(&mut app, "/model").await;
     // 空查询：默认模型 glm 排第一。
     let first = app.picker.as_ref().unwrap().matches[0];
@@ -310,7 +308,7 @@ async fn picker_arrows_wrap_and_unsupported_model_keeps_it_open() {
 
 #[tokio::test]
 async fn clearing_the_query_keeps_the_selection() {
-    let mut app = model_app();
+    let mut app = model_app().await;
     submit(&mut app, "/model").await;
     app.handle_event(key(KeyCode::Char('g'), KeyModifiers::NONE))
         .await;
@@ -343,7 +341,7 @@ async fn model_command_without_catalog_explains_where_to_configure() {
 
 #[tokio::test]
 async fn ctrl_l_opens_the_model_picker_like_pi() {
-    let mut app = model_app();
+    let mut app = model_app().await;
     app.handle_event(key(KeyCode::Char('l'), KeyModifiers::CONTROL))
         .await;
     let picker = app.picker.as_ref().expect("picker");
@@ -353,7 +351,7 @@ async fn ctrl_l_opens_the_model_picker_like_pi() {
 
 #[tokio::test]
 async fn ctrl_p_cycles_usable_models_and_keeps_one_marker() {
-    let mut app = model_app();
+    let mut app = model_app().await;
     let ctrl = KeyModifiers::CONTROL;
     let mut press = async |code, modifiers| {
         app.handle_event(key(code, modifiers)).await;
@@ -403,7 +401,7 @@ fn labels(app: &App) -> Vec<String> {
 
 #[tokio::test]
 async fn typing_a_model_argument_filters_live_and_tab_completes() {
-    let mut app = model_app();
+    let mut app = model_app().await;
     type_text(&mut app, "/model 5").await;
     // 三个都命中 "5"；不可用的 opus 沉底。
     let all = labels(&app);
@@ -427,7 +425,7 @@ async fn typing_a_model_argument_filters_live_and_tab_completes() {
 
 #[tokio::test]
 async fn enter_in_the_argument_menu_completes_without_running() {
-    let mut app = model_app();
+    let mut app = model_app().await;
     type_text(&mut app, "/model fla").await;
     app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
         .await;
@@ -442,7 +440,7 @@ async fn enter_in_the_argument_menu_completes_without_running() {
 
 #[tokio::test]
 async fn enter_in_the_command_menu_completes_and_runs() {
-    let mut app = model_app();
+    let mut app = model_app().await;
     type_text(&mut app, "/mo").await;
     assert!(app.completion.as_ref().unwrap().command);
     let both = labels(&app);
@@ -460,7 +458,7 @@ async fn enter_in_the_command_menu_completes_and_runs() {
 
 #[tokio::test]
 async fn menu_navigation_and_closing_follow_pi() {
-    let mut app = model_app();
+    let mut app = model_app().await;
     type_text(&mut app, "/model ").await;
     let last = labels(&app).len() - 1;
     app.handle_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
@@ -488,7 +486,7 @@ async fn menu_navigation_and_closing_follow_pi() {
     assert!(app.completion.is_none());
 
     for text in ["/foo bar", "hello /model", "/zzz"] {
-        let mut app = model_app();
+        let mut app = model_app().await;
         type_text(&mut app, text).await;
         assert!(app.completion.is_none(), "{text}");
     }
@@ -497,10 +495,7 @@ async fn menu_navigation_and_closing_follow_pi() {
 #[tokio::test]
 async fn cycling_with_a_single_usable_model_says_so() {
     let mut app = test_support::app();
-    app.catalog = Catalog::new(
-        toml::from_str("[models.only]\nmodel = \"only-id\"").unwrap(),
-        Tuning::default(),
-    );
+    app.catalog = test_support::catalog_from_settings("[models.only]\nmodel = \"only-id\"").await;
     app.handle_event(key(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await;
     assert_eq!(app.model, "only");
@@ -511,7 +506,7 @@ async fn cycling_with_a_single_usable_model_says_so() {
 
 #[tokio::test]
 async fn model_switch_is_refused_while_a_turn_runs() {
-    let mut app = model_app();
+    let mut app = model_app().await;
     submit(&mut app, "hello").await;
     assert!(app.busy);
     assert!(!app.switch_model(0).await);

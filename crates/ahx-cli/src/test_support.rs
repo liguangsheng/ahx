@@ -1,12 +1,11 @@
-use crate::{
-    app::App,
-    config::Settings,
-    models::{Catalog, Tuning},
-};
+use crate::app::App;
 use ahx_core::{
     Agent, AgentConfig, CompletionRequest, Model, ModelError, TextSink, ToolRegistry, async_trait,
 };
-use std::time::Duration;
+use ahx_host::{ModelCatalog, StartupOptions, TrustChoice, TrustDecider, TrustPrompt, prepare};
+use anyhow::Result;
+use std::{fs, time::Duration};
+use tempfile::tempdir;
 
 struct IdleModel;
 
@@ -20,8 +19,17 @@ impl Model for IdleModel {
         &self,
         _: CompletionRequest<'_>,
         _: &mut TextSink<'_>,
-    ) -> Result<ahx_core::AssistantMessage, ModelError> {
+    ) -> Result<ahx_host::AssistantMessage, ModelError> {
         std::future::pending().await
+    }
+}
+
+struct NoTrust;
+
+#[async_trait]
+impl TrustDecider for NoTrust {
+    async fn decide(&mut self, _: TrustPrompt) -> Result<Option<TrustChoice>> {
+        panic!("test catalog has no project prompt files")
     }
 }
 
@@ -35,13 +43,8 @@ pub(crate) fn app() -> App {
     app
 }
 
-pub(crate) fn catalog() -> Catalog {
-    Catalog::new(settings(), Tuning::default())
-}
-
-/// 三个模型：两个可运行（同一 provider），一个协议不支持。地址不可达，只用于构造。
-pub(crate) fn settings() -> Settings {
-    toml::from_str(
+pub(crate) async fn catalog() -> ModelCatalog {
+    catalog_from_settings(
         r#"
             default_model = "glm"
             [providers.compat]
@@ -64,7 +67,30 @@ pub(crate) fn settings() -> Settings {
             name = "Claude Opus 5.5"
             provider = "messages"
             model = "claude-opus-5-5"
-            "#,
+        "#,
     )
+    .await
+}
+
+pub(crate) async fn catalog_from_settings(contents: &str) -> ModelCatalog {
+    let root = tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let config = root.path().join("settings.toml");
+    fs::write(&config, contents).unwrap();
+    let mut decider = NoTrust;
+    prepare(
+        StartupOptions {
+            config_path: Some(config),
+            workspace: Some(workspace),
+            system_prompt: Some("test-system-prompt".into()),
+            append_system_prompt: vec!["test-append-prompt".into()],
+            ..StartupOptions::default()
+        },
+        &mut decider,
+    )
+    .await
     .unwrap()
+    .unwrap()
+    .catalog
 }

@@ -39,42 +39,46 @@ pub(crate) fn decide(flag: Option<bool>, saved: Option<bool>, default: DefaultTr
     }
 }
 
-/// 对话框的一个选项。updates 为空表示只对本次进程生效。
-pub(crate) struct Choice {
-    pub(crate) label: String,
-    pub(crate) trusted: bool,
-    pub(crate) updates: Vec<(PathBuf, Option<bool>)>,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrustChoice {
+    TrustWorkspace,
+    TrustParent,
+    TrustOnce,
+    RejectWorkspace,
+    RejectOnce,
 }
 
-/// 选项与 Pi 相同。信任上级目录时删除本目录条目，免得旧决定遮住上级。
-pub(crate) fn choices(dir: &Path) -> Vec<Choice> {
-    let mut list = vec![Choice {
-        label: "信任此目录".into(),
-        trusted: true,
-        updates: vec![(dir.to_owned(), Some(true))],
-    }];
-    if let Some(parent) = dir.parent() {
-        list.push(Choice {
-            label: format!("信任上级目录（{}）", parent.display()),
-            trusted: true,
-            updates: vec![(parent.to_owned(), Some(true)), (dir.to_owned(), None)],
-        });
+impl TrustChoice {
+    pub(crate) fn trusted(self) -> bool {
+        matches!(
+            self,
+            Self::TrustWorkspace | Self::TrustParent | Self::TrustOnce
+        )
     }
-    list.push(Choice {
-        label: "仅本次信任".into(),
-        trusted: true,
-        updates: Vec::new(),
-    });
-    list.push(Choice {
-        label: "不信任".into(),
-        trusted: false,
-        updates: vec![(dir.to_owned(), Some(false))],
-    });
-    list.push(Choice {
-        label: "仅本次不信任".into(),
-        trusted: false,
-        updates: Vec::new(),
-    });
+
+    pub(crate) fn updates(self, dir: &Path) -> Vec<(PathBuf, Option<bool>)> {
+        match self {
+            Self::TrustWorkspace => vec![(dir.to_owned(), Some(true))],
+            Self::TrustParent => dir.parent().map_or_else(Vec::new, |parent| {
+                vec![(parent.to_owned(), Some(true)), (dir.to_owned(), None)]
+            }),
+            Self::TrustOnce | Self::RejectOnce => Vec::new(),
+            Self::RejectWorkspace => vec![(dir.to_owned(), Some(false))],
+        }
+    }
+}
+
+/// 可用选择不含文案；界面负责将选择映射为显示文字。
+pub(crate) fn choices(dir: &Path) -> Vec<TrustChoice> {
+    let mut list = vec![TrustChoice::TrustWorkspace];
+    if dir.parent().is_some() {
+        list.push(TrustChoice::TrustParent);
+    }
+    list.extend([
+        TrustChoice::TrustOnce,
+        TrustChoice::RejectWorkspace,
+        TrustChoice::RejectOnce,
+    ]);
     list
 }
 
@@ -185,8 +189,8 @@ mod tests {
         let child = Path::new("/work/repo");
         store.save(&[(child.to_owned(), Some(false))]).unwrap();
         let parent = choices(child).remove(1);
-        assert!(parent.trusted);
-        store.save(&parent.updates).unwrap();
+        assert_eq!(parent, TrustChoice::TrustParent);
+        store.save(&parent.updates(child)).unwrap();
 
         assert_eq!(store.nearest(child).unwrap(), Some(true));
         let saved: Map<String, Value> =
@@ -209,11 +213,10 @@ mod tests {
     fn session_only_choices_do_not_persist_and_root_has_no_parent_option() {
         let home = tempdir().unwrap();
         let store = TrustStore::new(home.path());
-        for choice in choices(Path::new("/work/repo"))
-            .iter()
-            .filter(|c| c.updates.is_empty())
-        {
-            store.save(&choice.updates).unwrap();
+        for choice in [TrustChoice::TrustOnce, TrustChoice::RejectOnce] {
+            store
+                .save(&choice.updates(Path::new("/work/repo")))
+                .unwrap();
         }
         assert!(!home.path().join("trust.json").exists());
         assert_eq!(choices(Path::new("/")).len(), 4);

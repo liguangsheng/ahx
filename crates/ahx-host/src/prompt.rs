@@ -26,12 +26,43 @@ pub(crate) struct Sources<'a> {
     pub(crate) global: &'a Path,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptOrigin {
+    CommandLine,
+    Project,
+    Global,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptSource {
+    pub origin: PromptOrigin,
+    pub name: String,
+    pub argument: Option<String>,
+}
+
+impl PromptSource {
+    fn command_line(argument: &str, name: String) -> Self {
+        Self {
+            origin: PromptOrigin::CommandLine,
+            name,
+            argument: Some(argument.to_owned()),
+        }
+    }
+
+    fn file(origin: PromptOrigin, name: &str) -> Self {
+        Self {
+            origin,
+            name: name.to_owned(),
+            argument: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Prompt {
     pub(crate) system: String,
     pub(crate) append: Option<String>,
-    /// 实际生效的来源，界面展示用，例如 "SYSTEM.md · 项目"。
-    pub(crate) labels: Vec<String>,
+    pub(crate) sources: Vec<PromptSource>,
     /// 存在但因未信任而跳过的项目文件。
     pub(crate) skipped: Vec<PathBuf>,
 }
@@ -55,29 +86,29 @@ impl Sources<'_> {
     }
 
     pub(crate) fn assemble(&self, trusted: bool) -> Result<Prompt> {
-        let mut labels = Vec::new();
+        let mut sources = Vec::new();
         let mut skipped = Vec::new();
         let system = match self.system {
             Some(input) => {
-                let (text, label) = resolve(input, "--system-prompt")?;
-                keep(text, label, &mut labels)
+                let (text, source) = resolve(input, "--system-prompt")?;
+                keep(text, source, &mut sources)
             }
-            None => self.discover(SYSTEM_FILE, trusted, &mut labels, &mut skipped)?,
+            None => self.discover(SYSTEM_FILE, trusted, &mut sources, &mut skipped)?,
         };
         let append = if self.append.is_empty() {
-            self.discover(APPEND_FILE, trusted, &mut labels, &mut skipped)?
+            self.discover(APPEND_FILE, trusted, &mut sources, &mut skipped)?
         } else {
             let mut parts = Vec::new();
             for input in self.append {
-                let (text, label) = resolve(input, "--append-system-prompt")?;
-                parts.extend(keep(text, label, &mut labels));
+                let (text, source) = resolve(input, "--append-system-prompt")?;
+                parts.extend(keep(text, source, &mut sources));
             }
             (!parts.is_empty()).then(|| parts.join("\n\n"))
         };
         Ok(Prompt {
             system: system.unwrap_or_else(|| BUILTIN.into()),
             append,
-            labels,
+            sources,
             skipped,
         })
     }
@@ -87,21 +118,29 @@ impl Sources<'_> {
         &self,
         name: &str,
         trusted: bool,
-        labels: &mut Vec<String>,
+        sources: &mut Vec<PromptSource>,
         skipped: &mut Vec<PathBuf>,
     ) -> Result<Option<String>> {
         if !self.project_is_global() {
             let project = self.project.join(name);
             if project.is_file() {
                 if trusted {
-                    return Ok(keep(read(&project)?, format!("{name} · 项目"), labels));
+                    return Ok(keep(
+                        read(&project)?,
+                        PromptSource::file(PromptOrigin::Project, name),
+                        sources,
+                    ));
                 }
                 skipped.push(project);
             }
         }
         let global = self.global.join(name);
         if global.is_file() {
-            return Ok(keep(read(&global)?, format!("{name} · 全局"), labels));
+            return Ok(keep(
+                read(&global)?,
+                PromptSource::file(PromptOrigin::Global, name),
+                sources,
+            ));
         }
         Ok(None)
     }
@@ -116,25 +155,31 @@ impl Sources<'_> {
 }
 
 // 与 Pi 一致：已存在的文件按文件读取，否则当作字面文本。
-fn resolve(input: &str, flag: &str) -> Result<(String, String)> {
+fn resolve(input: &str, flag: &str) -> Result<(String, PromptSource)> {
     let path = Path::new(input);
     if path.is_file() {
         let name = path
             .file_name()
             .unwrap_or(path.as_os_str())
             .to_string_lossy();
-        Ok((read(path)?, format!("{flag} · {name}")))
+        Ok((
+            read(path)?,
+            PromptSource::command_line(flag, name.to_string()),
+        ))
     } else {
-        Ok((input.to_owned(), flag.to_owned()))
+        Ok((
+            input.to_owned(),
+            PromptSource::command_line(flag, String::new()),
+        ))
     }
 }
 
 // 空内容视为未配置：不进提示词，也不显示来源。
-fn keep(text: String, label: String, labels: &mut Vec<String>) -> Option<String> {
+fn keep(text: String, source: PromptSource, sources: &mut Vec<PromptSource>) -> Option<String> {
     if text.trim().is_empty() {
         return None;
     }
-    labels.push(label);
+    sources.push(source);
     Some(text)
 }
 
@@ -184,7 +229,7 @@ mod tests {
         let prompt = sources(&dirs, None, &[]).assemble(false).unwrap();
         assert_eq!(prompt.system, BUILTIN);
         assert_eq!(prompt.append, None);
-        assert!(prompt.labels.is_empty() && prompt.skipped.is_empty());
+        assert!(prompt.sources.is_empty() && prompt.skipped.is_empty());
     }
 
     #[test]
@@ -201,16 +246,22 @@ mod tests {
         assert_eq!(trusted.system, "PROJECT");
         assert_eq!(trusted.append.as_deref(), Some("PROJECT-APPEND"));
         assert_eq!(
-            trusted.labels,
-            ["SYSTEM.md · 项目", "APPEND_SYSTEM.md · 项目"]
+            trusted.sources,
+            [
+                PromptSource::file(PromptOrigin::Project, "SYSTEM.md"),
+                PromptSource::file(PromptOrigin::Project, "APPEND_SYSTEM.md"),
+            ]
         );
 
         let untrusted = sources.assemble(false).unwrap();
         assert_eq!(untrusted.system, "GLOBAL");
         assert_eq!(untrusted.append.as_deref(), Some("GLOBAL-APPEND"));
         assert_eq!(
-            untrusted.labels,
-            ["SYSTEM.md · 全局", "APPEND_SYSTEM.md · 全局"]
+            untrusted.sources,
+            [
+                PromptSource::file(PromptOrigin::Global, "SYSTEM.md"),
+                PromptSource::file(PromptOrigin::Global, "APPEND_SYSTEM.md"),
+            ]
         );
         assert_eq!(untrusted.skipped.len(), 2);
     }
@@ -222,7 +273,7 @@ mod tests {
         fs::write(dirs.project.join("SYSTEM.md"), "  \n").unwrap();
         let prompt = sources(&dirs, None, &[]).assemble(true).unwrap();
         assert_eq!(prompt.system, BUILTIN);
-        assert!(prompt.labels.is_empty());
+        assert!(prompt.sources.is_empty());
     }
 
     #[test]
@@ -241,11 +292,11 @@ mod tests {
         assert_eq!(prompt.system, "FLAG");
         assert_eq!(prompt.append.as_deref(), Some("FROM-FILE\n\nFROM-TEXT"));
         assert_eq!(
-            prompt.labels,
+            prompt.sources,
             [
-                "--system-prompt",
-                "--append-system-prompt · notes.md",
-                "--append-system-prompt"
+                PromptSource::command_line("--system-prompt", String::new()),
+                PromptSource::command_line("--append-system-prompt", "notes.md".into()),
+                PromptSource::command_line("--append-system-prompt", String::new()),
             ]
         );
     }
