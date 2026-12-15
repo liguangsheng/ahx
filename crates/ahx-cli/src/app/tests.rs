@@ -3,6 +3,9 @@ use crate::{
     models::{Catalog, Tuning},
     test_support,
 };
+use ahx_core::{
+    AssistantMessage, ContentBlock, Message, StopReason, ToolResultMessage, TurnEndReason,
+};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use serde_json::json;
 
@@ -42,8 +45,15 @@ fn streaming_preserves_manual_scroll_and_commits_one_message() {
     assert_eq!(app.lines.len(), 1);
     assert!(app.is_streaming(0));
     assert_eq!(app.scroll.offset, Some(12));
-    app.apply_event(AgentEvent::AssistantMessage {
-        content: "你好".into(),
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::Assistant(AssistantMessage {
+            content: vec![ContentBlock::Text {
+                text: "你好".into(),
+            }],
+            usage: Default::default(),
+            stop_reason: StopReason::Stop,
+            error_message: None,
+        }),
     });
     assert!(!app.is_streaming(0));
     assert_eq!(app.lines.len(), 1);
@@ -51,29 +61,38 @@ fn streaming_preserves_manual_scroll_and_commits_one_message() {
 }
 
 #[test]
-fn failed_stream_card_contains_the_same_text_and_error_as_the_log() {
+fn interrupted_stream_card_is_reconstructed_from_the_assistant_message() {
     let mut app = test_support::app();
     app.apply_event(AgentEvent::TextDelta("partial".into()));
-    app.apply_event(AgentEvent::Failed {
-        message: "model request failed: offline".into(),
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::Assistant(AssistantMessage {
+            content: vec![ContentBlock::Text {
+                text: "partial".into(),
+            }],
+            usage: Default::default(),
+            stop_reason: StopReason::Aborted,
+            error_message: None,
+        }),
+    });
+    app.apply_event(AgentEvent::TurnFinished {
+        reason: TurnEndReason::Interrupted,
+        usage: Usage::default(),
+        rounds: 1,
     });
 
     assert_eq!(app.lines.len(), 1);
-    assert_eq!(app.lines[0].label, FAILED);
-    assert_eq!(
-        app.lines[0].text,
-        "partial\n\nmodel request failed: offline"
-    );
-    assert_eq!(app.outcome, Outcome::Failed);
+    assert_eq!(app.lines[0].label, CANCELLED);
+    assert_eq!(app.lines[0].text, "partial");
+    assert_eq!(app.outcome, Outcome::Cancelled);
 }
 
 #[test]
-fn turn_notice_uses_the_existing_system_card() {
+fn turn_end_reason_uses_the_existing_system_card() {
     let mut app = test_support::app();
     app.apply_event(AgentEvent::TurnFinished {
+        reason: TurnEndReason::Length,
         usage: Usage::default(),
         rounds: 1,
-        notice: Some("回复达到长度上限；可以继续发送消息。".into()),
     });
 
     assert_eq!(app.lines.len(), 1);
@@ -92,16 +111,35 @@ fn tool_status_uses_call_id_not_tool_name() {
         });
     }
     let file_text = "{\"content\":\"this is the complete file\"}\nquoted: \"text\"\\path";
+    let result = Message::ToolResult(ToolResultMessage {
+        tool_call_id: "one".into(),
+        tool_name: "read".into(),
+        content: file_text.into(),
+        details: Some(json!({"path":"README.md"})),
+        is_error: false,
+    });
+    app.apply_event(AgentEvent::MessageAdded { message: result });
     app.apply_event(AgentEvent::ToolCallFinished {
         call_id: "one".into(),
-        name: "read".into(),
-        content: file_text.into(),
-        details: Some(json!({"content":"a separate structured value"})),
-        success: true,
         duration_ms: 10,
+        cancelled: false,
     });
     assert!(app.tool_states[0].status == ToolStatus::Done);
-    assert!(app.tool_states[1].status == ToolStatus::Running);
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::ToolResult(ToolResultMessage {
+            tool_call_id: "two".into(),
+            tool_name: "read".into(),
+            content: "Tool execution cancelled.".into(),
+            details: None,
+            is_error: true,
+        }),
+    });
+    app.apply_event(AgentEvent::ToolCallFinished {
+        call_id: "two".into(),
+        duration_ms: 0,
+        cancelled: true,
+    });
+    assert!(app.tool_states[1].status == ToolStatus::Cancelled);
     assert_eq!(app.lines[0].text, file_text);
     assert_eq!(app.lines.len(), 2);
 }
@@ -133,11 +171,32 @@ async fn escape_cancels_but_keeps_draft_and_session_usable() {
     assert!(!app.should_quit);
     assert_eq!(app.outcome, Outcome::Cancelled);
     assert_eq!(app.input.lines()[0], "next draft");
-    assert!(app.agent.lock().await.history().is_empty());
-    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
-        .await;
-    assert!(app.busy);
+    let history = app.agent.lock().await.history().to_vec();
+    assert_eq!(history.len(), 2);
+    assert!(matches!(&history[0], Message::User(user) if user.content == "first request"));
+    assert!(matches!(&history[1], Message::Assistant(message)
+        if message.stop_reason == StopReason::Aborted));
+    for _ in 0..2 {
+        app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
+            .await;
+        assert!(app.busy);
+        app.input.insert_str("draft");
+        app.handle_event(key(KeyCode::Esc, KeyModifiers::NONE))
+            .await;
+        assert!(!app.busy);
+        assert_eq!(app.outcome, Outcome::Cancelled);
+    }
     app.shutdown().await;
+    let history = app.agent.lock().await.history().to_vec();
+    assert_eq!(history.len(), 6);
+    assert!(
+        history
+            .iter()
+            .filter(|message| matches!(message,
+        Message::Assistant(assistant) if assistant.stop_reason == StopReason::Aborted))
+            .count()
+            == 3
+    );
 }
 
 #[tokio::test]

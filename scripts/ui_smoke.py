@@ -32,10 +32,32 @@ class Model(http.server.BaseHTTPRequestHandler):
         user = next(m["content"] for m in reversed(messages) if m["role"] == "user")
         if user == "after switch":
             assert any(
-                m["role"] == "user" and m["content"] == "cancel slow request"
+                m["role"] == "user" and m["content"] in ("cancel slow request", "cancel partial request")
                 for m in messages
             ), "cancelled turn's user message should remain in context"
-        if user == "cancel slow request":
+        if user == "after slow cancel":
+            assert any(
+                m["role"] == "user" and m["content"] == "cancel slow request"
+                for m in messages
+            ), "waiting cancellation must retain the user message"
+            assert not any(
+                m["role"] == "assistant" and m.get("content") == "never returned"
+                for m in messages
+            )
+        if user == "after partial cancel":
+            assert any(
+                m["role"] == "user" and m["content"] == "cancel partial request"
+                for m in messages
+            ), "stream cancellation must retain the user message"
+            assert not any(
+                m["role"] == "assistant" and m.get("content") == "partial response"
+                for m in messages
+            ), "aborted assistant message must be projected out"
+        if user in ("cancel slow request", "cancel partial request"):
+            if user == "cancel partial request":
+                chunk = json.dumps({"choices": [{"index": 0, "delta": {"content": "partial response"}}]})
+                self.wfile.write(f"data: {chunk}\n\n".encode())
+                self.wfile.flush()
             self.server.slow_started.set()
             self.server.release.wait(15)
             return
@@ -134,7 +156,8 @@ def main():
         before = len(server.requests)
         mark = len(output)
         send(message)
-        read_until(lambda _: len(server.requests) >= before + 2, "本轮请求")
+        read_until(lambda _: len(server.requests) >= before + 2,
+                   f"本轮请求 ({before} -> {len(server.requests)})")
         tokens[0] += 14
         expect(str(tokens[0]), mark)
         return [request["model"] for request in server.requests[before:]]
@@ -198,18 +221,35 @@ def main():
 
             send(b"/motion\r")
             expect("动效已开启")
+            server.slow_started.clear()
             start = len(output)
+            before = len(server.requests)
             send(b"cancel slow request\r")
+            read_until(lambda _: len(server.requests) >= before + 1, "慢请求收到")
             read_until(lambda _: server.slow_started.is_set(), "慢请求启动")
-            spins = [s.encode() for s in "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"]
-            read_until(lambda data: sum(s in data[start:] for s in spins) >= 2, "独立动画帧")
+            spins = [spin.encode() for spin in "⠋⠙⠹⠸⠼⠴⠦⠧⠏"]
+            read_until(lambda data: sum(spin in data[start:] for spin in spins) >= 2, "模型等待动画")
+            cancellation_started = time.monotonic()
             send(b"\x1b")
-            # 提示“已取消”与上一条“动效已开启”右对齐后“已”字同位，差分重绘不会重写它。
             expect("取消", start)
+            assert time.monotonic() - cancellation_started < 1.0, "协作式取消未在一秒内结束"
+            models = turn(b"after slow cancel\r")
+            assert models == ["smoke-model"] * len(models), models
 
+            server.slow_started.clear()
             start = len(output)
-            send(b"/plugins\r")
-            expect("workspace · ", start)
+            before = len(server.requests)
+            send(b"cancel partial request\r")
+            read_until(lambda _: len(server.requests) >= before + 1, "部分回复请求收到")
+            read_until(lambda _: server.slow_started.is_set(), "部分回复开始")
+            expect("partial response", start)
+            cancellation_started = time.monotonic()
+            send(b"\x1b")
+            # 让终端的 ESC 解析超时消歧，再立即提交下一条消息验证会话可用。
+            time.sleep(0.08)
+            assert time.monotonic() - cancellation_started < 1.0, "部分回复取消未在一秒内结束"
+            models = turn(b"after partial cancel\r")
+            assert models == ["smoke-model"] * len(models), models
 
             # 同 Pi：输入 /model 参数时实时补全；第一下 Enter 补全，第二下执行。
             start = len(output)

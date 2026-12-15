@@ -6,7 +6,7 @@ mod model;
 mod tests;
 
 use crate::{models::Catalog, motion::Motion};
-use ahx_core::{Agent, AgentEvent, Usage};
+use ahx_core::{Agent, AgentEvent, CancellationToken, Message, StopReason, TurnEndReason, Usage};
 use ratatui_textarea::{TextArea, WrapMode};
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
@@ -130,6 +130,7 @@ pub(crate) struct App {
     event_tx: mpsc::UnboundedSender<AgentEvent>,
     pub(crate) event_rx: mpsc::UnboundedReceiver<AgentEvent>,
     turn_task: Option<JoinHandle<()>>,
+    cancel_token: Option<CancellationToken>,
     pub(crate) lines: Vec<UiLine>,
     pub(crate) tool_states: Vec<ToolState>,
     pub(crate) input: TextArea<'static>,
@@ -174,6 +175,7 @@ impl App {
             event_tx,
             event_rx,
             turn_task: None,
+            cancel_token: None,
             lines: Vec::new(),
             tool_states: Vec::new(),
             input: editor(),
@@ -269,9 +271,9 @@ impl App {
             let result = self.turn_task.take().expect("finished task").await;
             self.drain_events();
             if let Err(error) = result {
-                self.apply_event(AgentEvent::Failed {
-                    message: format!("请求任务异常：{error}"),
-                });
+                self.finish();
+                self.outcome = Outcome::Failed;
+                self.push(LineKind::Error, "ERROR", format!("请求任务异常：{error}"));
             }
             return true;
         }
@@ -279,8 +281,10 @@ impl App {
     }
 
     pub(crate) async fn shutdown(&mut self) {
+        if let Some(cancellation) = &self.cancel_token {
+            cancellation.cancel();
+        }
         if let Some(task) = self.turn_task.take() {
-            task.abort();
             let _ = task.await;
         }
     }

@@ -55,6 +55,7 @@ pub enum StopReason {
     ToolUse,
     Length,
     Error,
+    Aborted,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,14 +126,23 @@ pub struct ToolContext {
     pub working_dir: PathBuf,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TurnEndReason {
+    Completed,
+    ToolRoundLimit,
+    Length,
+    Error { message: String },
+    Interrupted,
+}
+
 #[derive(Clone, Debug)]
 pub enum AgentEvent {
     ModelThinking {
         round: usize,
     },
     TextDelta(String),
-    AssistantMessage {
-        content: String,
+    MessageAdded {
+        message: Message,
     },
     ToolCallStarted {
         call_id: String,
@@ -141,19 +151,13 @@ pub enum AgentEvent {
     },
     ToolCallFinished {
         call_id: String,
-        name: String,
-        content: String,
-        details: Option<Value>,
-        success: bool,
         duration_ms: u128,
+        cancelled: bool,
     },
     TurnFinished {
+        reason: TurnEndReason,
         usage: Usage,
         rounds: usize,
-        notice: Option<String>,
-    },
-    Failed {
-        message: String,
     },
 }
 
@@ -162,5 +166,5 @@ pub struct TurnResult {
     pub response: String,
     pub usage: Usage,
     pub rounds: usize,
-    pub notice: Option<String>,
+    pub end_reason: TurnEndReason,
 }

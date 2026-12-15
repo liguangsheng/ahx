@@ -5,7 +5,8 @@ impl App {
         if self.busy {
             return;
         }
-        self.push(LineKind::User, "YOU", prompt.clone());
+        let cancellation = CancellationToken::new();
+        self.cancel_token = Some(cancellation.clone());
         self.busy = true;
         self.outcome = Outcome::Done;
         self.turn_started = Some(self.motion.now);
@@ -13,24 +14,13 @@ impl App {
         let agent = Arc::clone(&self.agent);
         let events = self.event_tx.clone();
         self.turn_task = Some(tokio::spawn(async move {
-            let result = agent
+            let _ = agent
                 .lock()
                 .await
-                .run_turn(&prompt, |event| {
+                .run_turn(&prompt, cancellation, |event| {
                     let _ = events.send(event);
                 })
                 .await;
-            let event = match result {
-                Ok(result) => AgentEvent::TurnFinished {
-                    usage: result.usage,
-                    rounds: result.rounds,
-                    notice: result.notice,
-                },
-                Err(error) => AgentEvent::Failed {
-                    message: error.to_string(),
-                },
-            };
-            let _ = events.send(event);
         }));
     }
 
@@ -49,14 +39,62 @@ impl App {
                 self.lines[index].text.push_str(&text);
                 self.lines[index].rendered = None;
             }
-            AgentEvent::AssistantMessage { content } => {
-                if let Some(index) = self.streaming_line.take() {
-                    self.lines[index].text = content;
-                    self.lines[index].rendered = None;
-                } else {
-                    self.push(LineKind::Assistant, "AHX", content);
+            AgentEvent::MessageAdded { message } => match message {
+                Message::User(user) => {
+                    self.push(LineKind::User, "YOU", user.content);
                 }
-            }
+                Message::Assistant(message) => {
+                    let stop_reason = message.stop_reason;
+                    let mut text = message.text();
+                    let label = match stop_reason {
+                        StopReason::Error => {
+                            let error = message
+                                .error_message
+                                .clone()
+                                .unwrap_or_else(|| "assistant reply failed".into());
+                            if !text.is_empty() {
+                                text.push_str("\n\n");
+                            }
+                            text.push_str(&error);
+                            FAILED
+                        }
+                        StopReason::Aborted => CANCELLED,
+                        _ => "AHX",
+                    };
+                    if let Some(index) = self.streaming_line.take() {
+                        self.lines[index].label = label.into();
+                        self.lines[index].text = text;
+                        self.lines[index].rendered = None;
+                    } else if !text.is_empty()
+                        || matches!(stop_reason, StopReason::Error | StopReason::Aborted)
+                    {
+                        self.push(LineKind::Assistant, label, text);
+                    }
+                }
+                Message::ToolResult(result) => {
+                    if let Some(tool) = self
+                        .tool_states
+                        .iter_mut()
+                        .rev()
+                        .find(|tool| tool.id == result.tool_call_id)
+                    {
+                        tool.status = if result.is_error {
+                            ToolStatus::Failed
+                        } else {
+                            ToolStatus::Done
+                        };
+                    }
+                    if let Some(line) = self
+                        .lines
+                        .iter_mut()
+                        .rev()
+                        .find(|line| line.tool_id.as_ref() == Some(&result.tool_call_id))
+                    {
+                        line.text = result.content;
+                        line.rendered = None;
+                    }
+                }
+            },
             AgentEvent::ToolCallStarted {
                 call_id,
                 name,
@@ -73,102 +111,80 @@ impl App {
             }
             AgentEvent::ToolCallFinished {
                 call_id,
-                content,
-                success,
                 duration_ms,
-                ..
+                cancelled,
             } => {
-                if let Some(tool) = self.tool_states.iter_mut().rev().find(|t| t.id == call_id) {
-                    tool.status = if success {
-                        ToolStatus::Done
-                    } else {
-                        ToolStatus::Failed
-                    };
-                    tool.duration_ms = duration_ms;
-                }
-                if let Some(line) = self
-                    .lines
+                if let Some(tool) = self
+                    .tool_states
                     .iter_mut()
                     .rev()
-                    .find(|line| line.tool_id.as_ref() == Some(&call_id))
+                    .find(|tool| tool.id == call_id)
                 {
-                    line.text = content;
-                    line.rendered = None;
+                    if cancelled {
+                        tool.status = ToolStatus::Cancelled;
+                    }
+                    tool.duration_ms = duration_ms;
                 }
             }
-            AgentEvent::TurnFinished { usage, notice, .. } => {
+            AgentEvent::TurnFinished { reason, usage, .. } => {
                 self.finish();
                 self.usage.input += usage.input;
                 self.usage.output += usage.output;
                 self.usage.total_tokens += usage.total_tokens;
-                if let Some(notice) = notice {
-                    self.push(LineKind::System, "", notice);
+                match reason {
+                    TurnEndReason::Completed => self.outcome = Outcome::Done,
+                    TurnEndReason::ToolRoundLimit => {
+                        self.outcome = Outcome::Done;
+                        self.push(
+                            LineKind::System,
+                            "",
+                            "达到工具轮数上限；本轮未执行剩余工具，可继续发送消息。".into(),
+                        );
+                    }
+                    TurnEndReason::Length => {
+                        self.outcome = Outcome::Done;
+                        self.push(
+                            LineKind::System,
+                            "",
+                            "回复达到长度上限；可以继续发送消息。".into(),
+                        );
+                    }
+                    TurnEndReason::Error { .. } => self.outcome = Outcome::Failed,
+                    TurnEndReason::Interrupted => {
+                        self.outcome = Outcome::Cancelled;
+                        for tool in &mut self.tool_states {
+                            if tool.status == ToolStatus::Running {
+                                tool.status = ToolStatus::Cancelled;
+                            }
+                        }
+                        self.notify("已取消");
+                    }
                 }
-            }
-            AgentEvent::Failed { message } => {
-                self.mark_failed(&message);
-                self.finish();
-                self.outcome = Outcome::Failed;
             }
         }
     }
 
     pub(super) async fn cancel_turn(&mut self) {
+        if let Some(cancellation) = &self.cancel_token {
+            cancellation.cancel();
+        }
         if let Some(task) = self.turn_task.take() {
-            task.abort();
             let _ = task.await;
         }
-        // 先收完终止前已入队的事件，避免下一轮混入旧回复。
         while let Ok(event) = self.event_rx.try_recv() {
             self.apply_event(event);
         }
-        if !self.busy {
-            return;
-        }
-        self.mark_interrupted(CANCELLED);
-        self.finish();
-        self.outcome = Outcome::Cancelled;
-        self.notify("已取消");
     }
 
-    fn mark_failed(&mut self, message: &str) {
-        if let Some(index) = self.streaming_line.take() {
-            let line = &mut self.lines[index];
-            line.label = FAILED.into();
-            if !line.text.is_empty() {
-                line.text.push_str("\n\n");
-            }
-            line.text.push_str(message);
-            line.rendered = None;
-        } else {
-            self.push(LineKind::Error, "ERROR", message.to_owned());
-        }
-        for tool in &mut self.tool_states {
-            if tool.status == ToolStatus::Running {
-                tool.status = ToolStatus::Failed;
-            }
-        }
-    }
-
-    fn mark_interrupted(&mut self, label: &str) {
-        if let Some(index) = self.streaming_line.take() {
-            self.lines[index].label = label.into();
-        }
-        for tool in &mut self.tool_states {
-            if tool.status == ToolStatus::Running {
-                tool.status = ToolStatus::Cancelled;
-            }
-        }
-    }
-
-    fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         self.busy = false;
         self.turn_started = None;
         self.streaming_line = None;
+        self.cancel_token = None;
     }
 }
 
-/// 工具卡片的一行标题：工具名加最能说明意图的参数，例如 "read  README.md"。
+/// 工具卡片的一行标题：工具名加关键参数，例如 "read  README.md"。
 fn tool_title(name: &str, arguments: &serde_json::Value) -> String {
     let fields = arguments.as_object();
     let summary = ["path", "query", "pattern", "command", "url"]

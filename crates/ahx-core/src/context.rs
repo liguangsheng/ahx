@@ -11,7 +11,10 @@ pub fn project_context(messages: &[Message]) -> Vec<Message> {
         match message {
             Message::Assistant(assistant) => {
                 close_pending(&mut projected, &mut pending_calls, &mut result_ids);
-                if assistant.stop_reason == StopReason::Error {
+                if matches!(
+                    assistant.stop_reason,
+                    StopReason::Error | StopReason::Aborted
+                ) {
                     continue;
                 }
                 pending_calls = assistant.tool_calls().cloned().collect();
@@ -98,7 +101,7 @@ mod tests {
     }
 
     #[test]
-    fn skips_error_assistant_messages() {
+    fn skips_error_and_aborted_assistant_messages() {
         let messages = vec![
             user("before"),
             Message::Assistant(AssistantMessage {
@@ -109,11 +112,19 @@ mod tests {
                 stop_reason: StopReason::Error,
                 error_message: Some("offline".into()),
             }),
+            Message::Assistant(AssistantMessage {
+                content: vec![ContentBlock::Text {
+                    text: "cancelled partial".into(),
+                }],
+                usage: Default::default(),
+                stop_reason: StopReason::Aborted,
+                error_message: None,
+            }),
             user("after"),
         ];
         let projected = project_context(&messages);
         assert_eq!(projected, [user("before"), user("after")]);
-        assert_eq!(messages.len(), 3);
+        assert_eq!(messages.len(), 4);
     }
 
     #[test]

@@ -1,6 +1,9 @@
 use super::{draw, theme::*};
 use crate::{app::App, test_support};
-use ahx_core::{AgentEvent, Usage};
+use ahx_core::{
+    AgentEvent, AssistantMessage, ContentBlock, Message, StopReason, ToolResultMessage,
+    TurnEndReason, Usage,
+};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend, style::Color};
 use serde_json::json;
@@ -95,29 +98,42 @@ fn squash(text: &str) -> String {
 }
 
 fn conversation(app: &mut App) {
-    app.apply_event(AgentEvent::AssistantMessage {
-        content: "## 一个清晰的边界\n\n用 **Rust** 组合能力，保留 `Model`、`Tool` 和 `Plugin` 三个接口。\n\n```rust\nregistry.register_plugin(WorkspacePlugin::new(root)?)?;\n```".into(),
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::Assistant(AssistantMessage {
+            content: vec![ContentBlock::Text {
+                text: "## 一个清晰的边界\n\n用 **Rust** 组合能力，保留 `Model`、`Tool` 和 `Plugin` 三个接口。\n\n```rust\nregistry.register_plugin(WorkspacePlugin::new(root)?)?;\n```".into(),
+            }],
+            usage: Usage::default(),
+            stop_reason: StopReason::Stop,
+            error_message: None,
+        }),
     });
     app.apply_event(AgentEvent::ToolCallStarted {
         call_id: "call-1".into(),
         name: "read".into(),
         arguments: json!({"path":"README.md"}),
     });
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::ToolResult(ToolResultMessage {
+            tool_call_id: "call-1".into(),
+            tool_name: "read".into(),
+            content: "# AHX\n\nA small agent workspace.".into(),
+            details: Some(json!({"path":"README.md"})),
+            is_error: false,
+        }),
+    });
     app.apply_event(AgentEvent::ToolCallFinished {
         call_id: "call-1".into(),
-        name: "read".into(),
-        content: "# AHX\n\nA small agent workspace.".into(),
-        details: Some(json!({"path":"README.md"})),
-        success: true,
         duration_ms: 12,
+        cancelled: false,
     });
     app.apply_event(AgentEvent::TurnFinished {
+        reason: TurnEndReason::Completed,
         usage: Usage {
             total_tokens: 1234,
             ..Usage::default()
         },
         rounds: 2,
-        notice: None,
     });
 }
 

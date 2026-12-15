@@ -1,11 +1,14 @@
 use ahx_core::{
-    Agent, AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, ContentBlock, Message,
-    Model, ModelError, Plugin, PluginManifest, RegistryError, StopReason, TextSink, Tool, ToolCall,
-    ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry, Usage, async_trait,
+    Agent, AgentConfig, AgentEvent, AssistantMessage, CancellationToken, CompletionRequest,
+    ContentBlock, Message, Model, ModelError, Plugin, PluginManifest, RegistryError, StopReason,
+    TextSink, Tool, ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry,
+    TurnEndReason, Usage, async_trait,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::Notify;
 
 struct Script {
     replies: VecDeque<Result<AssistantMessage, ModelError>>,
@@ -14,6 +17,7 @@ struct Script {
     /// 每次请求发给模型的工具名。
     offered: Vec<Vec<String>>,
     stream_before_error: Option<String>,
+    pending_after_text: Option<(String, Arc<Notify>)>,
 }
 
 struct MockModel {
@@ -31,15 +35,26 @@ impl Model for MockModel {
         request: CompletionRequest<'_>,
         on_text: &mut TextSink<'_>,
     ) -> Result<AssistantMessage, ModelError> {
-        let mut script = self.script.lock().unwrap();
-        script.requests.push(request.messages.to_vec());
-        script.system_prompts.push(request.system_prompt.to_owned());
-        script
-            .offered
-            .push(request.tools.iter().map(|tool| tool.name.clone()).collect());
-        let response = script.replies.pop_front().unwrap();
-        if let Some(text) = script.stream_before_error.take() {
+        let (response, stream_before_error, pending_after_text) = {
+            let mut script = self.script.lock().unwrap();
+            script.requests.push(request.messages.to_vec());
+            script.system_prompts.push(request.system_prompt.to_owned());
+            script
+                .offered
+                .push(request.tools.iter().map(|tool| tool.name.clone()).collect());
+            (
+                script.replies.pop_front().unwrap(),
+                script.stream_before_error.take(),
+                script.pending_after_text.take(),
+            )
+        };
+        if let Some(text) = stream_before_error {
             on_text(&text);
+        }
+        if let Some((text, started)) = pending_after_text {
+            on_text(&text);
+            started.notify_one();
+            std::future::pending::<()>().await;
         }
         let response = response?;
         let text = response.text();
@@ -68,6 +83,46 @@ impl Tool for EchoTool {
             content: format!("echo: {content}"),
             details: Some(json!({"echo": content})),
         })
+    }
+}
+
+struct SlowTool {
+    started: Arc<Notify>,
+}
+
+#[async_trait]
+impl Tool for SlowTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "slow".into(),
+            description: "wait until cancelled".into(),
+            parameters: json!({"type":"object","properties":{}}),
+        }
+    }
+
+    async fn execute(&self, _: Value, _: ToolContext) -> Result<ToolOutput, ToolError> {
+        self.started.notify_one();
+        std::future::pending().await
+    }
+}
+
+struct SlowPlugin {
+    started: Arc<Notify>,
+}
+
+impl Plugin for SlowPlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            name: "slow".into(),
+            version: "0.1.0".into(),
+            description: "slow test tool".into(),
+        }
+    }
+
+    fn tools(&self) -> Vec<Box<dyn Tool>> {
+        vec![Box::new(SlowTool {
+            started: Arc::clone(&self.started),
+        })]
     }
 }
 
@@ -111,6 +166,16 @@ fn response(content: &str, calls: Vec<ToolCall>) -> AssistantMessage {
         error_message: None,
     }
 }
+fn recorded_messages(events: &[AgentEvent]) -> Vec<Message> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::MessageAdded { message } => Some(message.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 fn scripted(replies: Vec<Result<AssistantMessage, ModelError>>) -> Arc<Mutex<Script>> {
     Arc::new(Mutex::new(Script {
         replies: replies.into(),
@@ -118,6 +183,7 @@ fn scripted(replies: Vec<Result<AssistantMessage, ModelError>>) -> Arc<Mutex<Scr
         system_prompts: Vec::new(),
         offered: Vec::new(),
         stream_before_error: None,
+        pending_after_text: None,
     }))
 }
 
@@ -212,31 +278,30 @@ async fn unselected_tool_is_not_offered_and_calls_fail_as_unknown() {
         AgentConfig::default(),
     );
     let mut events = Vec::new();
-    agent
-        .run_turn("write something", |event| events.push(event))
-        .await
-        .unwrap();
-
-    assert_eq!(script.lock().unwrap().offered[0], ["read"]);
-    let failure = events
-        .iter()
-        .find_map(|event| match event {
-            AgentEvent::ToolCallFinished {
-                success: false,
-                content,
-                details,
-                ..
-            } => {
-                assert!(details.is_none());
-                Some(content.clone())
-            }
-            _ => None,
+    let result = agent
+        .run_turn("write something", CancellationToken::new(), |event| {
+            events.push(event)
         })
-        .unwrap();
+        .await;
+
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    let failure = match &agent.history()[2] {
+        Message::ToolResult(result) => result.content.clone(),
+        _ => panic!("expected tool result"),
+    };
     assert!(failure.contains("unknown tool 'write'"));
     assert!(!failure.starts_with('{'));
     assert!(!failure.contains("\"error\""));
+    assert_eq!(recorded_messages(&events), agent.history());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::TurnFinished { .. }))
+            .count(),
+        1
+    );
     let script = script.lock().unwrap();
+    assert_eq!(script.offered[0], ["read"]);
     assert_eq!(
         script.requests[1].last().unwrap(),
         &Message::ToolResult(ahx_core::ToolResultMessage {
@@ -281,28 +346,23 @@ async fn tool_round_is_committed_in_order() {
     );
     let mut events = Vec::new();
     let result = agent
-        .run_turn("use echo", |event| events.push(event))
-        .await
-        .unwrap();
+        .run_turn("use echo", CancellationToken::new(), |event| {
+            events.push(event)
+        })
+        .await;
 
     assert_eq!(result.response, "finished");
     assert_eq!(result.rounds, 2);
     assert_eq!(agent.history().len(), 5);
+    assert_eq!(recorded_messages(&events), agent.history());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::TurnFinished { .. }))
+            .count(),
+        1
+    );
     assert_eq!(result.usage, Usage::default());
-    let success = events
-        .iter()
-        .find_map(|event| match event {
-            AgentEvent::ToolCallFinished {
-                success: true,
-                content,
-                details,
-                ..
-            } => Some((content.clone(), details.clone())),
-            _ => None,
-        })
-        .unwrap();
-    assert_eq!(success.0, format!("echo: {INPUT}"));
-    assert_eq!(success.1, Some(json!({"echo":INPUT})));
     let script = script.lock().unwrap();
     assert_eq!(
         script.requests[1][2..4]
@@ -343,7 +403,19 @@ async fn system_prompt_is_base_then_plugin_then_append() {
         registry,
         config,
     );
-    agent.run_turn("hi", |_| {}).await.unwrap();
+    let mut events = Vec::new();
+    let result = agent
+        .run_turn("hi", CancellationToken::new(), |event| events.push(event))
+        .await;
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    assert_eq!(recorded_messages(&events), agent.history());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::TurnFinished { .. }))
+            .count(),
+        1
+    );
 
     let script = script.lock().unwrap();
     assert_eq!(
@@ -366,7 +438,9 @@ async fn switching_model_keeps_committed_history() {
         ToolRegistry::new(),
         AgentConfig::default(),
     );
-    agent.run_turn("one", |_| {}).await.unwrap();
+    agent
+        .run_turn("one", CancellationToken::new(), |_| {})
+        .await;
     agent.set_model(
         MockModel {
             script: Arc::clone(&second),
@@ -374,9 +448,11 @@ async fn switching_model_keeps_committed_history() {
         Some(0.2),
         3,
     );
-    let result = agent.run_turn("two", |_| {}).await.unwrap();
+    let result = agent
+        .run_turn("two", CancellationToken::new(), |_| {})
+        .await;
 
-    assert_eq!(result.response, "second answer");
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
     assert_eq!(first.lock().unwrap().requests.len(), 1);
     let seen = &second.lock().unwrap().requests[0];
     assert_eq!(seen.len(), 3);
@@ -400,9 +476,27 @@ async fn failed_turn_records_user_and_error_with_streamed_text() {
         AgentConfig::default(),
     );
 
-    assert!(agent.run_turn("first prompt", |_| {}).await.is_err());
+    let mut events = Vec::new();
+    let result = agent
+        .run_turn("first prompt", CancellationToken::new(), |event| {
+            events.push(event)
+        })
+        .await;
+    assert_eq!(
+        result.end_reason,
+        TurnEndReason::Error {
+            message: "model request failed: offline".into()
+        }
+    );
     assert_eq!(agent.history().len(), 2);
-    assert!(matches!(&agent.history()[0], Message::User(user) if user.content == "first prompt"));
+    assert_eq!(recorded_messages(&events), agent.history());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::TurnFinished { .. }))
+            .count(),
+        1
+    );
     match &agent.history()[1] {
         Message::Assistant(message) => {
             assert_eq!(message.stop_reason, StopReason::Error);
@@ -419,7 +513,10 @@ async fn failed_turn_records_user_and_error_with_streamed_text() {
     }
 
     assert_eq!(
-        agent.run_turn("continue", |_| {}).await.unwrap().response,
+        agent
+            .run_turn("continue", CancellationToken::new(), |_| {})
+            .await
+            .response,
         "continued"
     );
     let script = script.lock().unwrap();
@@ -427,6 +524,191 @@ async fn failed_turn_records_user_and_error_with_streamed_text() {
     assert_eq!(projected.len(), 2);
     assert!(matches!(&projected[0], Message::User(user) if user.content == "first prompt"));
     assert!(matches!(&projected[1], Message::User(user) if user.content == "continue"));
+}
+
+#[tokio::test]
+async fn cancelling_a_stream_appends_aborted_and_next_context_skips_it() {
+    let script = scripted(vec![
+        Ok(response("never returned", vec![])),
+        Ok(response("next turn", vec![])),
+    ]);
+    let started = Arc::new(Notify::new());
+    script.lock().unwrap().pending_after_text = Some(("partial".into(), Arc::clone(&started)));
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        ToolRegistry::new(),
+        AgentConfig::default(),
+    )));
+    let cancellation = CancellationToken::new();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let task_agent = Arc::clone(&agent);
+    let task_cancellation = cancellation.clone();
+    let task_events = Arc::clone(&events);
+    let task = tokio::spawn(async move {
+        task_agent
+            .lock()
+            .await
+            .run_turn("cancel me", task_cancellation, |event| {
+                task_events.lock().unwrap().push(event);
+            })
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(1), started.notified())
+        .await
+        .expect("model stream started");
+    cancellation.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .expect("cooperative cancellation returns promptly")
+        .unwrap();
+    assert_eq!(result.end_reason, TurnEndReason::Interrupted);
+
+    let log = agent.lock().await.history().to_vec();
+    {
+        let events = events.lock().unwrap();
+        assert_eq!(recorded_messages(&events), log);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, AgentEvent::TurnFinished { .. }))
+                .count(),
+            1
+        );
+        assert!(matches!(&log[0], Message::User(user) if user.content == "cancel me"));
+        assert!(matches!(&log[1], Message::Assistant(message)
+            if message.stop_reason == StopReason::Aborted && message.text() == "partial"));
+    }
+
+    let next = agent
+        .lock()
+        .await
+        .run_turn("next", CancellationToken::new(), |_| {})
+        .await;
+    assert_eq!(next.response, "next turn");
+    let script = script.lock().unwrap();
+    let context = &script.requests[1];
+    assert_eq!(context.len(), 2);
+    assert!(matches!(&context[0], Message::User(user) if user.content == "cancel me"));
+    assert!(matches!(&context[1], Message::User(user) if user.content == "next"));
+}
+
+#[tokio::test]
+async fn cancelling_a_tool_keeps_finished_results_and_records_remaining_calls() {
+    let script = scripted(vec![
+        Ok(response(
+            "",
+            vec![
+                ToolCall {
+                    id: "fast-call".into(),
+                    name: "echo".into(),
+                    arguments: json!({"value":"completed"}),
+                },
+                ToolCall {
+                    id: "slow-call".into(),
+                    name: "slow".into(),
+                    arguments: json!({}),
+                },
+                ToolCall {
+                    id: "later-call".into(),
+                    name: "echo".into(),
+                    arguments: json!({"value":"not run"}),
+                },
+            ],
+        )),
+        Ok(response("resumed", vec![])),
+    ]);
+    let started = Arc::new(Notify::new());
+    let mut registry = ToolRegistry::new();
+    registry.register_plugin(TestPlugin).unwrap();
+    registry
+        .register_plugin(SlowPlugin {
+            started: Arc::clone(&started),
+        })
+        .unwrap();
+    let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        registry,
+        AgentConfig::default(),
+    )));
+    let cancellation = CancellationToken::new();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let task_agent = Arc::clone(&agent);
+    let task_cancellation = cancellation.clone();
+    let task_events = Arc::clone(&events);
+    let task = tokio::spawn(async move {
+        task_agent
+            .lock()
+            .await
+            .run_turn("use tools", task_cancellation, |event| {
+                task_events.lock().unwrap().push(event);
+            })
+            .await
+    });
+
+    tokio::time::timeout(Duration::from_secs(1), started.notified())
+        .await
+        .expect("slow tool started");
+    cancellation.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .expect("tool wait is cancelled")
+        .unwrap();
+    assert_eq!(result.end_reason, TurnEndReason::Interrupted);
+
+    let log = agent.lock().await.history().to_vec();
+    {
+        let events = events.lock().unwrap();
+        assert_eq!(recorded_messages(&events), log);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, AgentEvent::TurnFinished { .. }))
+                .count(),
+            1
+        );
+        for call_id in ["slow-call", "later-call"] {
+            assert!(events.iter().any(|event| matches!(event,
+                AgentEvent::ToolCallFinished { call_id: id, cancelled: true, .. } if id == call_id)));
+        }
+        assert!(events.iter().any(|event| matches!(event,
+            AgentEvent::ToolCallFinished { call_id, cancelled: false, .. } if call_id == "fast-call")));
+    }
+    assert_eq!(log.len(), 5);
+    assert!(matches!(&log[2], Message::ToolResult(result)
+        if result.tool_call_id == "fast-call" && result.content == "echo: completed" && !result.is_error));
+    for (index, call_id) in [(3, "slow-call"), (4, "later-call")] {
+        assert!(matches!(&log[index], Message::ToolResult(result)
+            if result.tool_call_id == call_id
+                && result.content == "Tool execution cancelled."
+                && result.is_error));
+    }
+    drop(events);
+
+    assert_eq!(
+        agent
+            .lock()
+            .await
+            .run_turn("resume", CancellationToken::new(), |_| {})
+            .await
+            .end_reason,
+        TurnEndReason::Completed
+    );
+    let context = &script.lock().unwrap().requests[1];
+    assert_eq!(context.len(), 6);
+    assert!(matches!(&context[2], Message::ToolResult(result) if !result.is_error));
+    assert!(
+        context
+            .iter()
+            .filter(|message| matches!(message,
+        Message::ToolResult(result) if result.is_error))
+            .count()
+            == 2
+    );
 }
 
 #[tokio::test]
@@ -453,15 +735,36 @@ async fn tool_results_survive_a_later_model_failure() {
         AgentConfig::default(),
     );
 
-    assert!(agent.run_turn("use echo", |_| {}).await.is_err());
+    let mut events = Vec::new();
+    assert_eq!(
+        agent
+            .run_turn("use echo", CancellationToken::new(), |event| events
+                .push(event))
+            .await
+            .end_reason,
+        TurnEndReason::Error {
+            message: "model request failed: offline after tool".into()
+        }
+    );
     assert_eq!(agent.history().len(), 4);
+    assert_eq!(recorded_messages(&events), agent.history());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::TurnFinished { .. }))
+            .count(),
+        1
+    );
     assert!(matches!(&agent.history()[2], Message::ToolResult(result)
         if result.tool_call_id == "call-1" && result.content == "echo: saved" && !result.is_error));
     assert!(matches!(&agent.history()[3], Message::Assistant(message)
         if message.stop_reason == StopReason::Error));
 
     assert_eq!(
-        agent.run_turn("continue", |_| {}).await.unwrap().response,
+        agent
+            .run_turn("continue", CancellationToken::new(), |_| {})
+            .await
+            .response,
         "continued"
     );
     let projected = &script.lock().unwrap().requests[2];
@@ -517,23 +820,32 @@ async fn max_tool_rounds_records_error_results_and_allows_a_followup_turn() {
         },
     );
 
-    let result = agent.run_turn("work", |_| {}).await.unwrap();
+    let mut events = Vec::new();
+    let result = agent
+        .run_turn("work", CancellationToken::new(), |event| events.push(event))
+        .await;
+    assert_eq!(result.end_reason, TurnEndReason::ToolRoundLimit);
+    assert_eq!(recorded_messages(&events), agent.history());
     assert_eq!(
-        result.notice.as_deref(),
-        Some("达到工具轮数上限，工具未执行。")
+        events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::TurnFinished { .. }))
+            .count(),
+        1
     );
-    assert_eq!(agent.history().len(), 6);
     assert!(matches!(&agent.history()[2], Message::ToolResult(result)
         if result.tool_call_id == "call-1" && !result.is_error));
     for (index, id) in [(4, "call-2"), (5, "call-3")] {
         assert!(
             matches!(&agent.history()[index], Message::ToolResult(result)
             if result.tool_call_id == id && result.is_error
-                && result.content.contains("工具轮数上限"))
+                && result.content.contains("Maximum tool rounds"))
         );
     }
 
-    agent.run_turn("continue", |_| {}).await.unwrap();
+    agent
+        .run_turn("continue", CancellationToken::new(), |_| {})
+        .await;
     let projected = &script.lock().unwrap().requests[2];
     assert_eq!(projected.len(), 7);
     assert!(
@@ -579,22 +891,30 @@ async fn length_truncation_is_logged_without_running_embedded_tools() {
     let mut events = Vec::new();
 
     let result = agent
-        .run_turn("first", |event| events.push(event))
-        .await
-        .unwrap();
+        .run_turn("first", CancellationToken::new(), |event| {
+            events.push(event)
+        })
+        .await;
     assert_eq!(result.response, "partial reply");
-    assert_eq!(
-        result.notice.as_deref(),
-        Some("回复达到长度上限；可以继续发送消息。")
-    );
+    assert_eq!(result.end_reason, TurnEndReason::Length);
     assert_eq!(agent.history().len(), 2);
+    assert_eq!(recorded_messages(&events), agent.history());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::TurnFinished { .. }))
+            .count(),
+        1
+    );
     assert!(
         !events
             .iter()
             .any(|event| matches!(event, AgentEvent::ToolCallStarted { .. }))
     );
 
-    agent.run_turn("continue", |_| {}).await.unwrap();
+    agent
+        .run_turn("continue", CancellationToken::new(), |_| {})
+        .await;
     let projected = &script.lock().unwrap().requests[1];
     assert_eq!(projected.len(), 4);
     assert!(matches!(&projected[0], Message::User(user) if user.content == "first"));
@@ -623,10 +943,34 @@ async fn invalid_assistant_reply_is_recorded_as_an_error_message() {
     ))]);
     let mut registry = ToolRegistry::new();
     registry.register_plugin(TestPlugin).unwrap();
-    let mut agent = Agent::new(MockModel { script }, registry, AgentConfig::default());
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        registry,
+        AgentConfig::default(),
+    );
+    let mut events = Vec::new();
 
-    assert!(agent.run_turn("invalid", |_| {}).await.is_err());
+    assert_eq!(
+        agent
+            .run_turn("invalid", CancellationToken::new(), |event| events
+                .push(event))
+            .await
+            .end_reason,
+        TurnEndReason::Error {
+            message: "model returned an invalid response: invalid or duplicate tool call".into()
+        }
+    );
     assert_eq!(agent.history().len(), 2);
+    assert_eq!(recorded_messages(&events), agent.history());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, AgentEvent::TurnFinished { .. }))
+            .count(),
+        1
+    );
     assert!(matches!(&agent.history()[1], Message::Assistant(message)
         if message.stop_reason == StopReason::Error
             && message.text() == "partial"

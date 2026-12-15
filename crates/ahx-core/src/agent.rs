@@ -1,19 +1,11 @@
 use crate::{
     AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, Message, Model, ModelError,
     SessionId, StopReason, ToolCall, ToolContext, ToolError, ToolRegistry, ToolResultMessage,
-    TurnResult, Usage, UserMessage,
+    TurnEndReason, TurnResult, Usage, UserMessage,
 };
 use std::collections::HashSet;
 use std::time::Instant;
-use thiserror::Error;
-
-#[derive(Debug, Error)]
-pub enum AgentError {
-    #[error("input is empty")]
-    EmptyInput,
-    #[error(transparent)]
-    Model(#[from] ModelError),
-}
+use tokio_util::sync::CancellationToken;
 
 pub struct Agent {
     model: Box<dyn Model>,
@@ -71,19 +63,31 @@ impl Agent {
         self.session_id = SessionId::new_v4();
     }
 
-    /// 取消时丢弃 future。已执行工具的外部副作用不在会话事务内。
+    /// 追加所有完成的消息；取消只停止等待，不回滚日志或工具副作用。
     pub async fn run_turn(
         &mut self,
         input: &str,
+        cancellation: CancellationToken,
         mut emit: impl FnMut(AgentEvent) + Send,
-    ) -> Result<TurnResult, AgentError> {
-        if input.trim().is_empty() {
-            return Err(AgentError::EmptyInput);
-        }
-        self.history.push(Message::User(UserMessage {
-            content: input.to_owned(),
-        }));
+    ) -> TurnResult {
         let mut usage = Usage::default();
+        if input.trim().is_empty() {
+            return finish_turn(
+                String::new(),
+                usage,
+                0,
+                TurnEndReason::Error {
+                    message: "input is empty".into(),
+                },
+                &mut emit,
+            );
+        }
+        self.append_message(
+            Message::User(UserMessage {
+                content: input.to_owned(),
+            }),
+            &mut emit,
+        );
 
         for round in 0..=self.config.max_tool_rounds {
             emit(AgentEvent::ModelThinking { round: round + 1 });
@@ -95,21 +99,45 @@ impl Agent {
                 temperature: self.config.temperature,
             };
             let mut streamed_text = String::new();
-            let response = self
-                .model
-                .complete(request, &mut |text| {
-                    streamed_text.push_str(text);
-                    emit(AgentEvent::TextDelta(text.to_owned()));
-                })
-                .await;
+            let mut on_text = |text: &str| {
+                streamed_text.push_str(text);
+                emit(AgentEvent::TextDelta(text.to_owned()));
+            };
+            let response = tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => None,
+                response = self.model.complete(request, &mut on_text) => Some(response),
+            };
+            let Some(response) = response else {
+                self.append_message(
+                    Message::Assistant(aborted_assistant(streamed_text.clone())),
+                    &mut emit,
+                );
+                return finish_turn(
+                    streamed_text,
+                    usage,
+                    round + 1,
+                    TurnEndReason::Interrupted,
+                    &mut emit,
+                );
+            };
             let mut message = match response {
                 Ok(message) => message,
                 Err(error) => {
-                    self.history.push(Message::Assistant(error_assistant(
-                        streamed_text,
-                        error.to_string(),
-                    )));
-                    return Err(error.into());
+                    let error_text = error.to_string();
+                    self.append_message(
+                        Message::Assistant(error_assistant(streamed_text, error_text.clone())),
+                        &mut emit,
+                    );
+                    return finish_turn(
+                        String::new(),
+                        usage,
+                        round + 1,
+                        TurnEndReason::Error {
+                            message: error_text,
+                        },
+                        &mut emit,
+                    );
                 }
             };
 
@@ -118,85 +146,149 @@ impl Agent {
                     .error_message
                     .clone()
                     .unwrap_or_else(|| "assistant message stopped with an error".into());
-                if streamed_text.is_empty() {
-                    let text = message.text();
-                    if !text.is_empty() {
-                        emit(AgentEvent::TextDelta(text));
-                    }
-                }
                 message.error_message = Some(error.clone());
-                self.history.push(Message::Assistant(message));
-                return Err(ModelError::Response(error).into());
+                let text = message.text();
+                self.append_message(Message::Assistant(message), &mut emit);
+                return finish_turn(
+                    text,
+                    usage,
+                    round + 1,
+                    TurnEndReason::Error { message: error },
+                    &mut emit,
+                );
             }
             if let Err(error) = validate(&message) {
-                if streamed_text.is_empty() {
-                    let text = message.text();
-                    if !text.is_empty() {
-                        emit(AgentEvent::TextDelta(text));
-                    }
-                }
+                let error_text = error.to_string();
                 message.stop_reason = StopReason::Error;
-                message.error_message = Some(error.to_string());
-                self.history.push(Message::Assistant(message));
-                return Err(error.into());
+                message.error_message = Some(error_text.clone());
+                let text = message.text();
+                self.append_message(Message::Assistant(message), &mut emit);
+                return finish_turn(
+                    text,
+                    usage,
+                    round + 1,
+                    TurnEndReason::Error {
+                        message: error_text,
+                    },
+                    &mut emit,
+                );
             }
 
-            let text = message.text();
-            if !text.is_empty() {
-                emit(AgentEvent::AssistantMessage {
-                    content: text.clone(),
-                });
-            }
             usage.input += message.usage.input;
             usage.output += message.usage.output;
             usage.total_tokens += message.usage.total_tokens;
+            let text = message.text();
             let stop_reason = message.stop_reason;
             let calls: Vec<_> = message.tool_calls().cloned().collect();
-            self.history.push(Message::Assistant(message));
+            self.append_message(Message::Assistant(message), &mut emit);
 
             if stop_reason == StopReason::Length {
-                return Ok(TurnResult {
-                    response: text,
-                    usage,
-                    rounds: round + 1,
-                    notice: Some("回复达到长度上限；可以继续发送消息。".into()),
-                });
+                return finish_turn(text, usage, round + 1, TurnEndReason::Length, &mut emit);
             }
             if calls.is_empty() {
-                return Ok(TurnResult {
-                    response: text,
-                    usage,
-                    rounds: round + 1,
-                    notice: None,
-                });
+                return finish_turn(text, usage, round + 1, TurnEndReason::Completed, &mut emit);
             }
             if round == self.config.max_tool_rounds {
-                let reason = "达到工具轮数上限，工具未执行。";
                 for call in &calls {
-                    let result = self.reject_tool_call(call, reason, &mut emit);
-                    self.history.push(Message::ToolResult(result));
+                    self.reject_tool_call(
+                        call,
+                        "Maximum tool rounds reached; tool call was not executed.",
+                        true,
+                        false,
+                        &mut emit,
+                    );
                 }
-                return Ok(TurnResult {
-                    response: text,
+                return finish_turn(
+                    text,
                     usage,
-                    rounds: round + 1,
-                    notice: Some(reason.into()),
-                });
+                    round + 1,
+                    TurnEndReason::ToolRoundLimit,
+                    &mut emit,
+                );
             }
 
-            for call in &calls {
-                let result = self.execute(call, &mut emit).await;
-                self.history.push(Message::ToolResult(result));
+            for (index, call) in calls.iter().enumerate() {
+                if cancellation.is_cancelled() {
+                    for pending in &calls[index..] {
+                        self.reject_tool_call(
+                            pending,
+                            "Tool execution cancelled.",
+                            true,
+                            true,
+                            &mut emit,
+                        );
+                    }
+                    return finish_turn(
+                        text,
+                        usage,
+                        round + 1,
+                        TurnEndReason::Interrupted,
+                        &mut emit,
+                    );
+                }
+                match self.execute(call, &cancellation, &mut emit).await {
+                    Some((result, duration_ms)) => {
+                        let cancelled = cancellation.is_cancelled();
+                        self.append_message(Message::ToolResult(result.clone()), &mut emit);
+                        emit(AgentEvent::ToolCallFinished {
+                            call_id: result.tool_call_id.clone(),
+                            duration_ms,
+                            cancelled: false,
+                        });
+                        if cancelled {
+                            for pending in &calls[index + 1..] {
+                                self.reject_tool_call(
+                                    pending,
+                                    "Tool execution cancelled.",
+                                    true,
+                                    true,
+                                    &mut emit,
+                                );
+                            }
+                            return finish_turn(
+                                text,
+                                usage,
+                                round + 1,
+                                TurnEndReason::Interrupted,
+                                &mut emit,
+                            );
+                        }
+                    }
+                    None => {
+                        for (pending_index, pending) in calls[index..].iter().enumerate() {
+                            self.reject_tool_call(
+                                pending,
+                                "Tool execution cancelled.",
+                                pending_index > 0,
+                                true,
+                                &mut emit,
+                            );
+                        }
+                        return finish_turn(
+                            text,
+                            usage,
+                            round + 1,
+                            TurnEndReason::Interrupted,
+                            &mut emit,
+                        );
+                    }
+                }
             }
         }
         unreachable!("the final model request handles the round limit")
     }
 
+    fn append_message(&mut self, message: Message, emit: &mut impl FnMut(AgentEvent)) {
+        self.history.push(message.clone());
+        emit(AgentEvent::MessageAdded { message });
+    }
+
     async fn execute(
         &self,
         call: &ToolCall,
+        cancellation: &CancellationToken,
         emit: &mut impl FnMut(AgentEvent),
-    ) -> ToolResultMessage {
+    ) -> Option<(ToolResultMessage, u128)> {
         emit(AgentEvent::ToolCallStarted {
             call_id: call.id.clone(),
             name: call.name.clone(),
@@ -207,14 +299,20 @@ impl Agent {
             session_id: self.session_id,
             working_dir: self.config.working_dir.clone(),
         };
-        let result = match self.tools.get(&call.name) {
-            Some(tool) => tool.execute(call.arguments.clone(), context).await,
-            None => Err(ToolError::InvalidInput(format!(
-                "unknown tool '{}'",
-                call.name
-            ))),
-        };
-        let result = match result {
+        let response = tokio::select! {
+            biased;
+            response = async {
+                match self.tools.get(&call.name) {
+                    Some(tool) => tool.execute(call.arguments.clone(), context).await,
+                    None => Err(ToolError::InvalidInput(format!(
+                        "unknown tool '{}'",
+                        call.name
+                    ))),
+                }
+            } => Some(response),
+            _ = cancellation.cancelled() => None,
+        }?;
+        let result = match response {
             Ok(output) => ToolResultMessage {
                 tool_call_id: call.id.clone(),
                 tool_name: call.name.clone(),
@@ -230,46 +328,72 @@ impl Agent {
                 is_error: true,
             },
         };
-        self.emit_tool_result(&result, started.elapsed().as_millis(), emit);
-        result
+        Some((result, started.elapsed().as_millis()))
     }
 
     fn reject_tool_call(
-        &self,
+        &mut self,
         call: &ToolCall,
         reason: &str,
-        emit: &mut impl FnMut(AgentEvent),
-    ) -> ToolResultMessage {
-        emit(AgentEvent::ToolCallStarted {
-            call_id: call.id.clone(),
-            name: call.name.clone(),
-            arguments: call.arguments.clone(),
-        });
-        let result = ToolResultMessage {
-            tool_call_id: call.id.clone(),
-            tool_name: call.name.clone(),
-            content: reason.into(),
-            details: None,
-            is_error: true,
-        };
-        self.emit_tool_result(&result, 0, emit);
-        result
-    }
-
-    fn emit_tool_result(
-        &self,
-        result: &ToolResultMessage,
-        duration_ms: u128,
+        emit_start: bool,
+        cancelled: bool,
         emit: &mut impl FnMut(AgentEvent),
     ) {
+        if emit_start {
+            emit(AgentEvent::ToolCallStarted {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+            });
+        }
+        self.append_message(
+            Message::ToolResult(ToolResultMessage {
+                tool_call_id: call.id.clone(),
+                tool_name: call.name.clone(),
+                content: reason.into(),
+                details: None,
+                is_error: true,
+            }),
+            emit,
+        );
         emit(AgentEvent::ToolCallFinished {
-            call_id: result.tool_call_id.clone(),
-            name: result.tool_name.clone(),
-            content: result.content.clone(),
-            details: result.details.clone(),
-            success: !result.is_error,
-            duration_ms,
+            call_id: call.id.clone(),
+            duration_ms: 0,
+            cancelled,
         });
+    }
+}
+
+fn finish_turn(
+    response: String,
+    usage: Usage,
+    rounds: usize,
+    reason: TurnEndReason,
+    emit: &mut impl FnMut(AgentEvent),
+) -> TurnResult {
+    emit(AgentEvent::TurnFinished {
+        reason: reason.clone(),
+        usage: usage.clone(),
+        rounds,
+    });
+    TurnResult {
+        response,
+        usage,
+        rounds,
+        end_reason: reason,
+    }
+}
+
+fn aborted_assistant(content: String) -> AssistantMessage {
+    AssistantMessage {
+        content: if content.is_empty() {
+            Vec::new()
+        } else {
+            vec![crate::ContentBlock::Text { text: content }]
+        },
+        usage: Usage::default(),
+        stop_reason: StopReason::Aborted,
+        error_message: None,
     }
 }
 
