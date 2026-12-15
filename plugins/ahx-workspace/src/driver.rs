@@ -1,11 +1,40 @@
 use cap_std::{ambient_authority, fs::Dir};
 use cap_tempfile::TempFile;
-use serde_json::{Value, json};
 use std::io::{self, Error, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 const MAX_FILE: u64 = 1024 * 1024;
 const PAGE: usize = 16_384;
+
+pub(super) struct ListResult {
+    pub(super) path: String,
+    pub(super) entries: Vec<String>,
+    pub(super) truncated: bool,
+}
+
+pub(super) struct ReadResult {
+    pub(super) path: String,
+    pub(super) content: String,
+    pub(super) offset: usize,
+    pub(super) total_chars: usize,
+    pub(super) next_offset: Option<usize>,
+}
+
+pub(super) struct SearchResult {
+    pub(super) matches: Vec<SearchMatch>,
+    pub(super) truncated: bool,
+}
+
+pub(super) struct SearchMatch {
+    pub(super) path: String,
+    pub(super) line: usize,
+    pub(super) text: String,
+}
+
+pub(super) struct WriteResult {
+    pub(super) path: String,
+    pub(super) bytes: usize,
+}
 
 pub(super) struct Workspace {
     dir: Dir,
@@ -54,7 +83,7 @@ impl Workspace {
         Ok(())
     }
 
-    pub(super) fn list(&self, path: &Path) -> io::Result<Value> {
+    pub(super) fn list(&self, path: &Path) -> io::Result<ListResult> {
         self.check(path)?;
         let mut entries = Vec::new();
         let mut truncated = false;
@@ -73,7 +102,11 @@ impl Workspace {
             entries.push(format!("{}{suffix}", name.to_string_lossy()));
         }
         entries.sort();
-        Ok(json!({"path": path, "entries": entries, "truncated": truncated}))
+        Ok(ListResult {
+            path: path.to_string_lossy().into_owned(),
+            entries,
+            truncated,
+        })
     }
 
     fn text(&self, path: &Path) -> io::Result<String> {
@@ -98,16 +131,23 @@ impl Workspace {
         Ok(text)
     }
 
-    pub(super) fn read(&self, path: &Path, offset: usize) -> io::Result<Value> {
+    pub(super) fn read(&self, path: &Path, offset: usize) -> io::Result<ReadResult> {
         self.check(path)?;
         let text = self.text(path)?;
+        let total_chars = text.chars().count();
         let mut chars = text.chars().skip(offset);
         let content: String = chars.by_ref().take(PAGE).collect();
         let next = chars.next().map(|_| offset + PAGE);
-        Ok(json!({"path": path, "content": content, "next_offset": next}))
+        Ok(ReadResult {
+            path: path.to_string_lossy().into_owned(),
+            content,
+            offset,
+            total_chars,
+            next_offset: next,
+        })
     }
 
-    pub(super) fn write(&self, path: &Path, content: &str) -> io::Result<Value> {
+    pub(super) fn write(&self, path: &Path, content: &str) -> io::Result<WriteResult> {
         self.check(path)?;
         let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
         if content.len() as u64 > MAX_FILE || content.contains('\0') {
@@ -142,7 +182,10 @@ impl Workspace {
         }
         file.write_all(content.as_bytes())?;
         file.replace(name)?;
-        Ok(json!({"path": path, "bytes": content.len()}))
+        Ok(WriteResult {
+            path: path.to_string_lossy().into_owned(),
+            bytes: content.len(),
+        })
     }
 
     pub(super) fn search(
@@ -151,7 +194,7 @@ impl Workspace {
         query: &str,
         sensitive: bool,
         max: usize,
-    ) -> io::Result<Value> {
+    ) -> io::Result<SearchResult> {
         self.check(root)?;
         let lower = query.to_lowercase();
         let mut stack = vec![root.to_owned()];
@@ -188,13 +231,17 @@ impl Workspace {
                                 truncated = true;
                                 break 'scan;
                             }
-                            matches.push(json!({"path": path.to_string_lossy(), "line": line + 1, "text": value.chars().take(240).collect::<String>()}));
+                            matches.push(SearchMatch {
+                                path: path.to_string_lossy().into_owned(),
+                                line: line + 1,
+                                text: value.chars().take(240).collect(),
+                            });
                         }
                     }
                 }
             }
         }
-        Ok(json!({"matches": matches, "truncated": truncated}))
+        Ok(SearchResult { matches, truncated })
     }
 }
 

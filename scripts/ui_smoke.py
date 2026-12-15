@@ -37,8 +37,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         if messages[-1]["role"] != "tool":
             choice = {"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "smoke-1", "type": "function", "function": {"name": "read", "arguments": json.dumps({"path": "README.md"})}}]}, "finish_reason": "tool_calls"}
         else:
-            result = json.loads(messages[-1]["content"])
-            assert result["content"] == "sandbox fixture"
+            assert messages[-1]["content"] == "sandbox fixture"
             choice = {"index": 0, "delta": {"content": "## UI smoke\n\n你好，界面已就绪。"}, "finish_reason": "stop"}
         try:
             # 每次响应 7 个 token：顶栏的累计数只在一轮结束时更新，可以拿来判断本轮已结束。

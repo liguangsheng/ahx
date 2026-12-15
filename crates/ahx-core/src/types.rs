@@ -157,7 +157,8 @@ pub enum AgentEvent {
     ToolCallFinished {
         call_id: String,
         name: String,
-        output: String,
+        content: String,
+        details: Option<Value>,
         success: bool,
         duration_ms: u128,
     },

@@ -60,16 +60,18 @@ fn tool_status_uses_call_id_not_tool_name() {
             arguments: json!({"path":"README.md"}),
         });
     }
+    let file_text = "{\"content\":\"this is the complete file\"}\nquoted: \"text\"\\path";
     app.apply_event(AgentEvent::ToolCallFinished {
         call_id: "one".into(),
         name: "read".into(),
-        output: json!({"content":"ok"}).to_string(),
+        content: file_text.into(),
+        details: Some(json!({"content":"a separate structured value"})),
         success: true,
         duration_ms: 10,
     });
     assert!(app.tool_states[0].status == ToolStatus::Done);
     assert!(app.tool_states[1].status == ToolStatus::Running);
-    assert_eq!(app.lines[0].text, "ok");
+    assert_eq!(app.lines[0].text, file_text);
     assert_eq!(app.lines.len(), 2);
 }
 

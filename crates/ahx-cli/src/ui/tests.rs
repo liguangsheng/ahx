@@ -106,7 +106,8 @@ fn conversation(app: &mut App) {
     app.apply_event(AgentEvent::ToolCallFinished {
         call_id: "call-1".into(),
         name: "read".into(),
-        output: json!({"content":"# AHX\n\nA small agent workspace."}).to_string(),
+        content: "# AHX\n\nA small agent workspace.".into(),
+        details: Some(json!({"path":"README.md"})),
         success: true,
         duration_ms: 12,
     });

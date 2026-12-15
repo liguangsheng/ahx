@@ -1,7 +1,7 @@
 use ahx_core::{
     Agent, AgentConfig, AgentEvent, ChatMessage, CompletionRequest, CompletionResponse, Model,
     ModelError, Plugin, PluginManifest, RegistryError, TextSink, Tool, ToolCall, ToolContext,
-    ToolDefinition, ToolError, ToolRegistry, async_trait,
+    ToolDefinition, ToolError, ToolOutput, ToolRegistry, async_trait,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -54,8 +54,12 @@ impl Tool for EchoTool {
         }
     }
 
-    async fn execute(&self, input: Value, _: ToolContext) -> Result<Value, ToolError> {
-        Ok(json!({"echo": input["value"]}))
+    async fn execute(&self, input: Value, _: ToolContext) -> Result<ToolOutput, ToolError> {
+        let content = input["value"].as_str().unwrap_or_default().to_owned();
+        Ok(ToolOutput {
+            content: format!("echo: {content}"),
+            details: Some(json!({"echo": content})),
+        })
     }
 }
 
@@ -108,8 +112,11 @@ impl Tool for Named {
         }
     }
 
-    async fn execute(&self, _: Value, _: ToolContext) -> Result<Value, ToolError> {
-        Ok(json!({"tool": self.0}))
+    async fn execute(&self, _: Value, _: ToolContext) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput {
+            content: self.0.into(),
+            details: Some(json!({"tool": self.0})),
+        })
     }
 }
 
@@ -189,26 +196,38 @@ async fn unselected_tool_is_not_offered_and_calls_fail_as_unknown() {
         .unwrap();
 
     assert_eq!(script.lock().unwrap().offered[0], ["read"]);
-    let failure = events.iter().find_map(|event| match event {
-        AgentEvent::ToolCallFinished {
-            success: false,
-            output,
-            ..
-        } => Some(output.clone()),
-        _ => None,
-    });
-    assert!(failure.unwrap().contains("unknown tool 'write'"));
+    let failure = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::ToolCallFinished {
+                success: false,
+                content,
+                details,
+                ..
+            } => {
+                assert!(details.is_none());
+                Some(content.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(failure.contains("unknown tool 'write'"));
+    assert!(!failure.starts_with('{'));
+    assert!(!failure.contains("\"error\""));
+    let script = script.lock().unwrap();
+    assert_eq!(script.requests[1].last().unwrap().content, failure);
 }
 
 #[tokio::test]
 async fn tool_round_is_committed_in_order() {
+    const INPUT: &str = "line 1\n\"quoted\"\\path";
     let script = scripted(vec![
         Ok(response(
             "",
             vec![ToolCall {
                 id: "call-1".into(),
                 name: "echo".into(),
-                arguments: json!({"value":"ok"}),
+                arguments: json!({"value":INPUT}),
             }],
         )),
         Ok(response("finished", vec![])),
@@ -231,13 +250,24 @@ async fn tool_round_is_committed_in_order() {
     assert_eq!(result.response, "finished");
     assert_eq!(result.rounds, 2);
     assert_eq!(agent.history().len(), 4);
-    assert!(
-        events
-            .iter()
-            .any(|event| matches!(event, AgentEvent::ToolCallFinished { success: true, .. }))
-    );
+    let success = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::ToolCallFinished {
+                success: true,
+                content,
+                details,
+                ..
+            } => Some((content.clone(), details.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(success.0, format!("echo: {INPUT}"));
+    assert_eq!(success.1, Some(json!({"echo":INPUT})));
+    let script = script.lock().unwrap();
+    assert_eq!(script.requests[1].last().unwrap().content, success.0);
     assert_eq!(
-        script.lock().unwrap().requests[1].last().unwrap().role,
+        script.requests[1].last().unwrap().role,
         ahx_core::Role::Tool
     );
 }

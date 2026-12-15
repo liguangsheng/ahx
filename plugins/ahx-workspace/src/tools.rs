@@ -1,5 +1,5 @@
-use crate::driver::Workspace;
-use ahx_core::{Tool, ToolContext, ToolDefinition, ToolError, async_trait};
+use crate::driver::{ListResult, ReadResult, SearchResult, Workspace, WriteResult};
+use ahx_core::{Tool, ToolContext, ToolDefinition, ToolError, ToolOutput, async_trait};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{io, path::PathBuf, sync::Arc};
@@ -55,7 +55,7 @@ struct Write {
 }
 
 fn parse<T: DeserializeOwned>(input: Value) -> Result<T, ToolError> {
-    serde_json::from_value(input).map_err(|e| ToolError::InvalidInput(e.to_string()))
+    serde_json::from_value(input).map_err(|error| ToolError::InvalidInput(error.to_string()))
 }
 
 #[async_trait]
@@ -71,7 +71,7 @@ impl Tool for FileTool {
             ),
             Action::Read => (
                 "read",
-                "Read a UTF-8 file (up to 1 MiB). Pass next_offset as offset to continue.",
+                "Read a UTF-8 file (up to 1 MiB). Output shows file text directly; pass offset from the continuation hint to read more.",
                 json!({"path":path, "offset":{"type":"integer", "minimum":0}}),
                 json!(["path"]),
             ),
@@ -97,51 +97,142 @@ impl Tool for FileTool {
         }
     }
 
-    async fn execute(&self, input: Value, _: ToolContext) -> Result<Value, ToolError> {
+    async fn execute(&self, input: Value, _: ToolContext) -> Result<ToolOutput, ToolError> {
         let workspace = Arc::clone(&self.workspace);
         let action = self.action;
-        tokio::task::spawn_blocking(move || {
-            match action {
-                Action::List => {
-                    let List { path } = parse(input)?;
-                    workspace.list(&path.unwrap_or_else(|| ".".into()))
+        tokio::task::spawn_blocking(move || match action {
+            Action::List => {
+                let List { path } = parse(input)?;
+                workspace
+                    .list(&path.unwrap_or_else(|| ".".into()))
+                    .map(list_output)
+                    .map_err(tool_error)
+            }
+            Action::Read => {
+                let Read { path, offset } = parse(input)?;
+                workspace
+                    .read(&path, offset)
+                    .map(read_output)
+                    .map_err(tool_error)
+            }
+            Action::Search => {
+                let Search {
+                    path,
+                    query,
+                    case_sensitive,
+                    max_results,
+                } = parse(input)?;
+                let max = max_results.unwrap_or(40);
+                if query.is_empty() || !(1..=100).contains(&max) {
+                    return Err(ToolError::InvalidInput(
+                        "expected a query and max_results in 1..=100".into(),
+                    ));
                 }
-                Action::Read => {
-                    let Read { path, offset } = parse(input)?;
-                    workspace.read(&path, offset)
-                }
-                Action::Search => {
-                    let Search {
-                        path,
-                        query,
-                        case_sensitive,
-                        max_results,
-                    } = parse(input)?;
-                    let max = max_results.unwrap_or(40);
-                    if query.is_empty() || !(1..=100).contains(&max) {
-                        return Err(ToolError::InvalidInput(
-                            "expected a query and max_results in 1..=100".into(),
-                        ));
-                    }
-                    workspace.search(
+                workspace
+                    .search(
                         &path.unwrap_or_else(|| ".".into()),
                         &query,
                         case_sensitive,
                         max,
                     )
-                }
-                Action::Write => {
-                    let Write { path, content } = parse(input)?;
-                    workspace.write(&path, &content)
-                }
+                    .map(search_output)
+                    .map_err(tool_error)
             }
-            .map_err(|error| match error.kind() {
-                io::ErrorKind::PermissionDenied => ToolError::PermissionDenied(error.to_string()),
-                io::ErrorKind::InvalidInput => ToolError::InvalidInput(error.to_string()),
-                _ => ToolError::Failed(error.to_string()),
-            })
+            Action::Write => {
+                let Write { path, content } = parse(input)?;
+                workspace
+                    .write(&path, &content)
+                    .map(write_output)
+                    .map_err(tool_error)
+            }
         })
         .await
-        .map_err(|e| ToolError::Failed(e.to_string()))?
+        .map_err(|error| ToolError::Failed(error.to_string()))?
+    }
+}
+
+fn tool_error(error: io::Error) -> ToolError {
+    match error.kind() {
+        io::ErrorKind::PermissionDenied => ToolError::PermissionDenied(error.to_string()),
+        io::ErrorKind::InvalidInput => ToolError::InvalidInput(error.to_string()),
+        _ => ToolError::Failed(error.to_string()),
+    }
+}
+
+fn list_output(result: ListResult) -> ToolOutput {
+    let mut content = result.entries.join("\n");
+    if content.is_empty() {
+        content.push_str("(directory is empty)");
+    }
+    if result.truncated {
+        content.push_str("\n\n[Listing truncated after 256 entries.]");
+    }
+    ToolOutput {
+        content,
+        details: Some(json!({
+            "path": result.path,
+            "entries": result.entries,
+            "truncated": result.truncated,
+        })),
+    }
+}
+
+fn read_output(result: ReadResult) -> ToolOutput {
+    let mut content = result.content.clone();
+    if let Some(next_offset) = result.next_offset {
+        content.push_str(&format!(
+            "\n\n[Showing characters {}-{} of {}. Use offset={} to continue.]",
+            result.offset + 1,
+            result.offset + result.content.chars().count(),
+            result.total_chars,
+            next_offset,
+        ));
+    }
+    ToolOutput {
+        content,
+        details: Some(json!({
+            "path": result.path,
+            "content": result.content,
+            "offset": result.offset,
+            "total_chars": result.total_chars,
+            "next_offset": result.next_offset,
+        })),
+    }
+}
+
+fn search_output(result: SearchResult) -> ToolOutput {
+    let mut content = result
+        .matches
+        .iter()
+        .map(|item| format!("{}:{}: {}", item.path, item.line, item.text))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if content.is_empty() {
+        content.push_str(if result.truncated {
+            "No matches found before search was truncated."
+        } else {
+            "No matches found."
+        });
+    } else if result.truncated {
+        content
+            .push_str("\n\n[Search results truncated; narrow the search or increase max_results.]");
+    }
+    ToolOutput {
+        content,
+        details: Some(json!({
+            "matches": result.matches.iter().map(|item| json!({
+                "path": item.path,
+                "line": item.line,
+                "text": item.text,
+            })).collect::<Vec<_>>(),
+            "truncated": result.truncated,
+        })),
+    }
+}
+
+fn write_output(result: WriteResult) -> ToolOutput {
+    ToolOutput {
+        content: format!("Wrote {} ({} bytes).", result.path, result.bytes),
+        details: Some(json!({"path": result.path, "bytes": result.bytes})),
     }
 }

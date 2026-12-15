@@ -21,11 +21,19 @@ pub enum ToolError {
     Failed(String),
 }
 
+#[derive(Clone, Debug)]
+pub struct ToolOutput {
+    /// 作为 tool 消息原样交给模型，并显示在展开的工具卡片中。
+    pub content: String,
+    /// 可选的结构化结果，只随事件提供给宿主界面，不发给模型。
+    pub details: Option<Value>,
+}
+
 #[async_trait]
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
 
-    async fn execute(&self, input: Value, context: ToolContext) -> Result<Value, ToolError>;
+    async fn execute(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError>;
 }
 
 pub trait Plugin: Send + Sync {

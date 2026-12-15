@@ -72,7 +72,7 @@ impl App {
             }
             AgentEvent::ToolCallFinished {
                 call_id,
-                output,
+                content,
                 success,
                 duration_ms,
                 ..
@@ -91,17 +91,7 @@ impl App {
                     .rev()
                     .find(|line| line.tool_id.as_ref() == Some(&call_id))
                 {
-                    let value = serde_json::from_str::<serde_json::Value>(&output).ok();
-                    let preview = value
-                        .as_ref()
-                        .and_then(|v| v["content"].as_str())
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| {
-                            value.map_or(output, |v| {
-                                serde_json::to_string_pretty(&v).unwrap_or_default()
-                            })
-                        });
-                    line.text = preview;
+                    line.text = content;
                     line.rendered = None;
                 }
             }

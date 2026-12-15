@@ -2,7 +2,6 @@ use crate::{
     AgentConfig, AgentEvent, ChatMessage, CompletionRequest, Model, ModelError, Role, SessionId,
     ToolCall, ToolContext, ToolError, ToolRegistry, TurnResult, Usage,
 };
-use serde_json::json;
 use std::collections::HashSet;
 use std::time::Instant;
 use thiserror::Error;
@@ -159,17 +158,20 @@ impl Agent {
             ))),
         };
         let success = result.is_ok();
-        let output = result
-            .unwrap_or_else(|e| json!({"error": e.to_string()}))
-            .to_string();
+        let (content, details) = match result {
+            Ok(output) => (output.content, output.details),
+            // 工具失败由 success 标识，模型拿到的是错误文本本身，不包 JSON。
+            Err(error) => (error.to_string(), None),
+        };
         emit(AgentEvent::ToolCallFinished {
             call_id: call.id.clone(),
             name: call.name.clone(),
-            output: output.clone(),
+            content: content.clone(),
+            details,
             success,
             duration_ms: started.elapsed().as_millis(),
         });
-        ChatMessage::tool(&call.id, &call.name, output)
+        ChatMessage::tool(&call.id, &call.name, content)
     }
 }
 
