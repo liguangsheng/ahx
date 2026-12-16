@@ -137,8 +137,8 @@ pub(super) fn help(frame: &mut Frame, app: &App) {
     let screen = frame.area();
     // 边框两行、空行、命令行。
     let command_lines = [
-        "/model /thinking /resume /new /session /name",
-        "/plugins /motion /quit",
+        "/model /thinking /compact /resume",
+        "/new /session /name /plugins /motion /quit",
     ];
     let height =
         (KEYS.len() as u16 + command_lines.len() as u16 + 3).min(screen.height.saturating_sub(2));

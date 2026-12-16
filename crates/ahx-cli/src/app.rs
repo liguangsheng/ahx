@@ -38,6 +38,7 @@ pub(crate) enum LineKind {
     Tool,
     Bash,
     System,
+    Compaction,
     Thinking,
     Error,
 }
@@ -208,6 +209,8 @@ pub(crate) struct App {
     pub(crate) session_enabled: bool,
     pub(crate) resume_on_start: bool,
     pub(crate) session_picker: Option<SessionPicker>,
+    pub(crate) compacting: bool,
+    pub(super) run_active: bool,
     pub(crate) bash_line: Option<usize>,
     bash_task: Option<JoinHandle<()>>,
     bash_cancel: Option<CancellationToken>,
@@ -276,6 +279,8 @@ impl App {
             session_enabled: true,
             resume_on_start: false,
             session_picker: None,
+            compacting: false,
+            run_active: false,
             bash_line: None,
             bash_task: None,
             bash_cancel: None,
@@ -383,6 +388,8 @@ impl App {
                 self.finish();
                 self.outcome = Outcome::Failed;
                 self.push(LineKind::Error, "ERROR", format!("请求任务异常：{error}"));
+            } else if self.busy {
+                self.finish();
             }
             self.flush_pending_bash().await;
             return true;

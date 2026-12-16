@@ -4,6 +4,37 @@ use anyhow::Result;
 use serde_json::Value;
 
 impl App {
+    pub(crate) async fn start_compaction(&mut self, instructions: Option<String>) {
+        if self.compacting {
+            self.notify("Compaction already in progress");
+            return;
+        }
+        if self.busy || self.turn_task.is_some() {
+            self.cancel_turn().await;
+        }
+        let cancellation = CancellationToken::new();
+        self.cancel_token = Some(cancellation.clone());
+        self.busy = true;
+        self.compacting = true;
+        self.turn_started = Some(self.motion.now);
+        let agent = Arc::clone(&self.agent);
+        let sender = self.event_tx.clone();
+        self.turn_task = Some(tokio::spawn(async move {
+            let mut agent = agent.lock().await;
+            let _ = agent
+                .compact(instructions.as_deref(), cancellation, |event| {
+                    let _ = sender.send(event);
+                })
+                .await;
+        }));
+    }
+
+    pub(crate) fn push_compaction(&mut self, summary: &str, tokens_before: u64) {
+        let index = self.push(LineKind::Compaction, "COMPACTION", summary.to_owned());
+        self.lines[index].details =
+            Some(serde_json::json!({"tokensBefore":tokens_before,"compaction":true}));
+    }
+
     pub(crate) fn open_resume_picker(&mut self) {
         let startup = self.resume_on_start;
         self.resume_on_start = false;
@@ -198,8 +229,13 @@ impl App {
             .as_ref()
             .map(|name| format!("Name: {name}\n"))
             .unwrap_or_default();
+        let tokens = if agent.context_usage().unknown {
+            format!("?/{window}")
+        } else {
+            format!("{used}/{window}")
+        };
         format!(
-            "Session Info\n\n{name}File: {}\nID: {}\nMessages: {}\nTokens: {used}/{window}",
+            "Session Info\n\n{name}File: {}\nID: {}\nMessages: {}\nTokens: {tokens}",
             self.session_path
                 .as_ref()
                 .map_or_else(|| "In-memory".into(), |path| path.display().to_string()),
@@ -211,8 +247,27 @@ impl App {
     pub(crate) fn rebuild_session_lines(&mut self, entries: &[ahx_core::Entry]) {
         self.lines.clear();
         self.tool_states.clear();
-        for entry in entries {
+        self.streaming_line = None;
+        self.streaming_thinking_line = None;
+        self.streaming_started = false;
+        let selected = ahx_core::context_entries(entries);
+        let latest_compaction_id = entries.iter().rev().find_map(|entry| {
+            matches!(entry.payload, EntryPayload::Compaction(_)).then_some(entry.id.as_str())
+        });
+        for entry in selected {
             match &entry.payload {
+                EntryPayload::Compaction(compaction) => {
+                    if Some(entry.id.as_str()) == latest_compaction_id {
+                        self.push_compaction(&compaction.summary, compaction.tokens_before);
+                    }
+                }
+                EntryPayload::ContextOmission { .. } => {}
+                EntryPayload::Message(Message::CompactionSummary {
+                    summary,
+                    tokens_before,
+                }) => {
+                    self.push_compaction(summary, *tokens_before);
+                }
                 EntryPayload::Message(Message::System(_)) | EntryPayload::SessionInfo { .. } => {}
                 EntryPayload::ModelChange { provider, model_id } => {
                     self.push(LineKind::System, "MODEL", format!("{provider}/{model_id}"));

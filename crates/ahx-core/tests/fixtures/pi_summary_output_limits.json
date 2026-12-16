@@ -1,0 +1,32 @@
+[
+  {
+    "window": 0,
+    "maxTokens": 16384,
+    "chars": 20,
+    "expected": 16384
+  },
+  {
+    "window": 128000,
+    "maxTokens": 16384,
+    "chars": 50,
+    "expected": 16384
+  },
+  {
+    "window": 16000,
+    "maxTokens": 16000,
+    "chars": 40000,
+    "expected": 386
+  },
+  {
+    "window": 256,
+    "maxTokens": 16384,
+    "chars": 20,
+    "expected": 1
+  },
+  {
+    "window": 1000000,
+    "maxTokens": 100000,
+    "chars": 3100000,
+    "expected": 32768
+  }
+]

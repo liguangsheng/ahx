@@ -31,7 +31,7 @@ pub fn estimate_context_tokens(messages: &[Message]) -> u64 {
     }
 }
 
-fn assistant_usage_tokens(message: &AssistantMessage) -> Option<u64> {
+pub(crate) fn assistant_usage_tokens(message: &AssistantMessage) -> Option<u64> {
     let tokens = if message.usage.total_tokens > 0 {
         message.usage.total_tokens
     } else {
@@ -46,7 +46,7 @@ fn assistant_usage_tokens(message: &AssistantMessage) -> Option<u64> {
     Some(tokens)
 }
 
-fn estimate_message_tokens(message: &Message) -> u64 {
+pub fn estimate_message_tokens(message: &Message) -> u64 {
     let chars = match message {
         Message::User(user) => utf16_len(&user.content),
         Message::Assistant(assistant) => assistant
@@ -66,11 +66,12 @@ fn estimate_message_tokens(message: &Message) -> u64 {
             if bash.exclude_from_context {
                 0
             } else {
-                utf16_len(&bash_execution_text(bash))
+                utf16_len(&bash.command).saturating_add(utf16_len(&bash.output))
             }
         }
         // 系统提示词占用只有在没有有效回复时才由它决定；有 usage 时会被覆盖。
         Message::System(system) => utf16_len(&system.content),
+        Message::CompactionSummary { summary, .. } => utf16_len(summary),
     };
     chars.div_ceil(4) as u64
 }
@@ -79,32 +80,120 @@ fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-/// 条目投影：只取消息条目，再按消息规则补齐工具结果。
-pub fn project_entries(entries: &[Entry]) -> Vec<Message> {
-    let messages: Vec<Message> = entries
+/// 最新检查点、保留的尾部以及检查点之后的条目。
+pub fn context_entries(entries: &[Entry]) -> Vec<&Entry> {
+    let Some(index) = entries
+        .iter()
+        .rposition(|entry| matches!(entry.payload, EntryPayload::Compaction(_)))
+    else {
+        return entries.iter().collect();
+    };
+    let EntryPayload::Compaction(compaction) = &entries[index].payload else {
+        unreachable!()
+    };
+    let mut context = vec![&entries[index]];
+    if let Some(start) = entries[..index]
+        .iter()
+        .position(|entry| entry.id == compaction.first_kept_entry_id)
+    {
+        context.extend(
+            entries[start..index].iter().filter(|entry| {
+                !matches!(entry.payload, EntryPayload::Message(Message::System(_)))
+            }),
+        );
+    }
+    context.extend(&entries[index + 1..]);
+    context
+}
+
+pub(crate) fn projected_entries(entries: &[Entry]) -> Vec<(&Entry, Vec<Message>)> {
+    let selected = context_entries(entries);
+    let omitted: HashSet<&str> = selected
         .iter()
         .filter_map(|entry| match &entry.payload {
-            EntryPayload::Message(message) => Some(message.clone()),
-            EntryPayload::ModelChange { .. }
-            | EntryPayload::ThinkingLevelChange { .. }
-            | EntryPayload::SessionInfo { .. } => None,
+            EntryPayload::ContextOmission { target_id } => Some(target_id.as_str()),
+            _ => None,
         })
         .collect();
+    selected
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let messages = if omitted.contains(entry.id.as_str()) {
+                Vec::new()
+            } else {
+                match &entry.payload {
+                    EntryPayload::Message(message) => vec![message.clone()],
+                    EntryPayload::Compaction(compaction) if index == 0 => {
+                        let mut messages = Vec::new();
+                        if let Some(system) = &compaction.system_message {
+                            messages.push(Message::System(system.clone()));
+                        }
+                        messages.push(Message::CompactionSummary {
+                            summary: compaction.summary.clone(),
+                            tokens_before: compaction.tokens_before,
+                        });
+                        messages
+                    }
+                    _ => Vec::new(),
+                }
+            };
+            (entry, messages)
+        })
+        .collect()
+}
+
+pub fn project_entries(entries: &[Entry]) -> Vec<Message> {
+    let messages = projected_entries(entries)
+        .into_iter()
+        .flat_map(|(_, messages)| messages)
+        .collect::<Vec<_>>();
     project_context(&messages)
 }
 
-/// 条目里的上下文占用：非消息条目不占 token。
 pub fn estimate_entries_tokens(entries: &[Entry]) -> u64 {
-    let messages: Vec<Message> = entries
+    let projected = projected_entries(entries);
+    let messages = projected
         .iter()
-        .filter_map(|entry| match &entry.payload {
-            EntryPayload::Message(message) => Some(message.clone()),
-            EntryPayload::ModelChange { .. }
-            | EntryPayload::ThinkingLevelChange { .. }
-            | EntryPayload::SessionInfo { .. } => None,
-        })
-        .collect();
+        .flat_map(|(_, messages)| messages.iter().cloned())
+        .collect::<Vec<_>>();
+    let invalidating = entries.iter().rposition(|entry| {
+        matches!(
+            entry.payload,
+            EntryPayload::Compaction(_) | EntryPayload::ContextOmission { .. }
+        )
+    });
+    if let Some(boundary) = invalidating {
+        let usage_source = projected.iter().rev().find(|(_, messages)| messages.iter().any(|message| matches!(message, Message::Assistant(assistant) if assistant_usage_tokens(assistant).is_some())));
+        if usage_source.is_none_or(|(source, _)| {
+            !entries[boundary + 1..]
+                .iter()
+                .any(|entry| entry.id == source.id)
+        }) {
+            return messages.iter().map(estimate_message_tokens).sum();
+        }
+    }
     estimate_context_tokens(&messages)
+}
+
+pub(crate) fn context_usage(entries: &[Entry], context_window: u64) -> crate::ContextUsage {
+    let unknown = entries.iter().rposition(|entry| matches!(entry.payload, EntryPayload::Compaction(_))).is_some_and(|boundary| {
+        !projected_entries(entries).iter().any(|(entry, messages)| {
+            entries[boundary + 1..].iter().any(|candidate| candidate.id == entry.id)
+                && messages.iter().any(|message| matches!(message, Message::Assistant(assistant) if assistant_usage_tokens(assistant).is_some()))
+        })
+    });
+    crate::ContextUsage {
+        used_tokens: estimate_entries_tokens(entries),
+        context_window,
+        unknown,
+    }
+}
+
+pub fn compaction_summary_text(summary: &str) -> String {
+    format!(
+        "The conversation history before this point was compacted into the following summary:\n\n<summary>\n{summary}\n</summary>"
+    )
 }
 
 /// 将追加日志投影为模型上下文，并修复没有结果的工具调用。
@@ -125,6 +214,12 @@ pub fn project_context(messages: &[Message]) -> Vec<Message> {
                 }
                 pending_calls = assistant.tool_calls().cloned().collect();
                 projected.push(message.clone());
+            }
+            Message::CompactionSummary { summary, .. } => {
+                close_pending(&mut projected, &mut pending_calls, &mut result_ids);
+                projected.push(Message::User(UserMessage {
+                    content: compaction_summary_text(summary),
+                }));
             }
             Message::User(_) => {
                 close_pending(&mut projected, &mut pending_calls, &mut result_ids);

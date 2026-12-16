@@ -118,6 +118,7 @@ fn conversation(app: &mut App) {
         context_usage: ContextUsage {
             used_tokens: 1234,
             context_window: 128_000,
+            unknown: false,
         },
     });
     app.apply_event(AgentEvent::ToolCallStarted {
@@ -146,6 +147,91 @@ fn conversation(app: &mut App) {
     });
 }
 
+#[tokio::test]
+async fn compaction_events_hold_the_busy_state_until_settlement() {
+    let mut app = test_support::app();
+    app.apply_event(AgentEvent::CompactionStarted {
+        reason: ahx_core::CompactionReason::Threshold,
+    });
+    assert!(app.busy);
+    assert!(app.compacting);
+
+    app.apply_event(AgentEvent::CompactionFinished {
+        reason: ahx_core::CompactionReason::Threshold,
+        result: Some(ahx_core::CompactionResult {
+            summary: "checkpoint".into(),
+            first_kept_entry_id: "abcd1234".into(),
+            tokens_before: 20_000,
+            estimated_tokens_after: 5_000,
+            usage: Usage::default(),
+            details: json!({"readFiles":[],"modifiedFiles":[]}),
+        }),
+        aborted: false,
+        will_retry: false,
+        error_message: None,
+        entries: Vec::new(),
+    });
+    assert!(!app.busy);
+    assert!(!app.compacting);
+
+    app.apply_event(AgentEvent::CompactionStarted {
+        reason: ahx_core::CompactionReason::Overflow,
+    });
+    app.apply_event(AgentEvent::CompactionFinished {
+        reason: ahx_core::CompactionReason::Overflow,
+        result: None,
+        aborted: false,
+        will_retry: true,
+        error_message: None,
+        entries: Vec::new(),
+    });
+    assert!(app.busy);
+    assert!(!app.compacting);
+
+    app.apply_event(AgentEvent::RunStarted);
+    app.apply_event(AgentEvent::CompactionStarted {
+        reason: ahx_core::CompactionReason::Threshold,
+    });
+    app.apply_event(AgentEvent::CompactionFinished {
+        reason: ahx_core::CompactionReason::Threshold,
+        result: None,
+        aborted: false,
+        will_retry: false,
+        error_message: None,
+        entries: Vec::new(),
+    });
+    assert!(
+        app.busy,
+        "a tool round continues after threshold compaction"
+    );
+    assert!(!app.compacting);
+}
+
+#[test]
+fn compacted_context_meter_is_unknown_until_the_next_reply() {
+    let mut app = test_support::app();
+    app.context_usage = ContextUsage {
+        used_tokens: 12_000,
+        context_window: 128_000,
+        unknown: true,
+    };
+    let text = squash(&render(&mut app, 120, 36));
+    assert!(text.contains("?/128k"), "{text}");
+    assert!(!text.contains("12k/128k"), "{text}");
+
+    app.push_compaction("## Goal\nkeep the request", 150_000);
+    let transcript = squash(&render(&mut app, 120, 36));
+    assert!(transcript.contains("compaction"), "{transcript}");
+    assert!(transcript.contains("Compactedfrom150k"), "{transcript}");
+    assert!(
+        !transcript.contains("keeptherequest"),
+        "collapsed card hides the summary"
+    );
+    app.expand_tools = true;
+    let expanded = squash(&render(&mut app, 120, 36));
+    assert!(expanded.contains("keeptherequest"), "{expanded}");
+}
+
 #[test]
 fn top_bar_shows_context_usage_only_when_idle() {
     let mut app = test_support::app();
@@ -156,6 +242,7 @@ fn top_bar_shows_context_usage_only_when_idle() {
         context_usage: ContextUsage {
             used_tokens: 12_000,
             context_window: 128_000,
+            unknown: false,
         },
     });
     let idle = squash(&render(&mut app, 120, 36));
@@ -236,11 +323,11 @@ fn welcome_and_conversation_adapt_to_terminal_sizes() {
             assert!(flat.contains("Ctrl-O工具详情"), "{help}");
             assert!(flat.contains("Shift-Tab切换thinking档位"), "{help}");
             assert!(!flat.contains("清屏"), "{help}");
+            assert!(flat.contains("/model/thinking/compact/resume"), "{help}");
             assert!(
-                flat.contains("/model/thinking/resume/new/session/name"),
+                flat.contains("/new/session/name/plugins/motion/quit"),
                 "{help}"
             );
-            assert!(flat.contains("/plugins/motion/quit"), "{help}");
         }
     }
 }

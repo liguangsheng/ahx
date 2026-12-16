@@ -27,6 +27,46 @@ impl App {
 
     pub(crate) fn apply_event(&mut self, event: AgentEvent) {
         match event {
+            AgentEvent::RunStarted => {
+                self.run_active = true;
+                self.busy = true;
+            }
+            AgentEvent::RunFinished { .. } => self.run_active = false,
+            AgentEvent::EntryAppended { .. } => {}
+            AgentEvent::CompactionStarted { reason } => {
+                self.compacting = true;
+                self.busy = true;
+                self.outcome = Outcome::Done;
+                if self.turn_started.is_none() {
+                    self.turn_started = Some(self.motion.now);
+                }
+                self.notify(format!("Compacting context ({})…", reason.as_str()));
+            }
+            AgentEvent::CompactionFinished {
+                reason: _,
+                result,
+                aborted,
+                error_message,
+                entries,
+                will_retry,
+            } => {
+                self.compacting = false;
+                if result.is_some() {
+                    self.rebuild_session_lines(&entries);
+                } else if aborted {
+                    self.notify("Compaction cancelled");
+                } else if let Some(error) = error_message {
+                    self.push(LineKind::Error, "COMPACTION", error);
+                }
+                if !self.run_active && !will_retry {
+                    self.finish();
+                }
+            }
+            AgentEvent::SummarizationRetryScheduled { error_message, .. } => {
+                self.notify(error_message)
+            }
+            AgentEvent::SummarizationRetryStarted { .. }
+            | AgentEvent::SummarizationRetryFinished => {}
             AgentEvent::AssistantStarted | AgentEvent::ModelThinking { .. } => {}
             AgentEvent::RetryStarted {
                 attempt,
@@ -83,6 +123,12 @@ impl App {
                 self.lines[index].rendered = None;
             }
             AgentEvent::MessageAdded { message } => match message {
+                Message::CompactionSummary {
+                    summary,
+                    tokens_before,
+                } => {
+                    self.push_compaction(&summary, tokens_before);
+                }
                 Message::User(user) => {
                     self.push(LineKind::User, "YOU", user.content);
                 }
@@ -228,7 +274,10 @@ impl App {
                 self.context_usage = context_usage;
             }
             AgentEvent::TurnFinished { reason, .. } => {
-                self.finish();
+                self.turn_started = None;
+                self.streaming_line = None;
+                self.streaming_thinking_line = None;
+                self.streaming_started = false;
                 match reason {
                     TurnEndReason::Completed => self.outcome = Outcome::Done,
                     TurnEndReason::ToolRoundLimit => {
@@ -272,16 +321,24 @@ impl App {
         while let Ok(event) = self.event_rx.try_recv() {
             self.apply_event(event);
         }
+        self.finish();
         self.flush_pending_bash().await;
     }
 
     pub(crate) fn finish(&mut self) {
-        self.busy = false;
+        let task_running = self
+            .turn_task
+            .as_ref()
+            .is_some_and(|task| !task.is_finished());
+        self.busy = task_running;
+        self.run_active = false;
         self.turn_started = None;
         self.streaming_line = None;
         self.streaming_thinking_line = None;
         self.streaming_started = false;
-        self.cancel_token = None;
+        if !task_running {
+            self.cancel_token = None;
+        }
     }
 }
 

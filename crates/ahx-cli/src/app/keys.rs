@@ -165,9 +165,18 @@ impl App {
             return;
         }
         match command {
-            "/resume" if self.busy => self.notify("请求进行中"),
+            "/compact" => self.start_compaction(None).await,
+            _ if command
+                .strip_prefix("/compact")
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace)) =>
+            {
+                let instructions = command["/compact".len()..].trim();
+                self.start_compaction((!instructions.is_empty()).then(|| instructions.to_owned()))
+                    .await;
+            }
+            "/resume" if self.busy || self.compacting => self.notify("请求进行中"),
             "/resume" => self.open_resume_picker(),
-            "/new" if self.busy => self.notify("请求进行中"),
+            "/new" if self.busy || self.compacting => self.notify("请求进行中"),
             "/new" => {
                 if let Err(error) = self.new_session().await {
                     self.notify(format!("无法新建会话：{error:#}"));

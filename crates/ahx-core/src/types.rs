@@ -153,6 +153,8 @@ pub enum EntryPayload {
     ModelChange { provider: String, model_id: String },
     ThinkingLevelChange { level: ThinkingLevel },
     SessionInfo { name: Option<String> },
+    Compaction(crate::CompactionEntry),
+    ContextOmission { target_id: String },
 }
 
 /// 条目 id：8 位十六进制，同 Pi 的常见形状。
@@ -231,6 +233,10 @@ pub enum Message {
     BashExecution(BashExecutionMessage),
     /// 会话开始时的系统提示词条目；请求里作为 system 单独发送，不进入消息投影。
     System(SystemMessage),
+    CompactionSummary {
+        summary: String,
+        tokens_before: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -334,6 +340,7 @@ pub const DEFAULT_CONTEXT_WINDOW: u64 = 128_000;
 pub struct ContextUsage {
     pub used_tokens: u64,
     pub context_window: u64,
+    pub unknown: bool,
 }
 
 impl ContextUsage {
@@ -341,6 +348,7 @@ impl ContextUsage {
         Self {
             used_tokens: 0,
             context_window,
+            unknown: false,
         }
     }
 }
@@ -365,6 +373,7 @@ pub struct CompletionRequest<'a> {
     pub tools: &'a [ToolDefinition],
     pub temperature: Option<f32>,
     pub thinking_level: ThinkingLevel,
+    pub max_output_tokens: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -396,6 +405,7 @@ pub struct AgentConfig {
     pub temperature: Option<f32>,
     pub thinking_level: ThinkingLevel,
     pub retry: RetryConfig,
+    pub compaction: crate::CompactionSettings,
 }
 
 impl Default for AgentConfig {
@@ -410,6 +420,7 @@ impl Default for AgentConfig {
             temperature: None,
             thinking_level: ThinkingLevel::default(),
             retry: RetryConfig::default(),
+            compaction: crate::CompactionSettings::default(),
         }
     }
 }
@@ -480,6 +491,34 @@ pub enum TurnEndReason {
 
 #[derive(Clone, Debug)]
 pub enum AgentEvent {
+    RunStarted,
+    RunFinished {
+        reason: TurnEndReason,
+    },
+    EntryAppended {
+        entry: Entry,
+    },
+    CompactionStarted {
+        reason: crate::CompactionReason,
+    },
+    CompactionFinished {
+        reason: crate::CompactionReason,
+        result: Option<crate::CompactionResult>,
+        aborted: bool,
+        will_retry: bool,
+        error_message: Option<String>,
+        entries: Vec<Entry>,
+    },
+    SummarizationRetryScheduled {
+        attempt: usize,
+        max_attempts: usize,
+        delay_ms: u64,
+        error_message: String,
+    },
+    SummarizationRetryStarted {
+        reason: crate::CompactionReason,
+    },
+    SummarizationRetryFinished,
     AssistantStarted,
     RetryStarted {
         attempt: usize,

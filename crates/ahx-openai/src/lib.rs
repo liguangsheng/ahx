@@ -46,6 +46,18 @@ fn quota_error(text: &str) -> bool {
 }
 
 fn provider_error(status: Option<u16>, message: String, retry_after_ms: Option<u64>) -> ModelError {
+    let context_overflow = ahx_core::is_context_overflow(
+        &AssistantMessage {
+            content: Vec::new(),
+            usage: Default::default(),
+            stop_reason: ahx_core::StopReason::Error,
+            error_message: Some(message.clone()),
+        },
+        0,
+    );
+    if context_overflow {
+        return ModelError::Api(message);
+    }
     if quota_error(&message) {
         return ModelError::Api(message);
     }
@@ -67,6 +79,7 @@ pub struct OpenAiConfig {
     pub display_name: Option<String>,
     pub thinking: ahx_core::ThinkingSettings,
     pub context_window: u64,
+    pub max_tokens: u64,
     /// 空闲超时：等响应头的最长时间，以及响应体相邻两次数据之间的最长间隔。
     /// 不限制总时长：只要数据还在来，长回复和推理模型就不会被切断。
     pub idle_timeout: Duration,
@@ -121,6 +134,7 @@ impl OpenAiCompatible {
     }
 
     fn body(&self, request: CompletionRequest<'_>) -> Value {
+        let summarization = request.max_output_tokens.is_some();
         let mut body = json!({
             "model": self.config.model,
             "stream": self.config.stream,
@@ -142,6 +156,31 @@ impl OpenAiCompatible {
             }
         }
 
+        if summarization {
+            if self.config.thinking.format != ahx_core::ThinkingFormat::Zai {
+                body["store"] = json!(false);
+            }
+            if let Some(messages) = body["messages"].as_array_mut() {
+                for message in messages
+                    .iter_mut()
+                    .filter(|message| message["role"] == "user")
+                {
+                    if let Some(text) = message["content"].as_str().map(str::to_owned) {
+                        message["content"] = json!([{"type":"text", "text":text}]);
+                    }
+                }
+            }
+        }
+
+        if let Some(max_tokens) = request.max_output_tokens {
+            let zai = self.config.thinking.format == ahx_core::ThinkingFormat::Zai;
+            let field = if zai {
+                "max_tokens"
+            } else {
+                "max_completion_tokens"
+            };
+            body[field] = json!(max_tokens);
+        }
         if let Some(t) = request.temperature {
             body["temperature"] = json!(t);
         }
@@ -230,6 +269,9 @@ fn wire_messages(
     let mut wire = vec![json!({"role":"system", "content":system_prompt})];
     wire.extend(messages.iter().map(|message| match message {
         Message::User(UserMessage { content }) => json!({"role":"user", "content":content}),
+        Message::CompactionSummary { summary, .. } => json!({
+            "role":"user", "content":ahx_core::compaction_summary_text(summary)
+        }),
         // 投影阶段已转成 user 文本；这里只是兜底。
         Message::BashExecution(bash) => {
             json!({"role":"user", "content": ahx_core::bash_execution_text(bash)})
@@ -288,6 +330,10 @@ impl Model for OpenAiCompatible {
 
     fn context_window(&self) -> u64 {
         self.config.context_window
+    }
+
+    fn max_output_tokens(&self) -> u64 {
+        self.config.max_tokens
     }
 
     async fn complete(
@@ -517,6 +563,70 @@ mod tests {
         ));
     }
     #[test]
+    fn summarization_request_matches_pi_node_wire_fixture() {
+        let model = OpenAiCompatible::new(OpenAiConfig {
+            base_url: "http://127.0.0.1:1/v1".into(),
+            api_key: Some("test-key".into()),
+            model: "fixture".into(),
+            display_name: None,
+            thinking: ahx_core::ThinkingSettings::default(),
+            context_window: 128_000,
+            max_tokens: 16_384,
+            idle_timeout: Duration::from_secs(10),
+            stream: true,
+        })
+        .unwrap();
+        let prompt = ahx_core::summary_prompt(
+            &[Message::User(UserMessage {
+                content: "request".into(),
+            })],
+            None,
+            Some("retain exact paths"),
+            false,
+        );
+        let messages = [Message::User(UserMessage { content: prompt })];
+        let body = model.body(CompletionRequest {
+            system_prompt: ahx_core::compaction::SUMMARIZATION_SYSTEM_PROMPT,
+            messages: &messages,
+            tools: &[],
+            temperature: None,
+            thinking_level: ahx_core::ThinkingLevel::Off,
+            max_output_tokens: Some(16_384),
+        });
+        let expected: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/pi_compaction_request.json"))
+                .unwrap();
+        assert_eq!(body, expected);
+    }
+
+    #[test]
+    fn recovery_error_classification_identifies_context_overflow() {
+        let model = OpenAiCompatible::new(OpenAiConfig {
+            base_url: "http://localhost:8000/v1".into(),
+            api_key: None,
+            model: "m".into(),
+            display_name: None,
+            thinking: ahx_core::ThinkingSettings::default(),
+            context_window: 128_000,
+            max_tokens: 16_384,
+            idle_timeout: Duration::from_secs(10),
+            stream: true,
+        })
+        .unwrap();
+        let overflow = provider_error(
+            Some(400),
+            "HTTP 400: Your input exceeds the context window of this model".into(),
+            None,
+        );
+        assert!(matches!(overflow, ModelError::Api(_)));
+        assert!(!matches!(
+            provider_error(Some(429), "rate limit".into(), None),
+            ModelError::Api(_)
+        ));
+        let _ = model;
+    }
+
+    #[test]
     fn request_wire_shape_preserves_block_order_and_omits_tool_details_and_error_flag() {
         let model = OpenAiCompatible::new(OpenAiConfig {
             base_url: "http://localhost:8000/v1".into(),
@@ -525,6 +635,7 @@ mod tests {
             display_name: None,
             thinking: ahx_core::ThinkingSettings::default(),
             context_window: 128_000,
+            max_tokens: 16_384,
             idle_timeout: Duration::from_secs(10),
             stream: false,
         })
@@ -600,6 +711,7 @@ mod tests {
             }],
             temperature: Some(0.25),
             thinking_level: ahx_core::ThinkingLevel::Medium,
+            max_output_tokens: None,
         });
         assert_eq!(
             serde_json::to_string(&body).unwrap(),
@@ -638,6 +750,7 @@ mod tests {
             display_name: Some("Friendly Model Name".into()),
             thinking: ahx_core::ThinkingSettings::default(),
             context_window: 128_000,
+            max_tokens: 16_384,
             idle_timeout: Duration::from_secs(10),
             stream: true,
         })
@@ -649,6 +762,7 @@ mod tests {
             tools: &[],
             temperature: None,
             thinking_level: ahx_core::ThinkingLevel::Medium,
+            max_output_tokens: None,
         });
         assert_eq!(body["model"], "vendor/model-id");
         assert_eq!(

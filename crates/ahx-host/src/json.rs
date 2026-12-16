@@ -48,6 +48,12 @@ pub fn agent_end(reason: &TurnEndReason) -> Value {
 pub fn message_value(message: &Message) -> Value {
     match message {
         Message::User(user) => json!({"role": "user", "content": user.content}),
+        Message::CompactionSummary {
+            summary,
+            tokens_before,
+        } => json!({
+            "role": "compactionSummary", "summary": summary, "tokensBefore": tokens_before,
+        }),
         Message::Assistant(assistant) => assistant_value(assistant),
         Message::ToolResult(result) => tool_result_value(result),
         Message::System(system) => json!({"role": "system", "content": system.content}),
@@ -79,6 +85,11 @@ impl JsonEventEncoder {
 
     pub fn event(&mut self, event: &AgentEvent) -> Vec<Value> {
         match event {
+            AgentEvent::RunStarted => vec![agent_start()],
+            AgentEvent::RunFinished { reason } => vec![agent_end(reason)],
+            AgentEvent::EntryAppended { entry } => vec![json!({
+                "type":"entry_appended", "entry": crate::session::entry_value(entry)
+            })],
             AgentEvent::AssistantStarted => {
                 self.assistant_open = true;
                 self.assistant_content_index = 0;
@@ -219,6 +230,54 @@ impl JsonEventEncoder {
                     event["finalError"] = json!(error);
                 }
                 vec![event]
+            }
+            AgentEvent::CompactionStarted { reason } => vec![json!({
+                "type": "compaction_start",
+                "reason": reason.as_str()
+            })],
+            AgentEvent::CompactionFinished {
+                reason,
+                result,
+                aborted,
+                will_retry,
+                error_message,
+                ..
+            } => {
+                let mut event = json!({
+                    "type": "compaction_end",
+                    "reason": reason.as_str(),
+                    "aborted": aborted,
+                    "willRetry": will_retry,
+                });
+                if let Some(result) = result {
+                    event["result"] = json!({
+                        "summary": result.summary,
+                        "firstKeptEntryId": result.first_kept_entry_id,
+                        "tokensBefore": result.tokens_before,
+                        "estimatedTokensAfter": result.estimated_tokens_after,
+                        "usage": usage_value(&result.usage),
+                        "details": result.details,
+                    });
+                }
+                if let Some(error) = error_message {
+                    event["errorMessage"] = json!(error);
+                }
+                vec![event]
+            }
+            AgentEvent::SummarizationRetryScheduled {
+                attempt,
+                max_attempts,
+                delay_ms,
+                error_message,
+            } => vec![json!({
+                "type":"summarization_retry_scheduled", "attempt":attempt, "maxAttempts":max_attempts,
+                "delayMs":delay_ms, "errorMessage":error_message
+            })],
+            AgentEvent::SummarizationRetryStarted { reason } => vec![json!({
+                "type":"summarization_retry_attempt_start", "source":"compaction", "reason":reason.as_str()
+            })],
+            AgentEvent::SummarizationRetryFinished => {
+                vec![json!({"type":"summarization_retry_finished"})]
             }
             AgentEvent::ContextUsageChanged { .. } | AgentEvent::TurnFinished { .. } => Vec::new(),
         }
@@ -366,6 +425,48 @@ mod tests {
         assert_eq!(
             records.last().unwrap()["message"]["content"][0],
             json!({"type":"thinking","thinking":"reason"})
+        );
+    }
+
+    #[test]
+    fn compaction_events_match_pi_json_shape() {
+        let mut encoder = JsonEventEncoder::default();
+        assert_eq!(
+            encoder.event(&AgentEvent::CompactionStarted {
+                reason: ahx_core::CompactionReason::Overflow,
+            })[0],
+            json!({"type":"compaction_start","reason":"overflow"})
+        );
+        let event = AgentEvent::CompactionFinished {
+            reason: ahx_core::CompactionReason::Overflow,
+            result: Some(ahx_core::CompactionResult {
+                summary: "checkpoint".into(),
+                first_kept_entry_id: "abcd1234".into(),
+                tokens_before: 150_000,
+                estimated_tokens_after: 20_000,
+                usage: Usage {
+                    input: 100,
+                    output: 10,
+                    total_tokens: 110,
+                },
+                details: json!({"readFiles":[],"modifiedFiles":[]}),
+            }),
+            aborted: false,
+            will_retry: true,
+            error_message: None,
+            entries: Vec::new(),
+        };
+        assert_eq!(
+            encoder.event(&event)[0],
+            json!({
+                "type":"compaction_end", "reason":"overflow", "aborted":false, "willRetry":true,
+                "result": {
+                    "summary":"checkpoint", "firstKeptEntryId":"abcd1234", "tokensBefore":150000,
+                    "estimatedTokensAfter":20000,
+                    "usage":{"input":100,"output":10,"totalTokens":110},
+                    "details":{"readFiles":[],"modifiedFiles":[]}
+                }
+            })
         );
     }
 

@@ -46,6 +46,36 @@ pub(crate) struct Settings {
     pub(crate) shell_command_prefix: Option<String>,
     pub(crate) no_motion: Option<bool>,
     pub(crate) retry: RetrySettings,
+    pub(crate) compaction: CompactionSettingsConfig,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(default)]
+pub(crate) struct CompactionSettingsConfig {
+    pub(crate) enabled: bool,
+    pub(crate) reserve_tokens: u64,
+    pub(crate) keep_recent_tokens: u64,
+}
+
+impl Default for CompactionSettingsConfig {
+    fn default() -> Self {
+        let settings = ahx_core::CompactionSettings::default();
+        Self {
+            enabled: settings.enabled,
+            reserve_tokens: settings.reserve_tokens,
+            keep_recent_tokens: settings.keep_recent_tokens,
+        }
+    }
+}
+
+impl From<CompactionSettingsConfig> for ahx_core::CompactionSettings {
+    fn from(settings: CompactionSettingsConfig) -> Self {
+        Self {
+            enabled: settings.enabled,
+            reserve_tokens: settings.reserve_tokens,
+            keep_recent_tokens: settings.keep_recent_tokens,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -124,6 +154,7 @@ pub(crate) struct ModelSettings {
     pub(crate) max_tool_rounds: Option<usize>,
     pub(crate) temperature: Option<f32>,
     pub(crate) context_window: Option<u64>,
+    pub(crate) max_tokens: Option<u64>,
     pub(crate) reasoning: bool,
     pub(crate) thinking_level_map: Option<BTreeMap<String, ThinkingMapValue>>,
     pub(crate) compat: CompatSettings,
@@ -158,6 +189,7 @@ pub(crate) struct Config {
     pub(crate) max_tool_rounds: usize,
     pub(crate) timeout_seconds: u64,
     pub(crate) context_window: u64,
+    pub(crate) max_tokens: u64,
     pub(crate) project_trust: DefaultTrust,
     pub(crate) temperature: Option<f32>,
     pub(crate) thinking_level: ThinkingLevel,
@@ -168,6 +200,7 @@ pub(crate) struct Config {
     pub(crate) shell_command_prefix: Option<String>,
     pub(crate) no_motion: bool,
     pub(crate) retry: RetryConfig,
+    pub(crate) compaction: ahx_core::CompactionSettings,
 }
 
 impl Settings {
@@ -287,6 +320,7 @@ impl Settings {
         let context_window = model_settings
             .context_window
             .unwrap_or(DEFAULT_CONTEXT_WINDOW);
+        let max_tokens = model_settings.max_tokens.unwrap_or(16_384);
         let configured_thinking_level = self
             .default_thinking_level
             .as_deref()
@@ -328,6 +362,10 @@ impl Settings {
             bail!("settings: model.context_window 必须大于 0");
         }
 
+        if max_tokens == 0 {
+            bail!("settings: model.max_tokens 必须大于 0");
+        }
+
         Ok(Config {
             provider,
             provider_name,
@@ -341,6 +379,7 @@ impl Settings {
             max_tool_rounds,
             timeout_seconds,
             context_window,
+            max_tokens,
             project_trust: self.default_project_trust.unwrap_or_default(),
             temperature,
             thinking_level,
@@ -354,6 +393,7 @@ impl Settings {
             shell_command_prefix: self.shell_command_prefix.clone(),
             no_motion,
             retry,
+            compaction: self.compaction.clone().into(),
         })
     }
 }
@@ -465,6 +505,51 @@ fn expand_tilde(path: PathBuf) -> PathBuf {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn compaction_settings_match_pi_defaults_and_nested_overrides() {
+        let defaults = Settings::default().resolve(Overrides::default()).unwrap();
+        assert_eq!(defaults.compaction, ahx_core::CompactionSettings::default());
+
+        let settings: Settings = toml::from_str(
+            "[compaction]\nenabled = false\nreserve_tokens = 123\nkeep_recent_tokens = 456\n",
+        )
+        .unwrap();
+        let config = settings.resolve(Overrides::default()).unwrap();
+        assert_eq!(
+            config.compaction,
+            ahx_core::CompactionSettings {
+                enabled: false,
+                reserve_tokens: 123,
+                keep_recent_tokens: 456,
+            }
+        );
+    }
+
+    #[test]
+    fn summary_max_tokens_are_per_model_and_positive() {
+        let settings: Settings = toml::from_str("[models.compact]\nmax_tokens = 2048\n").unwrap();
+        let config = settings
+            .resolve(Overrides {
+                model: Some("compact".into()),
+                ..Overrides::default()
+            })
+            .unwrap();
+        assert_eq!(config.max_tokens, 2048);
+        let defaults = Settings::default().resolve(Overrides::default()).unwrap();
+        assert_eq!(defaults.max_tokens, 16_384);
+        let invalid: Settings = toml::from_str("[models.invalid]\nmax_tokens = 0\n").unwrap();
+        assert!(
+            invalid
+                .resolve(Overrides {
+                    model: Some("invalid".into()),
+                    ..Overrides::default()
+                })
+                .unwrap_err()
+                .to_string()
+                .contains("max_tokens")
+        );
+    }
 
     #[test]
     fn default_path_uses_ahx_directory() {

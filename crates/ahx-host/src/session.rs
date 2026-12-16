@@ -428,7 +428,7 @@ fn active_branch(entries: &[Entry]) -> Vec<Entry> {
     branch
 }
 
-fn entry_value(entry: &Entry) -> Value {
+pub(crate) fn entry_value(entry: &Entry) -> Value {
     let mut value = json!({
         "id": entry.id,
         "parentId": entry.parent_id,
@@ -453,6 +453,33 @@ fn entry_value(entry: &Entry) -> Value {
             if let Some(name) = name {
                 value["name"] = json!(name);
             }
+        }
+        EntryPayload::Compaction(compaction) => {
+            value["type"] = json!("compaction");
+            value["summary"] = json!(compaction.summary);
+            value["firstKeptEntryId"] = json!(compaction.first_kept_entry_id);
+            value["tokensBefore"] = json!(compaction.tokens_before);
+            if let Some(usage) = &compaction.usage {
+                value["usage"] = usage_value(usage);
+            }
+            if let Some(details) = &compaction.details {
+                value["details"] = details.clone();
+            }
+            if let Some(from_hook) = compaction.from_hook {
+                value["fromHook"] = json!(from_hook);
+            }
+            if let Some(system) = &compaction.system_message {
+                value["systemMessage"] = json!({
+                    "role": "system",
+                    "content": system.content,
+                    "timestamp": entry.timestamp_ms
+                });
+            }
+        }
+        EntryPayload::ContextOmission { target_id } => {
+            value["type"] = json!("context_edit");
+            value["targetId"] = json!(target_id);
+            value["replacement"] = Value::Null;
         }
     }
     value
@@ -501,6 +528,13 @@ fn message_value(message: &Message, timestamp_ms: u64) -> Value {
             "fullOutputPath":bash.full_output_path, "fullOutputError":bash.full_output_error,
             "excludeFromContext":bash.exclude_from_context, "timestamp":timestamp_ms
         }),
+        Message::CompactionSummary {
+            summary,
+            tokens_before,
+        } => json!({
+            "role":"compactionSummary", "summary":summary, "tokensBefore":tokens_before,
+            "timestamp":timestamp_ms
+        }),
     }
 }
 
@@ -512,6 +546,28 @@ fn stop_reason(reason: ahx_core::StopReason) -> &'static str {
         ahx_core::StopReason::Error => "error",
         ahx_core::StopReason::Aborted => "aborted",
     }
+}
+
+fn usage_value(usage: &ahx_core::Usage) -> Value {
+    json!({
+        "input": usage.input,
+        "output": usage.output,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": usage.total_tokens,
+        "cost": {"input":0.0,"output":0.0,"cacheRead":0.0,"cacheWrite":0.0,"total":0.0}
+    })
+}
+
+fn parse_usage(value: &Value) -> Option<ahx_core::Usage> {
+    Some(ahx_core::Usage {
+        input: value.get("input")?.as_u64()?,
+        output: value.get("output")?.as_u64()?,
+        total_tokens: value
+            .get("totalTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or_default(),
+    })
 }
 
 fn parse_entry(value: &Value) -> Option<Entry> {
@@ -538,6 +594,24 @@ fn parse_entry(value: &Value) -> Option<Entry> {
         "session_info" => EntryPayload::SessionInfo {
             name: value.get("name").and_then(Value::as_str).map(str::to_owned),
         },
+        "compaction" => EntryPayload::Compaction(ahx_core::CompactionEntry {
+            summary: value.get("summary")?.as_str()?.to_owned(),
+            first_kept_entry_id: value.get("firstKeptEntryId")?.as_str()?.to_owned(),
+            tokens_before: value.get("tokensBefore")?.as_u64()?,
+            usage: value.get("usage").and_then(parse_usage),
+            details: value.get("details").cloned(),
+            from_hook: value.get("fromHook").and_then(Value::as_bool),
+            system_message: value.get("systemMessage").and_then(|message| {
+                Some(ahx_core::SystemMessage {
+                    content: message.get("content")?.as_str()?.to_owned(),
+                })
+            }),
+        }),
+        "context_edit" if value.get("replacement").is_some_and(Value::is_null) => {
+            EntryPayload::ContextOmission {
+                target_id: value.get("targetId")?.as_str()?.to_owned(),
+            }
+        }
         _ => return None,
     };
     Some(Entry {
@@ -901,5 +975,89 @@ mod tests {
             })
             .collect();
         assert_eq!(messages, ["active branch"]);
+    }
+
+    #[test]
+    fn compacted_session_round_trips_summary_and_kept_tail() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("workspace");
+        fs::create_dir_all(&cwd).unwrap();
+        let store = SessionStore::new(root.path(), &cwd, None);
+        let (_header, writer) = store.create().unwrap();
+        let entries = [
+            entry(
+                "00000001",
+                None,
+                EntryPayload::Message(Message::System(ahx_core::SystemMessage {
+                    content: "system prompt".into(),
+                })),
+            ),
+            entry(
+                "00000002",
+                Some("00000001"),
+                EntryPayload::Message(Message::User(ahx_core::UserMessage {
+                    content: "summarized user".into(),
+                })),
+            ),
+            entry(
+                "00000003",
+                Some("00000002"),
+                EntryPayload::Message(Message::Assistant(ahx_core::AssistantMessage {
+                    content: vec![ahx_core::ContentBlock::Text {
+                        text: "summarized reply".into(),
+                    }],
+                    usage: Default::default(),
+                    stop_reason: ahx_core::StopReason::Stop,
+                    error_message: None,
+                })),
+            ),
+            entry(
+                "00000004",
+                Some("00000003"),
+                EntryPayload::Message(Message::User(ahx_core::UserMessage {
+                    content: "kept tail".into(),
+                })),
+            ),
+            entry(
+                "00000005",
+                Some("00000004"),
+                EntryPayload::Compaction(ahx_core::CompactionEntry {
+                    summary: "checkpoint".into(),
+                    first_kept_entry_id: "00000004".into(),
+                    tokens_before: 32_000,
+                    usage: Some(ahx_core::Usage {
+                        input: 100,
+                        output: 20,
+                        total_tokens: 120,
+                    }),
+                    details: Some(json!({"readFiles":["README.md"],"modifiedFiles":[]})),
+                    from_hook: None,
+                    system_message: Some(ahx_core::SystemMessage {
+                        content: "system prompt".into(),
+                    }),
+                }),
+            ),
+        ];
+        for entry in &entries {
+            writer.append(entry);
+        }
+
+        let loaded = store.load(writer.path()).unwrap();
+        let projected = ahx_core::project_entries(&loaded.entries);
+        assert_eq!(projected.len(), 2);
+        assert!(
+            matches!(&projected[0], Message::User(user) if user.content.contains("<summary>\ncheckpoint"))
+        );
+        assert!(matches!(&projected[1], Message::User(user) if user.content == "kept tail"));
+        let compaction = loaded
+            .entries
+            .iter()
+            .find_map(|entry| match &entry.payload {
+                EntryPayload::Compaction(compaction) => Some(compaction),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(compaction.first_kept_entry_id, "00000004");
+        assert_eq!(compaction.tokens_before, 32_000);
     }
 }

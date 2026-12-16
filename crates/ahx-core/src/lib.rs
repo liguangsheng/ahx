@@ -1,4 +1,5 @@
 mod agent;
+pub mod compaction;
 mod context;
 mod model;
 mod plugin;
@@ -6,9 +7,14 @@ mod types;
 
 pub use agent::Agent;
 pub use async_trait::async_trait;
+pub use compaction::{
+    CompactionEntry, CompactionPreparation, CompactionReason, CompactionResult, CompactionSettings,
+    format_file_operations, is_context_overflow, prepare_compaction, serialize_conversation,
+    should_compact, summary_prompt,
+};
 pub use context::{
-    bash_execution_text, estimate_context_tokens, estimate_entries_tokens, project_context,
-    project_entries,
+    bash_execution_text, compaction_summary_text, context_entries, estimate_context_tokens,
+    estimate_entries_tokens, project_context, project_entries,
 };
 pub use model::{DeltaSink, Model, ModelError, RetryInfo, TextSink};
 pub use plugin::{

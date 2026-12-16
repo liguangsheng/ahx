@@ -1,0 +1,214 @@
+{
+  "source": "Pi 1.9.0 dist/core/compaction/compaction.js; generated with Node",
+  "cases": {
+    "history": {
+      "firstKeptEntryId": "00000004",
+      "isSplitTurn": false,
+      "messagesToSummarize": [
+        {
+          "role": "user",
+          "text": "old request"
+        },
+        {
+          "role": "assistant",
+          "text": "old answer",
+          "calls": []
+        }
+      ],
+      "turnPrefixMessages": [],
+      "readFiles": [],
+      "modifiedFiles": [],
+      "projectedContext": [
+        {
+          "role": "system",
+          "content": "system prompt"
+        },
+        {
+          "role": "user",
+          "content": "The conversation history before this point was compacted into the following summary:\n\n<summary>\nsummary-1\n</summary>"
+        },
+        {
+          "role": "user",
+          "content": "keep this request"
+        },
+        {
+          "role": "assistant",
+          "content": "latest answer"
+        },
+        {
+          "role": "user",
+          "content": "next user"
+        },
+        {
+          "role": "assistant",
+          "content": "next answer"
+        }
+      ]
+    },
+    "split": {
+      "firstKeptEntryId": "00000007",
+      "isSplitTurn": true,
+      "messagesToSummarize": [
+        {
+          "role": "user",
+          "text": "old request"
+        },
+        {
+          "role": "assistant",
+          "text": "old answer",
+          "calls": []
+        }
+      ],
+      "turnPrefixMessages": [
+        {
+          "role": "user",
+          "text": "active request"
+        },
+        {
+          "role": "assistant",
+          "text": "working",
+          "calls": [
+            {
+              "name": "read",
+              "arguments": {
+                "path": "b"
+              }
+            }
+          ]
+        },
+        {
+          "role": "toolResult",
+          "text": "long result",
+          "toolCallId": "call"
+        }
+      ],
+      "readFiles": [
+        "b"
+      ],
+      "modifiedFiles": []
+    },
+    "tool-boundary": {
+      "firstKeptEntryId": "00000005",
+      "isSplitTurn": true,
+      "messagesToSummarize": [
+        {
+          "role": "user",
+          "text": "old request"
+        },
+        {
+          "role": "assistant",
+          "text": "old answer",
+          "calls": []
+        }
+      ],
+      "turnPrefixMessages": [
+        {
+          "role": "user",
+          "text": "active request"
+        }
+      ],
+      "readFiles": [],
+      "modifiedFiles": []
+    },
+    "unicode": {
+      "firstKeptEntryId": "00000005",
+      "isSplitTurn": false,
+      "messagesToSummarize": [
+        {
+          "role": "user",
+          "text": "路径 🦀 中文"
+        },
+        {
+          "role": "assistant",
+          "text": "onetwo",
+          "calls": [
+            {
+              "name": "edit",
+              "arguments": {
+                "path": "中文.rs",
+                "edits": [
+                  {
+                    "oldText": "a",
+                    "newText": "b"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "role": "toolResult",
+          "text": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+          "toolCallId": "call"
+        }
+      ],
+      "turnPrefixMessages": [],
+      "readFiles": [],
+      "modifiedFiles": [
+        "中文.rs"
+      ]
+    },
+    "too-small": null,
+    "excluded-bash": {
+      "firstKeptEntryId": "00000006",
+      "isSplitTurn": true,
+      "messagesToSummarize": [
+        {
+          "role": "user",
+          "text": "old"
+        },
+        {
+          "role": "assistant",
+          "text": "answer",
+          "calls": []
+        },
+        {
+          "role": "bashExecution",
+          "text": ""
+        }
+      ],
+      "turnPrefixMessages": [
+        {
+          "role": "user",
+          "text": "tail"
+        }
+      ],
+      "readFiles": [],
+      "modifiedFiles": []
+    },
+    "omission": {
+      "firstKeptEntryId": "00000003",
+      "isSplitTurn": true,
+      "messagesToSummarize": [],
+      "turnPrefixMessages": [
+        {
+          "role": "user",
+          "text": "big input"
+        }
+      ],
+      "readFiles": [],
+      "modifiedFiles": []
+    }
+  },
+  "repeated": {
+    "firstKeptEntryId": "eeeeeeee",
+    "isSplitTurn": true,
+    "messagesToSummarize": [
+      {
+        "role": "assistant",
+        "text": "newest answer",
+        "calls": []
+      }
+    ],
+    "turnPrefixMessages": [
+      {
+        "role": "user",
+        "text": "next user"
+      }
+    ],
+    "readFiles": [
+      "b"
+    ],
+    "modifiedFiles": []
+  }
+}

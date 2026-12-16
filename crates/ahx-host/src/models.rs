@@ -91,6 +91,10 @@ impl Model for ConnectedModel {
         self.0.context_window()
     }
 
+    fn max_output_tokens(&self) -> u64 {
+        self.0.max_output_tokens()
+    }
+
     async fn complete_with_deltas(
         &self,
         request: CompletionRequest<'_>,
@@ -110,6 +114,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
         display_name: Some(config.model_name.clone()),
         thinking: config.thinking.clone(),
         context_window: config.context_window,
+        max_tokens: config.max_tokens,
         idle_timeout: Duration::from_secs(config.timeout_seconds),
         stream: true,
     })

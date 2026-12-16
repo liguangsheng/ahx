@@ -320,6 +320,26 @@ fn prepare(message: &UiLine, width: u16, expanded: bool, progress: Option<&str>)
             }
             Text::from(lines)
         }
+        LineKind::Compaction => {
+            let tokens = message
+                .details
+                .as_ref()
+                .and_then(|details| details["tokensBefore"].as_u64())
+                .unwrap_or_default();
+            let header = format!(
+                "[compaction] Compacted from {} tokens",
+                crate::ui::format_tokens(tokens)
+            );
+            if expanded {
+                let options = tui_markdown::Options::new(Markdown).table_width(width);
+                own(tui_markdown::from_str_with_options(
+                    &format!("{header}\n\n{source}"),
+                    &options,
+                ))
+            } else {
+                Text::styled(format!("{header} (Ctrl-O to expand)"), style(LILAC))
+            }
+        }
         LineKind::System => Text::styled(source, style(MUTED)),
         LineKind::Error => Text::styled(source, style(RED)),
         LineKind::User => Text::from(source),
@@ -386,6 +406,7 @@ fn accent(message: &UiLine, app: &App) -> Color {
             _ => MINT,
         },
         LineKind::Thinking => DIM,
+        LineKind::Compaction => LILAC,
         LineKind::System => LILAC,
         LineKind::Error => RED,
         LineKind::Bash => match message.bash {

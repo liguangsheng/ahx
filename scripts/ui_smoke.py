@@ -377,7 +377,9 @@ class Model(http.server.BaseHTTPRequestHandler):
             self.server.slow_started.set()
             self.server.release.wait(15)
             return
-        if messages[-1]["role"] != "tool":
+        if "context summarization assistant" in messages[0].get("content", ""):
+            choice = {"index": 0, "delta": {"content": "## Goal\\nPreserve the smoke-test context."}, "finish_reason": "stop"}
+        elif messages[-1]["role"] != "tool":
             choice = {"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "smoke-1", "type": "function", "function": {"name": "read", "arguments": json.dumps({"path": "README.md"})}}]}, "finish_reason": "tool_calls"}
         else:
             assert messages[-1]["content"] == "sandbox fixture"
@@ -559,6 +561,7 @@ def main():
                 f'base_url = "http://127.0.0.1:{server.server_port}/v1"\n'
                 '[models.alpha]\nname = "Alpha Mock"\nprovider = "mock"\nmodel = "alpha-model-id"\ncontext_window = 1024\n'
                 '[models.beta]\nname = "Beta Mock"\nprovider = "mock"\nmodel = "beta-model-id"\ncontext_window = 2048\n'
+                '[compaction]\nenabled = true\nreserve_tokens = 0\nkeep_recent_tokens = 1\n'
             )
             # 不读用户的 ~/.ahx/settings.toml 和 AHX_* 变量：结果只取决于脚本参数。
             env = {k: v for k, v in os.environ.items() if not k.startswith("AHX_")}
@@ -687,6 +690,19 @@ def main():
                 assert models == {expected}, (keys, models)
 
             start = screen.mark()
+            send(b"/compact preserve identifiers\r")
+            expect("Compacted from", start)
+            summary_request = server.requests[-1]
+            assert any(
+                message["role"] == "user"
+                and "Additional focus: preserve identifiers" in (
+                    message["content"] if isinstance(message["content"], str) else
+                    "".join(block.get("text", "") for block in message["content"] if block.get("type") == "text")
+                )
+                for message in summary_request["messages"]
+            ), summary_request["messages"]
+
+            start = screen.mark()
             send(b"/new\r")
             expect("已新建会话", start)
 
@@ -720,6 +736,11 @@ def main():
                 assert session_entries[0]["type"] == "session"
                 assert session_entries[0]["version"] == 3
                 assert session_entries[1]["message"]["role"] == "system"
+            assert any(
+                entry.get("type") == "compaction"
+                for session_entries in sessions
+                for entry in session_entries
+            ), "manual compaction should persist a checkpoint"
             bash_entries = [
                 entry["message"]
                 for session_entries in sessions
@@ -730,7 +751,7 @@ def main():
                 "echo SMOKE_BASH_MARKER", "echo SMOKE_EXCLUDED_MARKER"
             }, bash_entries
             assert {message["excludeFromContext"] for message in bash_entries} == {False, True}, bash_entries
-            print("PASS: 信任对话框、会话落盘、SYSTEM.md、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复")
+            print("PASS: 信任对话框、会话落盘与压缩、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复")
     finally:
         if process and process.poll() is None:
             process.kill()

@@ -68,6 +68,33 @@ fn piped_input_is_prepended_and_messages_share_history() {
 }
 
 #[test]
+fn json_mode_emits_agent_start_and_end_for_each_prompt_run() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--mode", "json", "first", "second"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    let events = output_json(&output.stdout);
+    let agent_starts: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "agent_start")
+        .collect();
+    let agent_ends: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "agent_end")
+        .collect();
+    assert_eq!(agent_starts.len(), 2, "{events:#?}");
+    assert_eq!(agent_ends.len(), 2, "{events:#?}");
+    assert_eq!(agent_ends[0]["reason"], "completed");
+    assert_eq!(agent_ends[1]["reason"], "completed");
+}
+
+#[test]
 fn redirected_stdout_selects_print_without_print_flag() {
     let server = MockServer::start(Scenario::Success);
     let (home, workspace) = layout();
@@ -1173,6 +1200,86 @@ fn session_path_resumes_and_fork_copies_to_a_new_working_directory() {
     );
     assert_ne!(missing_cwd.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&missing_cwd.stderr).contains("工作目录不存在"));
+}
+
+#[test]
+fn compressed_session_resumes_summary_and_retained_messages() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let original = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--print", "source message"],
+        None,
+    );
+    assert_eq!(original.status.code(), Some(0));
+    let path = session_files(home.path()).pop().unwrap();
+    let entries = read_session(&path);
+    let first_user = entries
+        .iter()
+        .find(|entry| entry["message"]["role"] == "user")
+        .unwrap();
+    let leaf = entries.last().unwrap()["id"].clone();
+    let compaction = json!({
+        "type":"compaction",
+        "id":"f00dcafe",
+        "parentId":leaf,
+        "timestamp":"2026-12-16T00:00:01.000Z",
+        "summary":"## Goal\\nPreserve source context.",
+        "firstKeptEntryId":first_user["id"],
+        "tokensBefore":20000,
+        "usage":{"input":100,"output":20,"cacheRead":0,"cacheWrite":0,"totalTokens":120,"cost":{"input":0.0,"output":0.0,"cacheRead":0.0,"cacheWrite":0.0,"total":0.0}},
+        "systemMessage":{"role":"system","content":entries[1]["message"]["content"],"timestamp":1797442318000u64},
+    });
+    use std::io::Write;
+    writeln!(
+        fs::OpenOptions::new().append(true).open(&path).unwrap(),
+        "{compaction}"
+    )
+    .unwrap();
+
+    let resumed_server = MockServer::start(Scenario::Success);
+    let resumed = invoke(
+        &resumed_server,
+        home.path(),
+        workspace.path(),
+        &[
+            "--print",
+            "--session",
+            path.to_str().unwrap(),
+            "continue compressed",
+        ],
+        None,
+    );
+    assert_eq!(
+        resumed.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&resumed.stderr)
+    );
+    let resumed_requests = resumed_server.requests();
+    let messages = resumed_requests[0]["messages"].as_array().unwrap();
+    assert!(
+        messages.iter().any(|message| {
+            message["role"] == "user"
+                && message["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("compacted into the following summary"))
+                && message["content"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Preserve source context")
+        }),
+        "{messages:#?}"
+    );
+    assert!(
+        messages
+            .iter()
+            .any(|message| message["role"] == "user" && message["content"] == "source message"),
+        "{messages:#?}"
+    );
+    assert_eq!(last_user(&resumed_requests[0]), "continue compressed");
 }
 
 #[test]

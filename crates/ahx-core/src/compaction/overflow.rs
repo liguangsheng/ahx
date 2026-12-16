@@ -1,0 +1,153 @@
+use crate::{AssistantMessage, StopReason};
+use regex::Regex;
+use std::sync::LazyLock;
+
+static OVERFLOW: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r"prompt (?:is )?too long",
+        r"prompt exceeds max length",
+        r"(?:^|[^a-z0-9_])request_too_large(?:$|[^a-z0-9_])",
+        r"decoded body exceeds \d+ bytes",
+        r"input is too long for requested model",
+        r"exceeds the context window",
+        r"exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))",
+        r"context window exceeded",
+        r"input token count.*exceeds the maximum",
+        r"maximum prompt length is \d+",
+        r"reduce the length of the messages",
+        r"maximum context length is \d+ tokens",
+        r"exceeds (?:the )?maximum allowed input length of [\d,]+ tokens?",
+        r"input \(\d+ tokens\) is longer than the model'?s context length \(\d+ tokens\)",
+        r"exceeds the limit of \d+",
+        r"exceeds the available context size",
+        r"greater than the context length",
+        r"context window exceeds limit",
+        r"exceeded model token limit",
+        r"too large for model with \d+ maximum context length",
+        r"prompt has [\d,]+ tokens?, but the configured context size is [\d,]+ tokens?",
+        r"model_context_window_exceeded",
+        r"prompt too long; exceeded (?:max )?context length",
+        r"range of input length should be",
+        r"context[_ ]length[_ ]exceeded",
+        r"too many tokens",
+        r"token limit exceeded",
+        r"^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))",
+    ].into_iter().map(|pattern| Regex::new(&format!("(?i){pattern}")).expect("Pi overflow pattern")).collect()
+});
+
+pub fn is_context_overflow(message: &AssistantMessage, context_window: u64) -> bool {
+    if message.stop_reason == StopReason::Error
+        && let Some(error) = &message.error_message
+    {
+        let error = error
+            .strip_prefix("model API error: ")
+            .or_else(|| error.strip_prefix("model request failed: "))
+            .or_else(|| error.strip_prefix("model returned an invalid response: "))
+            .unwrap_or(error);
+        let error = error.strip_prefix("HTTP ").unwrap_or(error);
+        let lower = error.to_ascii_lowercase();
+        let excluded = lower.starts_with("throttling error:")
+            || lower.starts_with("service unavailable:")
+            || lower.contains("rate limit")
+            || lower.contains("too many requests");
+        if !excluded && OVERFLOW.iter().any(|pattern| pattern.is_match(error)) {
+            return true;
+        }
+    }
+    if context_window > 0 {
+        if message.stop_reason == StopReason::Stop && message.usage.input > context_window {
+            return true;
+        }
+        if message.stop_reason == StopReason::Length
+            && message.usage.output == 0
+            && u128::from(message.usage.input) * 100 >= u128::from(context_window) * 99
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Usage;
+
+    fn message(
+        stop_reason: StopReason,
+        error_message: Option<&str>,
+        input: u64,
+        output: u64,
+    ) -> AssistantMessage {
+        AssistantMessage {
+            content: Vec::new(),
+            usage: Usage {
+                input,
+                output,
+                total_tokens: input + output,
+            },
+            stop_reason,
+            error_message: error_message.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn overflow_patterns_exclude_rate_limits() {
+        assert!(is_context_overflow(
+            &message(
+                StopReason::Error,
+                Some("model API error: Your input exceeds the context window of this model"),
+                0,
+                0
+            ),
+            100
+        ));
+        assert!(is_context_overflow(
+            &message(
+                StopReason::Error,
+                Some("model API error: 413 {\"error\":\"request_too_large\"}"),
+                0,
+                0
+            ),
+            100
+        ));
+        assert!(!is_context_overflow(
+            &message(
+                StopReason::Error,
+                Some("model API error: rate limit: too many tokens"),
+                0,
+                0
+            ),
+            100
+        ));
+    }
+
+    #[test]
+    fn matches_http_413_with_transport_prefix() {
+        assert!(is_context_overflow(
+            &message(
+                StopReason::Error,
+                Some("model API error: HTTP 413: Request too large"),
+                0,
+                0
+            ),
+            128_000,
+        ));
+    }
+
+    #[test]
+    fn detects_silent_and_length_overflow() {
+        assert!(is_context_overflow(
+            &message(StopReason::Stop, None, 101, 2),
+            100
+        ));
+        assert!(is_context_overflow(
+            &message(StopReason::Length, None, 99, 0),
+            100
+        ));
+        assert!(!is_context_overflow(
+            &message(StopReason::Length, None, 98, 0),
+            100
+        ));
+    }
+}

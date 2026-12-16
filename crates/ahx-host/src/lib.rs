@@ -366,6 +366,7 @@ pub async fn prepare(
         temperature: runtime_temperature,
         thinking_level: runtime_thinking,
         retry: config.retry,
+        compaction: config.compaction,
     };
     let mut resumed_name = None;
     let resume_on_start = !options.no_session && options.resume_session && loaded_session.is_none();

@@ -59,6 +59,10 @@ pub trait Model: Send + Sync {
         DEFAULT_CONTEXT_WINDOW
     }
 
+    fn max_output_tokens(&self) -> u64 {
+        16_384
+    }
+
     fn thinking_settings(&self) -> ThinkingSettings {
         ThinkingSettings::default()
     }

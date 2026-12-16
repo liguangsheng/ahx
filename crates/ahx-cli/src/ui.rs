@@ -73,6 +73,11 @@ fn top_bar(frame: &mut Frame, area: Rect, app: &App) {
     }
     let (meter, meter_color) = if app.busy {
         (format!("{:.1}s", app.elapsed().as_secs_f32()), DIM)
+    } else if app.context_usage.unknown {
+        (
+            format!("?/{}", format_tokens(app.context_usage.context_window)),
+            DIM,
+        )
     } else {
         (
             context_meter(app),
@@ -171,7 +176,7 @@ fn context_color(used_tokens: u64, context_window: u64) -> ratatui::style::Color
     }
 }
 
-fn format_tokens(value: u64) -> String {
+pub(crate) fn format_tokens(value: u64) -> String {
     match value {
         0..1_000 => value.to_string(),
         1_000..10_000 => format!("{:.1}k", value as f64 / 1_000.0),

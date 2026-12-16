@@ -78,8 +78,9 @@ impl Agent {
         self.push_entry(EntryPayload::Message(Message::System(SystemMessage {
             content: self.system_prompt.clone(),
         })));
-        self.context_usage.used_tokens = estimate_entries_tokens(&self.entries);
-        self.context_usage.context_window = self.model.context_window();
+        self.context_usage =
+            crate::context::context_usage(&self.entries, self.model.context_window());
+        self.context_usage.unknown = false;
     }
 
     pub fn restore_with_session(
@@ -107,7 +108,11 @@ impl Agent {
 
     /// 同 `restore`，并沿用会话文件里的 id。
     pub fn replace_session(&mut self, session_id: SessionId, entries: Vec<Entry>) {
-        if let Some(system) = entries.iter().find_map(|entry| match &entry.payload {
+        if let Some(system) = entries.iter().rev().find_map(|entry| match &entry.payload {
+            EntryPayload::Compaction(compaction) => compaction
+                .system_message
+                .as_ref()
+                .map(|system| system.content.clone()),
             EntryPayload::Message(Message::System(system)) => Some(system.content.clone()),
             _ => None,
         }) {
@@ -122,8 +127,8 @@ impl Agent {
         self.session_id = session_id;
         self.last_entry_id = entries.last().map(|entry| entry.id.clone());
         self.entries = entries;
-        self.context_usage.used_tokens = estimate_entries_tokens(&self.entries);
-        self.context_usage.context_window = self.model.context_window();
+        self.context_usage =
+            crate::context::context_usage(&self.entries, self.model.context_window());
     }
 
     pub fn clear_entry_sink(&mut self) {
@@ -178,11 +183,229 @@ impl Agent {
         self.thinking_level
     }
 
-    /// 显式记录当前档位（会话开始时使用）。
     pub fn record_thinking_level(&mut self) {
         self.push_entry(EntryPayload::ThinkingLevelChange {
             level: self.thinking_level,
         });
+    }
+
+    pub async fn compact(
+        &mut self,
+        custom_instructions: Option<&str>,
+        cancellation: CancellationToken,
+        emit: impl FnMut(AgentEvent) + Send,
+    ) -> Result<crate::CompactionResult, String> {
+        self.compact_with_reason(
+            crate::CompactionReason::Manual,
+            custom_instructions,
+            false,
+            cancellation,
+            emit,
+        )
+        .await
+    }
+
+    async fn compact_with_reason(
+        &mut self,
+        reason: crate::CompactionReason,
+        custom_instructions: Option<&str>,
+        will_retry: bool,
+        cancellation: CancellationToken,
+        mut emit: impl FnMut(AgentEvent) + Send,
+    ) -> Result<crate::CompactionResult, String> {
+        if reason != crate::CompactionReason::Manual
+            && (!self.config.compaction.enabled
+                || crate::compaction::prepare_compaction(&self.entries, self.config.compaction)
+                    .is_none())
+        {
+            return Err("Nothing to compact (session too small)".into());
+        }
+        emit(AgentEvent::CompactionStarted { reason });
+        let result = self
+            .generate_compaction(custom_instructions, cancellation.clone(), reason, &mut emit)
+            .await
+            .and_then(|result| {
+                if cancellation.is_cancelled() {
+                    Err("Compaction cancelled".into())
+                } else {
+                    Ok(result)
+                }
+            });
+        match result {
+            Ok(mut result) => {
+                let system_message = Some(SystemMessage {
+                    content: self.system_prompt.clone(),
+                });
+                self.push_entry(EntryPayload::Compaction(crate::CompactionEntry {
+                    summary: result.summary.clone(),
+                    first_kept_entry_id: result.first_kept_entry_id.clone(),
+                    tokens_before: result.tokens_before,
+                    usage: Some(result.usage.clone()),
+                    details: Some(result.details.clone()),
+                    from_hook: Some(false),
+                    system_message,
+                }));
+                self.context_usage =
+                    crate::context::context_usage(&self.entries, self.model.context_window());
+                result.estimated_tokens_after = self.context_usage.used_tokens;
+                emit(AgentEvent::ContextUsageChanged {
+                    context_usage: self.context_usage,
+                });
+                emit(AgentEvent::CompactionFinished {
+                    reason,
+                    result: Some(result.clone()),
+                    aborted: false,
+                    will_retry,
+                    error_message: None,
+                    entries: self.entries.clone(),
+                });
+                Ok(result)
+            }
+            Err(error) => {
+                let aborted = cancellation.is_cancelled() || error == "Compaction cancelled";
+                let error_message = (!aborted).then(|| {
+                    if reason == crate::CompactionReason::Overflow {
+                        format!("Context overflow recovery failed: {error}")
+                    } else if reason == crate::CompactionReason::Threshold {
+                        format!("Auto-compaction failed: {error}")
+                    } else {
+                        format!("Compaction failed: {error}")
+                    }
+                });
+                emit(AgentEvent::CompactionFinished {
+                    reason,
+                    result: None,
+                    aborted,
+                    will_retry: false,
+                    error_message,
+                    entries: Vec::new(),
+                });
+                Err(error)
+            }
+        }
+    }
+
+    async fn generate_compaction(
+        &self,
+        custom_instructions: Option<&str>,
+        cancellation: CancellationToken,
+        reason: crate::CompactionReason,
+        emit: &mut (impl FnMut(AgentEvent) + Send),
+    ) -> Result<crate::CompactionResult, String> {
+        if cancellation.is_cancelled() {
+            return Err("Compaction cancelled".into());
+        }
+        let preparation =
+            crate::compaction::prepare_compaction(&self.entries, self.config.compaction)
+                .ok_or_else(|| {
+                    if matches!(
+                        self.entries.last().map(|entry| &entry.payload),
+                        Some(EntryPayload::Compaction(_))
+                    ) {
+                        "Already compacted".to_owned()
+                    } else {
+                        "Nothing to compact (session too small)".to_owned()
+                    }
+                })?;
+        let mut usage = Usage::default();
+        let history_summary = if preparation.is_split_turn {
+            if preparation.messages_to_summarize.is_empty() {
+                preparation
+                    .previous_summary
+                    .clone()
+                    .unwrap_or_else(|| "No prior history.".into())
+            } else {
+                let prompt = crate::compaction::summary_prompt(
+                    &preparation.messages_to_summarize,
+                    preparation.previous_summary.as_deref(),
+                    custom_instructions,
+                    false,
+                );
+                let (summary, summary_usage) = crate::compaction::summarize_request(
+                    self.model.as_ref(),
+                    &prompt,
+                    crate::compaction::SummaryOptions {
+                        turn_prefix: false,
+                        thinking_level: self.thinking_level,
+                        reason,
+                    },
+                    &self.config.retry,
+                    &cancellation,
+                    emit,
+                )
+                .await?;
+                usage = summary_usage;
+                summary
+            }
+        } else {
+            let prompt = crate::compaction::summary_prompt(
+                &preparation.messages_to_summarize,
+                preparation.previous_summary.as_deref(),
+                custom_instructions,
+                false,
+            );
+            let (summary, summary_usage) = crate::compaction::summarize_request(
+                self.model.as_ref(),
+                &prompt,
+                crate::compaction::SummaryOptions {
+                    turn_prefix: false,
+                    thinking_level: self.thinking_level,
+                    reason,
+                },
+                &self.config.retry,
+                &cancellation,
+                emit,
+            )
+            .await?;
+            usage = summary_usage;
+            summary
+        };
+        let summary = if preparation.is_split_turn {
+            let prompt = crate::compaction::summary_prompt(
+                &preparation.turn_prefix_messages,
+                None,
+                custom_instructions,
+                true,
+            );
+            let (prefix_summary, prefix_usage) = crate::compaction::summarize_request(
+                self.model.as_ref(),
+                &prompt,
+                crate::compaction::SummaryOptions {
+                    turn_prefix: true,
+                    thinking_level: self.thinking_level,
+                    reason,
+                },
+                &self.config.retry,
+                &cancellation,
+                emit,
+            )
+            .await?;
+            usage.input = usage.input.saturating_add(prefix_usage.input);
+            usage.output = usage.output.saturating_add(prefix_usage.output);
+            usage.total_tokens = usage.total_tokens.saturating_add(prefix_usage.total_tokens);
+            format!(
+                "{history_summary}\n\n---\n\n**Turn Context (split turn):**\n\n{prefix_summary}"
+            )
+        } else {
+            history_summary
+        };
+        let mut summary = summary;
+        summary.push_str(&crate::compaction::format_file_operations(
+            &preparation.read_files,
+            &preparation.modified_files,
+        ));
+        let details = serde_json::json!({
+            "readFiles": preparation.read_files,
+            "modifiedFiles": preparation.modified_files,
+        });
+        Ok(crate::CompactionResult {
+            summary,
+            first_kept_entry_id: preparation.first_kept_entry_id,
+            tokens_before: preparation.tokens_before,
+            estimated_tokens_after: 0,
+            usage,
+            details,
+        })
     }
 
     /// 记录一次模型切换；投影时忽略这条条目。
@@ -220,7 +443,9 @@ impl Agent {
                 EntryPayload::Message(message) => Some(message.clone()),
                 EntryPayload::ModelChange { .. }
                 | EntryPayload::ThinkingLevelChange { .. }
-                | EntryPayload::SessionInfo { .. } => None,
+                | EntryPayload::SessionInfo { .. }
+                | EntryPayload::Compaction(_)
+                | EntryPayload::ContextOmission { .. } => None,
             })
             .collect()
     }
@@ -250,7 +475,17 @@ impl Agent {
         self.entries.clear();
         self.last_entry_id = None;
         self.session_id = SessionId::new_v4();
-        self.context_usage.used_tokens = 0;
+        self.context_usage.used_tokens = estimate_entries_tokens(&self.entries);
+        self.context_usage.unknown = false;
+    }
+
+    fn omit_entry(&mut self, target_id: &str, emit: &mut impl FnMut(AgentEvent)) {
+        let entry = self.push_entry(EntryPayload::ContextOmission {
+            target_id: target_id.to_owned(),
+        });
+        emit(AgentEvent::EntryAppended { entry });
+        self.context_usage =
+            crate::context::context_usage(&self.entries, self.model.context_window());
     }
 
     /// 追加所有完成的消息；取消只停止等待，不回滚日志或工具副作用。
@@ -260,11 +495,11 @@ impl Agent {
         cancellation: CancellationToken,
         mut emit: impl FnMut(AgentEvent) + Send,
     ) -> TurnResult {
-        let mut usage = Usage::default();
         if input.trim().is_empty() {
-            return finish_turn(
+            emit(AgentEvent::RunStarted);
+            return finish_run(
                 String::new(),
-                usage,
+                Usage::default(),
                 0,
                 TurnEndReason::Error {
                     message: "input is empty".into(),
@@ -272,6 +507,26 @@ impl Agent {
                 &mut emit,
             );
         }
+        if !self.entries.is_empty()
+            && !self.context_usage.unknown
+            && crate::compaction::should_compact(
+                self.context_usage.used_tokens,
+                self.model.context_window(),
+                self.config.compaction,
+            )
+        {
+            let _ = self
+                .compact_with_reason(
+                    crate::CompactionReason::Threshold,
+                    None,
+                    false,
+                    cancellation.clone(),
+                    &mut emit,
+                )
+                .await;
+        }
+        let mut overflow_recovery_attempted = false;
+        emit(AgentEvent::RunStarted);
         self.append_message(
             Message::User(UserMessage {
                 content: input.to_owned(),
@@ -279,249 +534,400 @@ impl Agent {
             &mut emit,
         );
 
-        for round in 0..=self.config.max_tool_rounds {
-            let mut retry_attempt = 0;
-            let mut message = loop {
-                emit(AgentEvent::AssistantStarted);
-                emit(AgentEvent::ModelThinking { round: round + 1 });
-                let context = project_entries(&self.entries);
-                let request = CompletionRequest {
-                    system_prompt: &self.system_prompt,
-                    messages: &context,
-                    tools: self.tools.definitions(),
-                    temperature: self.config.temperature,
-                    thinking_level: self.thinking_level,
+        'agent_run: loop {
+            let mut usage = Usage::default();
+            for round in 0..=self.config.max_tool_rounds {
+                let mut retry_attempt = 0;
+                let mut message = loop {
+                    emit(AgentEvent::AssistantStarted);
+                    emit(AgentEvent::ModelThinking { round: round + 1 });
+                    let context = project_entries(&self.entries);
+                    let request = CompletionRequest {
+                        system_prompt: &self.system_prompt,
+                        messages: &context,
+                        tools: self.tools.definitions(),
+                        temperature: self.config.temperature,
+                        thinking_level: self.thinking_level,
+                        max_output_tokens: None,
+                    };
+                    let mut streamed_text = String::new();
+                    let mut streamed_content = Vec::new();
+                    let mut on_delta = |delta: StreamDelta| match delta {
+                        StreamDelta::Thinking(text) => {
+                            append_streamed_content(
+                                &mut streamed_content,
+                                crate::ContentBlock::Thinking {
+                                    thinking: text.clone(),
+                                },
+                            );
+                            emit(AgentEvent::ThinkingDelta(text));
+                        }
+                        StreamDelta::Text(text) => {
+                            streamed_text.push_str(&text);
+                            append_streamed_content(
+                                &mut streamed_content,
+                                crate::ContentBlock::Text { text: text.clone() },
+                            );
+                            emit(AgentEvent::TextDelta(text));
+                        }
+                    };
+                    let response = tokio::select! {
+                        biased;
+                        _ = cancellation.cancelled() => None,
+                        response = self.model.complete_with_deltas(request, &mut on_delta) => Some(response),
+                    };
+                    let Some(response) = response else {
+                        self.append_message(
+                            Message::Assistant(aborted_assistant(streamed_content.clone())),
+                            &mut emit,
+                        );
+                        if retry_attempt > 0 {
+                            emit(AgentEvent::RetryFinished {
+                                success: false,
+                                attempt: retry_attempt,
+                                final_error: Some("Retry cancelled".into()),
+                            });
+                        }
+                        return finish_run(
+                            streamed_text,
+                            usage,
+                            round + 1,
+                            TurnEndReason::Interrupted,
+                            &mut emit,
+                        );
+                    };
+                    match response {
+                        Ok(message) => break message,
+                        Err(error) => {
+                            let error_text = error.to_string();
+                            let retry_info = error.retry_info();
+                            let failed = error_assistant(streamed_content, error_text.clone());
+                            let overflow = self.config.compaction.enabled
+                                && crate::compaction::is_context_overflow(
+                                    &failed,
+                                    self.model.context_window(),
+                                );
+                            self.append_message(Message::Assistant(failed), &mut emit);
+                            if overflow && !overflow_recovery_attempted {
+                                overflow_recovery_attempted = true;
+                                let failed_turn = finish_run(
+                                    String::new(),
+                                    usage,
+                                    round + 1,
+                                    TurnEndReason::Error {
+                                        message: error_text.clone(),
+                                    },
+                                    &mut emit,
+                                );
+                                if let Some(target_id) = self.last_entry_id.clone() {
+                                    self.omit_entry(&target_id, &mut emit);
+                                }
+                                if self
+                                    .compact_with_reason(
+                                        crate::CompactionReason::Overflow,
+                                        None,
+                                        true,
+                                        cancellation.clone(),
+                                        &mut emit,
+                                    )
+                                    .await
+                                    .is_ok()
+                                {
+                                    emit(AgentEvent::RunStarted);
+                                    continue 'agent_run;
+                                }
+                                return failed_turn;
+                            }
+                            let can_retry = retry_info.is_some()
+                                && self.config.retry.enabled
+                                && retry_attempt < self.config.retry.max_retries;
+                            if !can_retry {
+                                if retry_attempt > 0 {
+                                    emit(AgentEvent::RetryFinished {
+                                        success: false,
+                                        attempt: retry_attempt,
+                                        final_error: Some(error_text.clone()),
+                                    });
+                                }
+                                return finish_run(
+                                    String::new(),
+                                    usage,
+                                    round + 1,
+                                    TurnEndReason::Error {
+                                        message: error_text,
+                                    },
+                                    &mut emit,
+                                );
+                            }
+
+                            let next_attempt = retry_attempt + 1;
+                            let delay_ms = retry_delay(
+                                &self.config.retry,
+                                next_attempt,
+                                retry_info.and_then(|info| info.retry_after_ms),
+                            );
+                            emit(AgentEvent::RetryStarted {
+                                attempt: next_attempt,
+                                max_attempts: self.config.retry.max_retries,
+                                delay_ms,
+                                error_message: error_text,
+                            });
+                            let delay = tokio::time::sleep(Duration::from_millis(delay_ms));
+                            tokio::pin!(delay);
+                            tokio::select! {
+                                biased;
+                                _ = cancellation.cancelled() => {
+                                    self.append_message(
+                                        Message::Assistant(aborted_assistant(Vec::new())),
+                                        &mut emit,
+                                    );
+                                    emit(AgentEvent::RetryFinished {
+                                        success: false,
+                                        attempt: next_attempt,
+                                        final_error: Some("Retry cancelled".into()),
+                                    });
+                                    return finish_run(
+                                        String::new(),
+                                        usage,
+                                        round + 1,
+                                        TurnEndReason::Interrupted,
+                                        &mut emit,
+                                    );
+                                }
+                                _ = &mut delay => {}
+                            }
+                            retry_attempt = next_attempt;
+                            continue;
+                        }
+                    }
                 };
-                let mut streamed_text = String::new();
-                let mut streamed_content = Vec::new();
-                let mut on_delta = |delta: StreamDelta| match delta {
-                    StreamDelta::Thinking(text) => {
-                        append_streamed_content(
-                            &mut streamed_content,
-                            crate::ContentBlock::Thinking {
-                                thinking: text.clone(),
+                if message.stop_reason == StopReason::Error {
+                    let error = message
+                        .error_message
+                        .clone()
+                        .unwrap_or_else(|| "assistant message stopped with an error".into());
+                    message.error_message = Some(error.clone());
+                    let overflow = self.config.compaction.enabled
+                        && crate::compaction::is_context_overflow(
+                            &message,
+                            self.model.context_window(),
+                        );
+                    let text = message.text();
+                    self.append_message(Message::Assistant(message), &mut emit);
+                    if overflow && !overflow_recovery_attempted {
+                        overflow_recovery_attempted = true;
+                        let failed_turn = finish_run(
+                            text,
+                            usage,
+                            round + 1,
+                            TurnEndReason::Error {
+                                message: error.clone(),
                             },
+                            &mut emit,
                         );
-                        emit(AgentEvent::ThinkingDelta(text));
+                        if let Some(target_id) = self.last_entry_id.clone() {
+                            self.omit_entry(&target_id, &mut emit);
+                        }
+                        if self
+                            .compact_with_reason(
+                                crate::CompactionReason::Overflow,
+                                None,
+                                true,
+                                cancellation.clone(),
+                                &mut emit,
+                            )
+                            .await
+                            .is_ok()
+                        {
+                            emit(AgentEvent::RunStarted);
+                            continue 'agent_run;
+                        }
+                        return failed_turn;
                     }
-                    StreamDelta::Text(text) => {
-                        streamed_text.push_str(&text);
-                        append_streamed_content(
-                            &mut streamed_content,
-                            crate::ContentBlock::Text { text: text.clone() },
-                        );
-                        emit(AgentEvent::TextDelta(text));
-                    }
-                };
-                let response = tokio::select! {
-                    biased;
-                    _ = cancellation.cancelled() => None,
-                    response = self.model.complete_with_deltas(request, &mut on_delta) => Some(response),
-                };
-                let Some(response) = response else {
-                    self.append_message(
-                        Message::Assistant(aborted_assistant(streamed_content.clone())),
-                        &mut emit,
-                    );
                     if retry_attempt > 0 {
                         emit(AgentEvent::RetryFinished {
                             success: false,
                             attempt: retry_attempt,
-                            final_error: Some("Retry cancelled".into()),
+                            final_error: Some(error.clone()),
                         });
                     }
-                    return finish_turn(
-                        streamed_text,
+                    return finish_run(
+                        text,
                         usage,
                         round + 1,
-                        TurnEndReason::Interrupted,
+                        TurnEndReason::Error { message: error },
                         &mut emit,
                     );
-                };
-                match response {
-                    Ok(message) => break message,
-                    Err(error) => {
-                        let error_text = error.to_string();
-                        let retry_info = error.retry_info();
-                        self.append_message(
-                            Message::Assistant(error_assistant(
-                                streamed_content,
-                                error_text.clone(),
-                            )),
+                }
+                if let Err(error) = validate(&message) {
+                    let error_text = error.to_string();
+                    message.stop_reason = StopReason::Error;
+                    message.error_message = Some(error_text.clone());
+                    let text = message.text();
+                    self.append_message(Message::Assistant(message), &mut emit);
+                    if retry_attempt > 0 {
+                        emit(AgentEvent::RetryFinished {
+                            success: false,
+                            attempt: retry_attempt,
+                            final_error: Some(error_text.clone()),
+                        });
+                    }
+                    return finish_run(
+                        text,
+                        usage,
+                        round + 1,
+                        TurnEndReason::Error {
+                            message: error_text,
+                        },
+                        &mut emit,
+                    );
+                }
+
+                usage.input += message.usage.input;
+                usage.output += message.usage.output;
+                usage.total_tokens += message.usage.total_tokens;
+                let text = message.text();
+                let stop_reason = message.stop_reason;
+                let calls: Vec<_> = message.tool_calls().cloned().collect();
+                let overflow = self.config.compaction.enabled
+                    && crate::compaction::is_context_overflow(
+                        &message,
+                        self.model.context_window(),
+                    );
+                self.append_message(Message::Assistant(message), &mut emit);
+                if retry_attempt > 0 {
+                    emit(AgentEvent::RetryFinished {
+                        success: true,
+                        attempt: retry_attempt,
+                        final_error: None,
+                    });
+                }
+
+                if stop_reason == StopReason::Length {
+                    if overflow && calls.is_empty() && !overflow_recovery_attempted {
+                        overflow_recovery_attempted = true;
+                        let failed_turn =
+                            finish_run(text, usage, round + 1, TurnEndReason::Length, &mut emit);
+                        if let Some(target_id) = self.last_entry_id.clone() {
+                            self.omit_entry(&target_id, &mut emit);
+                        }
+                        if self
+                            .compact_with_reason(
+                                crate::CompactionReason::Overflow,
+                                None,
+                                true,
+                                cancellation.clone(),
+                                &mut emit,
+                            )
+                            .await
+                            .is_ok()
+                        {
+                            emit(AgentEvent::RunStarted);
+                            continue 'agent_run;
+                        }
+                        return failed_turn;
+                    }
+                    return finish_run(text, usage, round + 1, TurnEndReason::Length, &mut emit);
+                }
+                if calls.is_empty() {
+                    let should_compact = (overflow
+                        || crate::compaction::should_compact(
+                            self.context_usage.used_tokens,
+                            self.model.context_window(),
+                            self.config.compaction,
+                        ))
+                        && crate::compaction::prepare_compaction(
+                            &self.entries,
+                            self.config.compaction,
+                        )
+                        .is_some();
+                    if should_compact {
+                        let completed_turn =
+                            finish_run(text, usage, round + 1, TurnEndReason::Completed, &mut emit);
+                        let reason = if overflow {
+                            crate::CompactionReason::Overflow
+                        } else {
+                            crate::CompactionReason::Threshold
+                        };
+                        let _ = self
+                            .compact_with_reason(
+                                reason,
+                                None,
+                                false,
+                                cancellation.clone(),
+                                &mut emit,
+                            )
+                            .await;
+                        return completed_turn;
+                    }
+                    return finish_run(text, usage, round + 1, TurnEndReason::Completed, &mut emit);
+                }
+                if round == self.config.max_tool_rounds {
+                    for call in &calls {
+                        self.reject_tool_call(
+                            call,
+                            "Maximum tool rounds reached; tool call was not executed.",
+                            true,
+                            false,
                             &mut emit,
                         );
-                        let can_retry = retry_info.is_some()
-                            && self.config.retry.enabled
-                            && retry_attempt < self.config.retry.max_retries;
-                        if !can_retry {
-                            if retry_attempt > 0 {
-                                emit(AgentEvent::RetryFinished {
-                                    success: false,
-                                    attempt: retry_attempt,
-                                    final_error: Some(error_text.clone()),
-                                });
-                            }
-                            return finish_turn(
-                                String::new(),
-                                usage,
-                                round + 1,
-                                TurnEndReason::Error {
-                                    message: error_text,
-                                },
+                    }
+                    return finish_run(
+                        text,
+                        usage,
+                        round + 1,
+                        TurnEndReason::ToolRoundLimit,
+                        &mut emit,
+                    );
+                }
+
+                for (index, call) in calls.iter().enumerate() {
+                    if cancellation.is_cancelled() {
+                        for pending in &calls[index..] {
+                            self.reject_tool_call(
+                                pending,
+                                "Tool execution cancelled.",
+                                true,
+                                true,
                                 &mut emit,
                             );
                         }
-
-                        let next_attempt = retry_attempt + 1;
-                        let delay_ms = retry_delay(
-                            &self.config.retry,
-                            next_attempt,
-                            retry_info.and_then(|info| info.retry_after_ms),
+                        return finish_run(
+                            text,
+                            usage,
+                            round + 1,
+                            TurnEndReason::Interrupted,
+                            &mut emit,
                         );
-                        emit(AgentEvent::RetryStarted {
-                            attempt: next_attempt,
-                            max_attempts: self.config.retry.max_retries,
-                            delay_ms,
-                            error_message: error_text,
-                        });
-                        let delay = tokio::time::sleep(Duration::from_millis(delay_ms));
-                        tokio::pin!(delay);
-                        tokio::select! {
-                            biased;
-                            _ = cancellation.cancelled() => {
-                                self.append_message(
-                                    Message::Assistant(aborted_assistant(Vec::new())),
-                                    &mut emit,
-                                );
-                                emit(AgentEvent::RetryFinished {
-                                    success: false,
-                                    attempt: next_attempt,
-                                    final_error: Some("Retry cancelled".into()),
-                                });
-                                return finish_turn(
-                                    String::new(),
+                    }
+                    match self.execute(call, &cancellation, &mut emit).await {
+                        Some((result, duration_ms)) => {
+                            if cancellation.is_cancelled() {
+                                for (pending_index, pending) in calls[index..].iter().enumerate() {
+                                    self.reject_tool_call(
+                                        pending,
+                                        "Tool execution cancelled.",
+                                        pending_index > 0,
+                                        true,
+                                        &mut emit,
+                                    );
+                                }
+                                return finish_run(
+                                    text,
                                     usage,
                                     round + 1,
                                     TurnEndReason::Interrupted,
                                     &mut emit,
                                 );
                             }
-                            _ = &mut delay => {}
+                            self.append_message(Message::ToolResult(result.clone()), &mut emit);
+                            emit(AgentEvent::ToolCallFinished {
+                                call_id: result.tool_call_id.clone(),
+                                duration_ms,
+                                cancelled: false,
+                            });
                         }
-                        retry_attempt = next_attempt;
-                        continue;
-                    }
-                }
-            };
-            if message.stop_reason == StopReason::Error {
-                let error = message
-                    .error_message
-                    .clone()
-                    .unwrap_or_else(|| "assistant message stopped with an error".into());
-                message.error_message = Some(error.clone());
-                let text = message.text();
-                self.append_message(Message::Assistant(message), &mut emit);
-                if retry_attempt > 0 {
-                    emit(AgentEvent::RetryFinished {
-                        success: false,
-                        attempt: retry_attempt,
-                        final_error: Some(error.clone()),
-                    });
-                }
-                return finish_turn(
-                    text,
-                    usage,
-                    round + 1,
-                    TurnEndReason::Error { message: error },
-                    &mut emit,
-                );
-            }
-            if let Err(error) = validate(&message) {
-                let error_text = error.to_string();
-                message.stop_reason = StopReason::Error;
-                message.error_message = Some(error_text.clone());
-                let text = message.text();
-                self.append_message(Message::Assistant(message), &mut emit);
-                if retry_attempt > 0 {
-                    emit(AgentEvent::RetryFinished {
-                        success: false,
-                        attempt: retry_attempt,
-                        final_error: Some(error_text.clone()),
-                    });
-                }
-                return finish_turn(
-                    text,
-                    usage,
-                    round + 1,
-                    TurnEndReason::Error {
-                        message: error_text,
-                    },
-                    &mut emit,
-                );
-            }
-
-            usage.input += message.usage.input;
-            usage.output += message.usage.output;
-            usage.total_tokens += message.usage.total_tokens;
-            let text = message.text();
-            let stop_reason = message.stop_reason;
-            let calls: Vec<_> = message.tool_calls().cloned().collect();
-            self.append_message(Message::Assistant(message), &mut emit);
-            if retry_attempt > 0 {
-                emit(AgentEvent::RetryFinished {
-                    success: true,
-                    attempt: retry_attempt,
-                    final_error: None,
-                });
-            }
-
-            if stop_reason == StopReason::Length {
-                return finish_turn(text, usage, round + 1, TurnEndReason::Length, &mut emit);
-            }
-            if calls.is_empty() {
-                return finish_turn(text, usage, round + 1, TurnEndReason::Completed, &mut emit);
-            }
-            if round == self.config.max_tool_rounds {
-                for call in &calls {
-                    self.reject_tool_call(
-                        call,
-                        "Maximum tool rounds reached; tool call was not executed.",
-                        true,
-                        false,
-                        &mut emit,
-                    );
-                }
-                return finish_turn(
-                    text,
-                    usage,
-                    round + 1,
-                    TurnEndReason::ToolRoundLimit,
-                    &mut emit,
-                );
-            }
-
-            for (index, call) in calls.iter().enumerate() {
-                if cancellation.is_cancelled() {
-                    for pending in &calls[index..] {
-                        self.reject_tool_call(
-                            pending,
-                            "Tool execution cancelled.",
-                            true,
-                            true,
-                            &mut emit,
-                        );
-                    }
-                    return finish_turn(
-                        text,
-                        usage,
-                        round + 1,
-                        TurnEndReason::Interrupted,
-                        &mut emit,
-                    );
-                }
-                match self.execute(call, &cancellation, &mut emit).await {
-                    Some((result, duration_ms)) => {
-                        if cancellation.is_cancelled() {
+                        None => {
                             for (pending_index, pending) in calls[index..].iter().enumerate() {
                                 self.reject_tool_call(
                                     pending,
@@ -531,7 +937,7 @@ impl Agent {
                                     &mut emit,
                                 );
                             }
-                            return finish_turn(
+                            return finish_run(
                                 text,
                                 usage,
                                 round + 1,
@@ -539,41 +945,32 @@ impl Agent {
                                 &mut emit,
                             );
                         }
-                        self.append_message(Message::ToolResult(result.clone()), &mut emit);
-                        emit(AgentEvent::ToolCallFinished {
-                            call_id: result.tool_call_id.clone(),
-                            duration_ms,
-                            cancelled: false,
-                        });
-                    }
-                    None => {
-                        for (pending_index, pending) in calls[index..].iter().enumerate() {
-                            self.reject_tool_call(
-                                pending,
-                                "Tool execution cancelled.",
-                                pending_index > 0,
-                                true,
-                                &mut emit,
-                            );
-                        }
-                        return finish_turn(
-                            text,
-                            usage,
-                            round + 1,
-                            TurnEndReason::Interrupted,
-                            &mut emit,
-                        );
                     }
                 }
+                if crate::compaction::should_compact(
+                    self.context_usage.used_tokens,
+                    self.model.context_window(),
+                    self.config.compaction,
+                ) {
+                    let _ = self
+                        .compact_with_reason(
+                            crate::CompactionReason::Threshold,
+                            None,
+                            false,
+                            cancellation.clone(),
+                            &mut emit,
+                        )
+                        .await;
+                }
             }
+            unreachable!("the final model request handles the round limit")
         }
-        unreachable!("the final model request handles the round limit")
     }
 
     fn append_message(&mut self, message: Message, emit: &mut impl FnMut(AgentEvent)) {
         self.push_entry(EntryPayload::Message(message.clone()));
-        self.context_usage.used_tokens = estimate_entries_tokens(&self.entries);
-        self.context_usage.context_window = self.model.context_window();
+        self.context_usage =
+            crate::context::context_usage(&self.entries, self.model.context_window());
         emit(AgentEvent::MessageAdded { message });
         emit(AgentEvent::ContextUsageChanged {
             context_usage: self.context_usage,
@@ -719,6 +1116,16 @@ fn retry_delay(config: &crate::RetryConfig, attempt: usize, retry_after_ms: Opti
     requested.min(config.max_delay_ms)
 }
 
+fn finish_run(
+    response: String,
+    usage: Usage,
+    rounds: usize,
+    reason: TurnEndReason,
+    emit: &mut impl FnMut(AgentEvent),
+) -> TurnResult {
+    finish_turn(response, usage, rounds, reason, emit)
+}
+
 fn finish_turn(
     response: String,
     usage: Usage,
@@ -730,6 +1137,9 @@ fn finish_turn(
         reason: reason.clone(),
         usage: usage.clone(),
         rounds,
+    });
+    emit(AgentEvent::RunFinished {
+        reason: reason.clone(),
     });
     TurnResult {
         response,

@@ -9,7 +9,7 @@ mod ui;
 use ahx_host::{
     Agent, AgentEvent, CancellationToken, JsonEventEncoder, Message, PromptSource,
     PromptSourceKind, StartupOptions, TrustDecider, TrustDecision, TrustPrompt, TurnEndReason,
-    agent_end, agent_start, prepare,
+    prepare,
 };
 use anyhow::{Context, Result, bail};
 use app::App;
@@ -415,14 +415,12 @@ async fn run_json(options: StartupOptions, messages: Vec<String>) -> Result<Exit
     let mut agent = prepared.agent;
     let mut stdout = BufWriter::new(io::stdout());
     write_json_line(&mut stdout, &prepared.session_header)?;
-    write_json_line(&mut stdout, &agent_start())?;
 
     let mut encoder = JsonEventEncoder::default();
-    let mut end_reason = TurnEndReason::Completed;
     let mut interrupted = false;
     for prompt in messages {
         let mut output_error = None;
-        let (result, was_interrupted) = run_turn_with_interrupt(&mut agent, &prompt, |event| {
+        let (_result, was_interrupted) = run_turn_with_interrupt(&mut agent, &prompt, |event| {
             if output_error.is_some() {
                 return;
             }
@@ -437,14 +435,11 @@ async fn run_json(options: StartupOptions, messages: Vec<String>) -> Result<Exit
         if let Some(error) = output_error {
             return Err(error);
         }
-        end_reason = result.end_reason;
         if was_interrupted {
             interrupted = true;
-            end_reason = TurnEndReason::Interrupted;
             break;
         }
     }
-    write_json_line(&mut stdout, &agent_end(&end_reason))?;
     stdout.flush()?;
     Ok(if interrupted {
         ExitCode::from(130)

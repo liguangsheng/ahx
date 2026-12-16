@@ -1,9 +1,9 @@
 use ahx_core::{
-    Agent, AgentConfig, AgentEvent, AssistantMessage, CancellationToken, CompletionRequest,
-    ContentBlock, Message, Model, ModelError, Plugin, PluginManifest, RegistryError, RetryConfig,
-    StopReason, TextSink, ThinkingFormat, ThinkingLevel, ThinkingSettings, Tool, ToolCall,
-    ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnEndReason, Usage,
-    async_trait,
+    Agent, AgentConfig, AgentEvent, AssistantMessage, CancellationToken, CompactionReason,
+    CompactionSettings, CompletionRequest, ContentBlock, Message, Model, ModelError, Plugin,
+    PluginManifest, RegistryError, RetryConfig, StopReason, TextSink, ThinkingFormat,
+    ThinkingLevel, ThinkingSettings, Tool, ToolCall, ToolContext, ToolDefinition, ToolError,
+    ToolOutput, ToolRegistry, TurnEndReason, Usage, async_trait, project_entries,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -135,6 +135,12 @@ fn request_message(message: &Message) -> Value {
             "command": bash.command,
             "output": bash.output,
             "excludeFromContext": bash.exclude_from_context,
+        }),
+        Message::CompactionSummary {
+            summary,
+            tokens_before,
+        } => json!({
+            "role":"compactionSummary", "summary":summary, "tokensBefore":tokens_before
         }),
         Message::ToolResult(result) => json!({
             "role":"toolResult",
@@ -694,6 +700,403 @@ async fn tool_progress_events_keep_order_without_changing_model_requests() {
 }
 
 #[tokio::test]
+async fn manual_compaction_uses_pi_summary_request_and_resumes_projection() {
+    let script = scripted(vec![
+        Ok(response("old answer", vec![])),
+        Err(ModelError::RetryableApi {
+            message: "503 temporarily unavailable".into(),
+            status: Some(503),
+            retry_after_ms: None,
+        }),
+        Ok(response("checkpoint", vec![])),
+        Ok(response("continued", vec![])),
+    ]);
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        ToolRegistry::new(),
+        AgentConfig {
+            retry: RetryConfig {
+                enabled: true,
+                max_retries: 1,
+                base_delay_ms: 0,
+                max_delay_ms: 0,
+            },
+            compaction: CompactionSettings {
+                keep_recent_tokens: 0,
+                ..CompactionSettings::default()
+            },
+            ..AgentConfig::default()
+        },
+    );
+    agent.begin_session();
+    agent
+        .run_turn("old request", CancellationToken::new(), |_| {})
+        .await;
+    let mut events = Vec::new();
+    let result = agent
+        .compact(
+            Some("focus on exact paths"),
+            CancellationToken::new(),
+            |event| events.push(event),
+        )
+        .await
+        .unwrap();
+    assert!(result.summary.contains("**Turn Context (split turn):**"));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::CompactionStarted {
+            reason: CompactionReason::Manual
+        }
+    )));
+    assert!(events.iter().any(|event| matches!(event,
+        AgentEvent::SummarizationRetryScheduled {
+            attempt: 1, max_attempts: 1, error_message, ..
+        } if error_message.contains("503 temporarily unavailable")
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::SummarizationRetryStarted {
+            reason: CompactionReason::Manual
+        }
+    )));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::SummarizationRetryFinished))
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::CompactionFinished {
+            reason: CompactionReason::Manual,
+            result: Some(_),
+            ..
+        }
+    )));
+    assert!(agent.context_usage().unknown);
+
+    {
+        let compaction_script = script.lock().unwrap();
+        assert_eq!(
+            compaction_script.system_prompts[1],
+            ahx_core::compaction::SUMMARIZATION_SYSTEM_PROMPT
+        );
+        assert!(compaction_script.offered[1].is_empty());
+        let actual_summary_request = match &compaction_script.requests[1][0] {
+            Message::User(user) => user.content.as_str(),
+            other => panic!("unexpected compaction message: {other:?}"),
+        };
+        assert!(
+            actual_summary_request
+                .starts_with("# Conversation\n[User]: old request\n\n# Instructions\n")
+        );
+        assert!(actual_summary_request.ends_with("Additional focus: focus on exact paths"));
+    }
+
+    let entries = agent.entries().to_vec();
+    let expected = project_entries(&entries);
+    let restored_script = scripted(vec![Ok(response_with_usage("continued", vec![], 10, 2))]);
+    let mut restored = Agent::restore_with_session(
+        agent.session_id(),
+        MockModel {
+            script: Arc::clone(&restored_script),
+        },
+        ToolRegistry::new(),
+        AgentConfig {
+            system_prompt: "changed system prompt".into(),
+            ..AgentConfig::default()
+        },
+        entries,
+    );
+    restored
+        .run_turn("continue", CancellationToken::new(), |_| {})
+        .await;
+    assert!(!restored.context_usage().unknown);
+    let requests = restored_script.lock().unwrap();
+    assert_eq!(
+        requests.system_prompts[0],
+        "You are a concise, reliable coding assistant. Use tools when they are useful."
+    );
+    assert_eq!(&requests.requests[0][..expected.len()], expected.as_slice());
+    assert!(requests.requests[0].iter().any(|message| matches!(message, Message::User(user) if user.content.contains("conversation history before this point was compacted"))));
+}
+
+#[tokio::test]
+async fn threshold_compaction_emits_unknown_usage_after_large_reply() {
+    let script = scripted_with_context(
+        vec![
+            Ok(response_with_usage("answer", vec![], 4, 1)),
+            Ok(response("checkpoint", vec![])),
+        ],
+        8,
+    );
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        ToolRegistry::new(),
+        AgentConfig {
+            compaction: CompactionSettings {
+                reserve_tokens: 4,
+                keep_recent_tokens: 0,
+                ..CompactionSettings::default()
+            },
+            ..AgentConfig::default()
+        },
+    );
+    agent.begin_session();
+    let mut events = Vec::new();
+    let result = agent
+        .run_turn("request", CancellationToken::new(), |event| {
+            events.push(event)
+        })
+        .await;
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::CompactionStarted {
+            reason: CompactionReason::Threshold
+        }
+    )));
+    assert!(agent.context_usage().unknown);
+}
+
+#[tokio::test]
+async fn threshold_after_tools_compacts_before_the_next_assistant_request() {
+    let calls = vec![ToolCall {
+        id: "long-output".into(),
+        name: "echo".into(),
+        arguments: json!({"value":"x".repeat(800)}),
+    }];
+    let script = scripted_with_context(
+        vec![
+            Ok(response_with_usage("", calls, 10, 1)),
+            Ok(response("checkpoint", vec![])),
+            Ok(response_with_usage("finished", vec![], 20, 1)),
+        ],
+        256,
+    );
+    let mut tools = ToolRegistry::new();
+    tools.register_plugin(TestPlugin).unwrap();
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        tools,
+        AgentConfig {
+            compaction: CompactionSettings {
+                enabled: true,
+                reserve_tokens: 100,
+                keep_recent_tokens: 1,
+            },
+            ..AgentConfig::default()
+        },
+    );
+    let mut events = Vec::new();
+    let result = agent
+        .run_turn("large tool result", CancellationToken::new(), |event| {
+            events.push(event)
+        })
+        .await;
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    assert!(!agent.context_usage().unknown);
+    let requests = script.lock().unwrap();
+    assert_eq!(requests.requests.len(), 3);
+    assert_eq!(
+        requests.system_prompts[1],
+        ahx_core::compaction::SUMMARIZATION_SYSTEM_PROMPT
+    );
+    assert!(requests.requests[2].iter().any(|message| matches!(message, Message::ToolResult(result) if result.content == format!("echo: {}", "x".repeat(800)))));
+    assert!(requests.requests[2].iter().any(
+        |message| matches!(message, Message::User(user) if user.content.contains("checkpoint"))
+    ));
+    let result_added = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                AgentEvent::MessageAdded {
+                    message: Message::ToolResult(_)
+                }
+            )
+        })
+        .unwrap();
+    let compact_started = events
+        .iter()
+        .position(|event| matches!(event, AgentEvent::CompactionStarted { .. }))
+        .unwrap();
+    assert!(result_added < compact_started);
+}
+
+#[tokio::test]
+async fn cancelled_compaction_preserves_entries_and_does_not_retry_the_turn() {
+    let script = scripted(vec![
+        Ok(response("old reply", vec![])),
+        Ok(response("checkpoint", vec![])),
+    ]);
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        ToolRegistry::new(),
+        AgentConfig {
+            compaction: CompactionSettings {
+                keep_recent_tokens: 0,
+                ..CompactionSettings::default()
+            },
+            ..AgentConfig::default()
+        },
+    );
+    agent
+        .run_turn("old request", CancellationToken::new(), |_| {})
+        .await;
+    let before = agent.entries().to_vec();
+    let cancellation = CancellationToken::new();
+    cancellation.cancel();
+    let mut events = Vec::new();
+    assert!(
+        agent
+            .compact(None, cancellation, |event| events.push(event))
+            .await
+            .is_err()
+    );
+    assert_eq!(agent.entries(), before);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::CompactionFinished {
+            aborted: true,
+            result: None,
+            will_retry: false,
+            ..
+        }
+    )));
+    assert_eq!(script.lock().unwrap().requests.len(), 1);
+}
+
+#[tokio::test]
+async fn overflow_compacts_and_retries_only_once() {
+    let mut overflow = response("failed", vec![]);
+    overflow.stop_reason = StopReason::Error;
+    overflow.error_message = Some("Your input exceeds the context window of this model".into());
+    let script = scripted_with_context(
+        vec![
+            Ok(overflow),
+            Ok(response("checkpoint", vec![])),
+            Ok(response("recovered", vec![])),
+        ],
+        64,
+    );
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        ToolRegistry::new(),
+        AgentConfig {
+            compaction: CompactionSettings {
+                keep_recent_tokens: 0,
+                ..CompactionSettings::default()
+            },
+            ..AgentConfig::default()
+        },
+    );
+    agent.begin_session();
+    let mut events = Vec::new();
+    let result = agent
+        .run_turn("overflowing request", CancellationToken::new(), |event| {
+            events.push(event)
+        })
+        .await;
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    let requests = script.lock().unwrap();
+    assert_eq!(requests.requests.len(), 3);
+    assert!(requests.requests[2].iter().any(|message| matches!(message, Message::User(user) if user.content.contains("conversation history before this point was compacted"))));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::CompactionStarted {
+            reason: CompactionReason::Overflow
+        }
+    )));
+    let failed_assistant = events
+        .iter()
+        .position(|event| matches!(event, AgentEvent::MessageAdded { message: Message::Assistant(assistant) } if assistant.stop_reason == StopReason::Error))
+        .unwrap();
+    let failed_run_end = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                AgentEvent::RunFinished {
+                    reason: TurnEndReason::Error { .. }
+                }
+            )
+        })
+        .unwrap();
+    let omission = events
+        .iter()
+        .position(|event| matches!(event, AgentEvent::EntryAppended { .. }))
+        .unwrap();
+    let compact_start = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                AgentEvent::CompactionStarted {
+                    reason: CompactionReason::Overflow
+                }
+            )
+        })
+        .unwrap();
+    let retry_start = events
+        .iter()
+        .rposition(|event| matches!(event, AgentEvent::RunStarted))
+        .unwrap();
+    assert!(
+        failed_assistant < failed_run_end
+            && failed_run_end < omission
+            && omission < compact_start
+            && compact_start < retry_start
+    );
+}
+
+#[tokio::test]
+async fn overflow_recovery_is_bounded_to_one_retry() {
+    let overflow_message = || {
+        let mut message = response("failed", vec![]);
+        message.stop_reason = StopReason::Error;
+        message.error_message = Some("Your input exceeds the context window of this model".into());
+        message
+    };
+    let script = scripted_with_context(
+        vec![
+            Ok(overflow_message()),
+            Ok(response("checkpoint", vec![])),
+            Ok(overflow_message()),
+        ],
+        64,
+    );
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        ToolRegistry::new(),
+        AgentConfig {
+            compaction: CompactionSettings {
+                keep_recent_tokens: 0,
+                ..CompactionSettings::default()
+            },
+            ..AgentConfig::default()
+        },
+    );
+    agent.begin_session();
+    let result = agent
+        .run_turn("overflowing request", CancellationToken::new(), |_| {})
+        .await;
+    assert!(matches!(result.end_reason, TurnEndReason::Error { .. }));
+    assert_eq!(script.lock().unwrap().requests.len(), 3);
+}
+
+#[tokio::test]
 async fn cooperative_tool_cancellation_returns_within_one_second() {
     let started = Arc::new(Notify::new());
     let script = scripted(vec![Ok(response(
@@ -889,6 +1292,7 @@ async fn context_usage_tracks_the_latest_successful_reply() {
         ContextUsage {
             used_tokens: 23,
             context_window: ahx_core::DEFAULT_CONTEXT_WINDOW,
+            unknown: false,
         }
     );
     let update_values: Vec<_> = events
@@ -933,6 +1337,7 @@ async fn context_usage_tracks_the_latest_successful_reply() {
         ContextUsage {
             used_tokens: 29,
             context_window: 64_000,
+            unknown: false,
         }
     );
     agent.clear_history();
@@ -941,6 +1346,7 @@ async fn context_usage_tracks_the_latest_successful_reply() {
         ContextUsage {
             used_tokens: 0,
             context_window: 64_000,
+            unknown: false,
         }
     );
 }
