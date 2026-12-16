@@ -290,6 +290,16 @@ ahx --mode json "检查工具调用" > events.jsonl
 
 无界面模式不能弹出项目文件信任对话框：`--approve` / `--no-approve` 优先；否则使用已保存决定。没有保存决定时，`default_project_trust = "always"` 才加载项目 `.ahx` 提示词，`ask` 和 `never` 跳过并向 stderr 发出提示。
 
+## 会话
+
+默认每次运行都会在 `~/.ahx/sessions/--<cwd 编码>--/<时间>_<id>.jsonl` 写一份会话文件，目录与命名同 Pi：cwd 去掉开头分隔符，`/`、`\`、`:` 换成 `-`，两侧加 `--`；文件名是 header 时间戳（`:`、`.` 换成 `-`）加下划线和会话 id。
+
+- 首行 header 形如 `{"type":"session","version":3,"id":"…","timestamp":"…","cwd":"…"}`；之后每个条目一行，带 8 位十六进制 `id`、`parentId` 和 ISO 8601 `timestamp`，连成一条链。
+- 条目类型：`message`（user、assistant、toolResult、bashExecution，以及会话开始时记录系统提示词的 system 消息）、`model_change`、`thinking_level_change`。
+- 每条写完立即刷盘；进程被 kill -9 后，已写出的行仍可逐行解析。
+- 打印、JSON、全屏三种模式默认都落盘；`--no-session` 只留在内存，`--session-dir <DIR>` 改存放位置。JSON 模式的首条 `session` 记录与文件 header 是同一个对象。
+- 没有有效回复时，上下文占用会把系统提示词一起估算；有模型用量后以用量为准。
+
 ## Workspace
 
 ```text

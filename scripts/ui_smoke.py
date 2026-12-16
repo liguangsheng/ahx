@@ -710,7 +710,24 @@ def main():
             trust_file = Path(ahx_home, "trust.json")
             assert json.loads(trust_file.read_text()) == {os.path.realpath(workspace): True}
             assert trust_file.stat().st_mode & 0o777 == 0o600
-            print("PASS: 信任对话框、SYSTEM.md、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复")
+            session_files = list(Path(ahx_home, "sessions").rglob("*.jsonl"))
+            assert len(session_files) == 1, session_files
+            session_entries = [
+                json.loads(line)
+                for line in session_files[0].read_text().splitlines()
+            ]
+            assert session_entries[0]["type"] == "session"
+            assert session_entries[0]["version"] == 3
+            assert session_entries[1]["message"]["role"] == "system"
+            bash_entries = [
+                entry["message"] for entry in session_entries[1:]
+                if entry.get("message", {}).get("role") == "bashExecution"
+            ]
+            assert {message["command"] for message in bash_entries} >= {
+                "echo SMOKE_BASH_MARKER", "echo SMOKE_EXCLUDED_MARKER"
+            }, bash_entries
+            assert {message["excludeFromContext"] for message in bash_entries} == {False, True}, bash_entries
+            print("PASS: 信任对话框、会话落盘、SYSTEM.md、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复")
     finally:
         if process and process.poll() is None:
             process.kill()

@@ -69,6 +69,8 @@ fn estimate_message_tokens(message: &Message) -> u64 {
                 utf16_len(&bash_execution_text(bash))
             }
         }
+        // 系统提示词占用只有在没有有效回复时才由它决定；有 usage 时会被覆盖。
+        Message::System(system) => utf16_len(&system.content),
     };
     chars.div_ceil(4) as u64
 }
@@ -123,6 +125,10 @@ pub fn project_context(messages: &[Message]) -> Vec<Message> {
             Message::User(_) => {
                 close_pending(&mut projected, &mut pending_calls, &mut result_ids);
                 projected.push(message.clone());
+            }
+            Message::System(_) => {
+                // 系统提示词随请求的 system 字段发送，不放进消息列表。
+                continue;
             }
             Message::BashExecution(bash) => {
                 // `!!` 只留在日志里，不进入模型上下文。

@@ -1,8 +1,9 @@
 use crate::{
     AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, ContextUsage, Entry,
-    EntryPayload, Message, Model, ModelError, SessionId, StopReason, StreamDelta, ThinkingLevel,
-    ToolCall, ToolContext, ToolError, ToolRegistry, ToolResultMessage, TurnEndReason, TurnResult,
-    Usage, UserMessage, estimate_entries_tokens, new_entry_id, now_iso8601, project_entries,
+    EntryPayload, Message, Model, ModelError, SessionId, StopReason, StreamDelta, SystemMessage,
+    ThinkingLevel, ToolCall, ToolContext, ToolError, ToolRegistry, ToolResultMessage,
+    TurnEndReason, TurnResult, Usage, UserMessage, estimate_entries_tokens, new_entry_id,
+    now_iso8601, now_unix_ms, project_entries,
 };
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -10,6 +11,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 const TOOL_CANCEL_GRACE: Duration = Duration::from_secs(5);
+
+type EntrySink = Box<dyn Fn(&Entry) + Send + Sync>;
 
 pub struct Agent {
     model: Box<dyn Model>,
@@ -21,6 +24,7 @@ pub struct Agent {
     context_usage: ContextUsage,
     entries: Vec<Entry>,
     last_entry_id: Option<String>,
+    entry_sink: Option<EntrySink>,
 }
 
 impl Agent {
@@ -37,13 +41,28 @@ impl Agent {
             model: Box::new(model),
             tools,
             config,
-            session_id: SessionId::new_v4(),
+            session_id: uuid::Uuid::now_v7(),
             system_prompt,
             thinking_level,
             context_usage,
             entries: Vec::new(),
             last_entry_id: None,
+            entry_sink: None,
         }
+    }
+
+    /// 挂上条目写入回调（会话落盘）；之后每条新条目都会交出去。
+    pub fn set_entry_sink(&mut self, sink: impl Fn(&Entry) + Send + Sync + 'static) {
+        self.entry_sink = Some(Box::new(sink));
+    }
+
+    /// 会话开始：把当前系统提示词记成一条 system 消息条目，占用随条目计算。
+    pub fn begin_session(&mut self) {
+        self.push_entry(EntryPayload::Message(Message::System(SystemMessage {
+            content: self.system_prompt.clone(),
+        })));
+        self.context_usage.used_tokens = estimate_entries_tokens(&self.entries);
+        self.context_usage.context_window = self.model.context_window();
     }
 
     /// 从条目恢复：历史、thinking 档位与占用；模型和工具由调用方提供。
@@ -53,7 +72,20 @@ impl Agent {
         config: AgentConfig,
         entries: Vec<Entry>,
     ) -> Self {
+        let session_id = SessionId::new_v4();
+        Self::restore_with_session(session_id, model, tools, config, entries)
+    }
+
+    /// 同 `restore`，并沿用会话文件里的 id。
+    pub fn restore_with_session(
+        session_id: SessionId,
+        model: impl Model + 'static,
+        tools: ToolRegistry,
+        config: AgentConfig,
+        entries: Vec<Entry>,
+    ) -> Self {
         let mut agent = Self::new(model, tools, config);
+        agent.session_id = session_id;
         if let Some(level) = entries.iter().rev().find_map(|entry| match &entry.payload {
             EntryPayload::ThinkingLevelChange { level } => Some(*level),
             _ => None,
@@ -131,6 +163,7 @@ impl Agent {
         self.entries
             .iter()
             .filter_map(|entry| match &entry.payload {
+                EntryPayload::Message(Message::System(_)) => None,
                 EntryPayload::Message(message) => Some(message.clone()),
                 EntryPayload::ModelChange { .. } | EntryPayload::ThinkingLevelChange { .. } => None,
             })
@@ -147,10 +180,14 @@ impl Agent {
             id: new_entry_id(),
             parent_id: self.last_entry_id.clone(),
             timestamp: now_iso8601(),
+            timestamp_ms: now_unix_ms(),
             payload,
         };
         self.last_entry_id = Some(entry.id.clone());
         self.entries.push(entry.clone());
+        if let Some(sink) = &self.entry_sink {
+            sink(&entry);
+        }
         entry
     }
 

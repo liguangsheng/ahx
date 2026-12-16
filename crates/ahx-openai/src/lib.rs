@@ -234,6 +234,10 @@ fn wire_messages(
         Message::BashExecution(bash) => {
             json!({"role":"user", "content": ahx_core::bash_execution_text(bash)})
         }
+        // 系统提示词走请求的 system 字段，不会出现在 messages 里。
+        Message::System(system) => {
+            json!({"role":"system", "content": system.content})
+        }
         Message::Assistant(message) => {
             let text = message.text();
             let calls: Vec<_> = message.tool_calls().collect();

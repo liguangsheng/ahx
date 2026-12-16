@@ -126,6 +126,10 @@ fn request_message(message: &Message) -> Value {
                 }),
             }).collect::<Vec<_>>()
         }),
+        Message::System(system) => json!({
+            "role":"system",
+            "content": system.content,
+        }),
         Message::BashExecution(bash) => json!({
             "role":"bashExecution",
             "command": bash.command,

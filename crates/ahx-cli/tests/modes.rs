@@ -103,7 +103,13 @@ fn json_mode_streams_pi_shaped_events_and_authoritative_messages() {
     );
     let records = output_json(&output.stdout);
     assert_eq!(records[0]["type"], "session");
-    assert_eq!(records[0]["version"], 1);
+    assert_eq!(records[0]["version"], 3);
+    assert_eq!(records[0]["id"].as_str().unwrap().len(), 36);
+    assert!(
+        records[0]["timestamp"].as_str().unwrap().ends_with('Z'),
+        "{}",
+        records[0]
+    );
     assert_eq!(
         records[0]["cwd"],
         workspace.path().to_string_lossy().as_ref()
@@ -771,4 +777,172 @@ fn retry_after_delay_is_honored_and_capped_by_policy() {
         .find(|record| record["type"] == "auto_retry_start")
         .unwrap();
     assert!(retry["delayMs"].as_u64().unwrap() >= 1_000);
+}
+
+fn session_files(home: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut files = Vec::new();
+    let root = home.join("sessions");
+    let mut stack = vec![root];
+    while let Some(directory) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "jsonl")
+            {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn read_session(path: &std::path::Path) -> Vec<Value> {
+    fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn print_and_json_modes_persist_sessions_with_the_pi_header() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--print", "hello"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+
+    let files = session_files(home.path());
+    assert_eq!(files.len(), 1, "{files:?}");
+    let lines = read_session(&files[0]);
+    let header = &lines[0];
+    assert_eq!(header["type"], "session");
+    assert_eq!(header["version"], 3);
+    assert_eq!(header["cwd"], workspace.path().to_string_lossy().as_ref());
+    assert!(
+        files[0]
+            .parent()
+            .unwrap()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("--")
+    );
+    let kinds: Vec<&str> = lines
+        .iter()
+        .skip(1)
+        .map(|line| line["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds[0], "message");
+    assert_eq!(lines[1]["message"]["role"], "system");
+    assert!(kinds.contains(&"message"));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["message"]["role"] == "assistant")
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["message"]["role"] == "toolResult")
+    );
+    for line in lines.iter().skip(1) {
+        assert_eq!(line["id"].as_str().unwrap().len(), 8, "{line}");
+        assert!(line["timestamp"].as_str().unwrap().ends_with('Z'));
+    }
+
+    // JSON 模式首行与文件 header 一致。
+    let (home2, workspace2) = layout();
+    let output = invoke(
+        &server,
+        home2.path(),
+        workspace2.path(),
+        &["--mode", "json", "hello"],
+        None,
+    );
+    let records = output_json(&output.stdout);
+    let files = session_files(home2.path());
+    assert_eq!(files.len(), 1);
+    let lines = read_session(&files[0]);
+    assert_eq!(records[0], lines[0]);
+}
+
+#[test]
+fn no_session_writes_nothing_and_session_dir_overrides_location() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--print", "--no-session", "hello"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert!(session_files(home.path()).is_empty());
+
+    let custom = home.path().join("custom-sessions");
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &[
+            "--print",
+            "--session-dir",
+            custom.to_str().unwrap(),
+            "hello",
+        ],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert!(session_files(home.path()).is_empty());
+    let files: Vec<_> = fs::read_dir(&custom)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn kill_9_keeps_every_written_line_parseable() {
+    let server = MockServer::start(Scenario::Hold);
+    let (home, workspace) = layout();
+    let mut child = command(&server, home.path(), workspace.path())
+        .args(["--print", "kill me"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while server.requests().is_empty() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    // 请求已经发出，说明 system 与 user 条目都已刷盘。
+    let files = session_files(home.path());
+    assert_eq!(files.len(), 1, "{files:?}");
+    let before = read_session(&files[0]);
+    assert!(before.len() >= 3, "{before:#?}");
+    child.kill().unwrap();
+    let _ = child.wait();
+
+    let lines = read_session(&files[0]);
+    assert!(lines.len() >= before.len(), "{lines:#?}");
+    assert_eq!(lines[0]["type"], "session");
+    assert_eq!(lines[1]["message"]["role"], "system");
+    assert_eq!(lines[2]["message"]["role"], "user");
 }

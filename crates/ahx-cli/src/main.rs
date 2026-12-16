@@ -9,7 +9,7 @@ mod ui;
 use ahx_host::{
     Agent, AgentEvent, CancellationToken, JsonEventEncoder, Message, PromptSource,
     PromptSourceKind, StartupOptions, TrustDecider, TrustDecision, TrustPrompt, TurnEndReason,
-    agent_end, agent_start, prepare, session_header,
+    agent_end, agent_start, prepare,
 };
 use anyhow::{Context, Result, bail};
 use app::App;
@@ -84,6 +84,10 @@ struct Args {
     no_approve: bool,
     #[arg(long, help = "Disable AGENTS.md and CLAUDE.md discovery")]
     no_context_files: bool,
+    #[arg(long, help = "Use an in-memory session that is not persisted")]
+    no_session: bool,
+    #[arg(long, value_name = "DIR", help = "Override session storage directory")]
+    session_dir: Option<PathBuf>,
     #[arg(long)]
     temperature: Option<f32>,
     #[arg(long, value_parser = parse_thinking_level)]
@@ -179,6 +183,8 @@ async fn run() -> Result<ExitCode> {
             _ => None,
         },
         no_context_files: args.no_context_files,
+        no_session: args.no_session,
+        session_dir: args.session_dir,
         temperature: args.temperature,
         thinking_level: args.thinking,
         tools: args.tools,
@@ -342,9 +348,8 @@ async fn run_json(options: StartupOptions, messages: Vec<String>) -> Result<Exit
         eprintln!("Warning: {warning}");
     }
     let mut agent = prepared.agent;
-    let cwd = prepared.workspace.display().to_string();
     let mut stdout = BufWriter::new(io::stdout());
-    write_json_line(&mut stdout, &session_header(agent.session_id(), &cwd))?;
+    write_json_line(&mut stdout, &prepared.session_header)?;
     write_json_line(&mut stdout, &agent_start())?;
 
     let mut encoder = JsonEventEncoder::default();

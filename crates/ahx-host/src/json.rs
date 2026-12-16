@@ -15,8 +15,15 @@ pub struct JsonEventEncoder {
     tool_results: HashMap<String, ToolResultMessage>,
 }
 
+/// 会话 header：文件首行与 JSON 模式首条记录共用同一个值。
 pub fn session_header(id: SessionId, cwd: &str) -> Value {
-    json!({"type": "session", "version": 1, "id": id.to_string(), "cwd": cwd})
+    json!({
+        "type": "session",
+        "version": 3,
+        "id": id.to_string(),
+        "timestamp": ahx_core::now_iso8601(),
+        "cwd": cwd,
+    })
 }
 
 pub fn agent_start() -> Value {
@@ -43,6 +50,7 @@ pub fn message_value(message: &Message) -> Value {
         Message::User(user) => json!({"role": "user", "content": user.content}),
         Message::Assistant(assistant) => assistant_value(assistant),
         Message::ToolResult(result) => tool_result_value(result),
+        Message::System(system) => json!({"role": "system", "content": system.content}),
         Message::BashExecution(bash) => json!({
             "role": "bashExecution",
             "command": bash.command,
@@ -320,10 +328,12 @@ mod tests {
                 "stopReason":"toolUse"
             })
         );
-        assert_eq!(
-            session_header(SessionId::nil(), "/work"),
-            json!({"type":"session","version":1,"id":SessionId::nil().to_string(),"cwd":"/work"})
-        );
+        let header = session_header(SessionId::nil(), "/work");
+        assert_eq!(header["type"], "session");
+        assert_eq!(header["version"], 3);
+        assert_eq!(header["id"], SessionId::nil().to_string());
+        assert_eq!(header["cwd"], "/work");
+        assert!(header["timestamp"].as_str().unwrap().ends_with('Z'));
     }
 
     #[test]

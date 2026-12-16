@@ -4,6 +4,7 @@ pub use fuzzy::scores as fuzzy_scores;
 mod json;
 mod models;
 mod prompt;
+mod session;
 mod tools;
 mod trust;
 
@@ -12,6 +13,7 @@ use anyhow::{Context, Result, bail};
 use config::{Overrides, Settings};
 use models::{Catalog, Tuning};
 use prompt::Sources;
+use serde_json::Value;
 use std::path::PathBuf;
 use tools::Choice;
 use trust::{Decision, TrustStore};
@@ -47,6 +49,8 @@ pub struct StartupOptions {
     pub no_tools: bool,
     pub no_motion: Option<bool>,
     pub no_context_files: bool,
+    pub no_session: bool,
+    pub session_dir: Option<PathBuf>,
 }
 
 pub struct TrustPrompt {
@@ -78,6 +82,9 @@ pub struct PreparedHost {
     /// `!` / `!!` 直接执行命令时使用同一套 shell 设置。
     pub shell_path: Option<PathBuf>,
     pub shell_command_prefix: Option<String>,
+    /// JSON 模式首行与文件 header 共用这个值。
+    pub session_header: Value,
+    pub session_path: Option<PathBuf>,
 }
 
 pub type ModelCatalog = Catalog;
@@ -174,7 +181,7 @@ pub async fn prepare(
     let skipped_prompt_files = prompt.skipped.clone();
     let system_prompt = prompt::render(&prompt, &registry, &workspace);
     let requested_thinking_level = config.thinking_level;
-    let agent = Agent::new(
+    let mut agent = Agent::new(
         model,
         registry,
         AgentConfig {
@@ -187,6 +194,22 @@ pub async fn prepare(
             retry: config.retry,
         },
     );
+    let session_header = json::session_header(agent.session_id(), &workspace.display().to_string());
+    let session_path = if options.no_session {
+        None
+    } else {
+        let recorder = session::start(
+            &workspace,
+            &home,
+            options.session_dir.as_deref(),
+            &session_header,
+        )?;
+        let path = recorder.path().to_path_buf();
+        agent.set_entry_sink(move |entry| recorder.append(entry));
+        Some(path)
+    };
+    agent.begin_session();
+
     let thinking_warning = (thinking_selection_explicit
         && agent.thinking_level() != requested_thinking_level)
         .then(|| {
@@ -206,6 +229,8 @@ pub async fn prepare(
         skipped_prompt_files,
         shell_path: config.shell_path.clone(),
         shell_command_prefix: config.shell_command_prefix.clone(),
+        session_header,
+        session_path,
     }))
 }
 

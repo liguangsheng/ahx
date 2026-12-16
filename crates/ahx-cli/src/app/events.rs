@@ -118,6 +118,7 @@ impl App {
                         self.push(LineKind::Assistant, label, text);
                     }
                 }
+                Message::System(_) => {}
                 Message::BashExecution(bash) => {
                     let index =
                         self.push(LineKind::Bash, bash.command.clone(), bash.output.clone());

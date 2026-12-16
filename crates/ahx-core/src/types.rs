@@ -142,6 +142,8 @@ pub struct Entry {
     pub id: String,
     pub parent_id: Option<String>,
     pub timestamp: String,
+    /// 同一条目的 Unix 毫秒时间，供嵌套消息的 timestamp 使用（会话文件里只写 ISO 时间）。
+    pub timestamp_ms: u64,
     pub payload: EntryPayload,
 }
 
@@ -159,6 +161,13 @@ pub fn new_entry_id() -> String {
 }
 
 /// 当前时间的 ISO 8601 UTC 表示，精确到毫秒，例如 2026-12-16T05:38:39.424Z。
+pub fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
 pub fn now_iso8601() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -219,6 +228,13 @@ pub enum Message {
     ToolResult(ToolResultMessage),
     /// 用户直接执行的 shell 命令（`!` / `!!`），不是模型发起的工具调用。
     BashExecution(BashExecutionMessage),
+    /// 会话开始时的系统提示词条目；请求里作为 system 单独发送，不进入消息投影。
+    System(SystemMessage),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SystemMessage {
+    pub content: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
