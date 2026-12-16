@@ -68,14 +68,18 @@ fn top_bar(frame: &mut Frame, area: Rect, app: &App) {
     if app.allow_write {
         right.extend([Span::styled("可写", bold(AMBER)), Span::raw("   ")]);
     }
-    let meter = if app.busy {
-        format!("{:.1}s", app.elapsed().as_secs_f32())
+    let (meter, meter_color) = if app.busy {
+        (format!("{:.1}s", app.elapsed().as_secs_f32()), DIM)
     } else {
-        context_meter(app)
+        (
+            context_meter(app),
+            context_color(
+                app.context_usage.used_tokens,
+                app.context_usage.context_window,
+            ),
+        )
     };
-    if !meter.is_empty() {
-        right.extend([Span::styled(meter, style(DIM)), Span::raw("   ")]);
-    }
+    right.extend([Span::styled(meter, style(meter_color)), Span::raw("   ")]);
     right.extend([
         Span::styled(fit(&app.model, area.width / 2), style(MUTED)),
         Span::raw(" · "),
@@ -144,22 +148,35 @@ fn composer(frame: &mut Frame, area: Rect, app: &mut App) {
 }
 
 fn context_meter(app: &App) -> String {
-    let Some(used_tokens) = app.context_usage.used_tokens else {
-        return String::new();
-    };
-    let window = app.context_usage.context_window;
-    if window == 0 {
-        return String::new();
-    }
-    let percent = (u128::from(used_tokens) * 100 + u128::from(window) / 2) / u128::from(window);
-    format!("{}/{} {percent}%", count(used_tokens), count(window))
+    let percent =
+        app.context_usage.used_tokens as f64 / app.context_usage.context_window as f64 * 100.0;
+    format!(
+        "{}/{} ({percent:.1}%)",
+        format_tokens(app.context_usage.used_tokens),
+        format_tokens(app.context_usage.context_window)
+    )
 }
 
-// 例如 1234 → 1.2k，2500000 → 2.5M。
-fn count(value: u64) -> String {
+fn context_color(used_tokens: u64, context_window: u64) -> ratatui::style::Color {
+    let percent = used_tokens as f64 / context_window as f64 * 100.0;
+    if percent > 90.0 {
+        RED
+    } else if percent > 70.0 {
+        AMBER
+    } else {
+        DIM
+    }
+}
+
+fn format_tokens(value: u64) -> String {
     match value {
         0..1_000 => value.to_string(),
-        1_000..1_000_000 => format!("{:.1}k", value as f64 / 1_000.0),
-        _ => format!("{:.1}M", value as f64 / 1_000_000.0),
+        1_000..10_000 => format!("{:.1}k", value as f64 / 1_000.0),
+        10_000..1_000_000 => format!("{}k", value / 1_000 + u64::from(value % 1_000 >= 500)),
+        1_000_000..10_000_000 => format!("{:.1}M", value as f64 / 1_000_000.0),
+        _ => format!(
+            "{}M",
+            value / 1_000_000 + u64::from(value % 1_000_000 >= 500_000)
+        ),
     }
 }

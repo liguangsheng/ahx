@@ -223,14 +223,14 @@ pub const DEFAULT_CONTEXT_WINDOW: u64 = 128_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ContextUsage {
-    pub used_tokens: Option<u64>,
+    pub used_tokens: u64,
     pub context_window: u64,
 }
 
 impl ContextUsage {
     pub fn new(context_window: u64) -> Self {
         Self {
-            used_tokens: None,
+            used_tokens: 0,
             context_window,
         }
     }

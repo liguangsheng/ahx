@@ -148,7 +148,7 @@ provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示
 
 `default_thinking_level` 默认是 `medium`。`--thinking <level>` 为本次运行选择档位，非法值会报错；模型不支持所选档位时，AHX 收敛到最近的受支持档位并提示。交互界面可输入 `/thinking` 打开档位选择，或用 `/thinking high` 直接切换；`Shift+Tab` 在当前模型支持的档位间循环。模型级 `reasoning` 默认 `false`；`thinking_level_map` 接受字符串或 `false`（隐藏档位）。未配置的 `off` 到 `high` 使用同名值，`xhigh`、`max` 只有显式映射字符串后才可选。provider 和模型都可设 `[...compat]`，模型级覆盖 provider 级；目前支持 `thinking_format = "openai"`（默认）与 `"zai"`、`supports_reasoning_effort`（默认 `true`）及 `requires_reasoning_content_on_assistant_messages`（默认 `false`）。其他 thinking 格式的模型仍列在 `/model` 中，但标为不可用。
 
-`context_window` 是模型级元数据，省略时为 `128000`；不会作为 `max_tokens` 发给服务端。空闲顶栏显示最近一次正常结束的 assistant 消息用量（输入 + 输出）与窗口，例如 `12.0k/128.0k 9%`；错误或中断回复不会覆盖用量。`/clear` 清除用量，切换模型会更新窗口并保留已用量。当前不执行上下文压缩或显示费用。
+`context_window` 是模型级元数据，省略时为 `128000`；不会作为 `max_tokens` 发给服务端。空闲顶栏显示上下文占用，例如 `12k/128k (9.4%)`；数字缩写与百分比格式对齐 Pi，超过 70% 用琥珀色，超过 90% 用红色。占用从日志末尾查找最近一条有效 assistant 用量：优先 `total_tokens`，为 0 时用输入加输出；之后的日志消息按字符数除以 4 向上估算。没有有效用量时估算全部日志；错误和中断回复不提供用量，但其内容仍参与估算。启动时和 `/clear` 后显示零占用。切换模型会更新窗口并保留占用。当前不执行上下文压缩或显示费用。
 
 `openai` 格式在启用 reasoning effort 时发送映射值作为 `reasoning_effort`；`off` 仅在映射了值时发送，例如 `"none"`。`zai` 格式发送 `thinking = {type = "enabled", clear_thinking = false}` 或 `{type = "disabled"}`，并在支持时一并发送 `reasoning_effort`。不支持 reasoning 的模型不会发送推理参数。历史 assistant 的 thinking 块不会回放给 completions；若兼容项要求且推理已启用，回放消息会补空 `reasoning_content`。
 

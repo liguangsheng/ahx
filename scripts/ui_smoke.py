@@ -491,27 +491,34 @@ def main():
         last_send_mark = screen.mark()
         os.write(master, data)
 
+    active_model = ["smoke-model"]
+    last_used = [0]
+
     def count_tokens(value):
         if value < 1_000:
             return str(value)
-        if value < 1_000_000:
+        if value < 10_000:
             return f"{value / 1_000:.1f}k"
-        return f"{value / 1_000_000:.1f}M"
+        if value < 1_000_000:
+            return f"{value // 1_000 + int(value % 1_000 >= 500)}k"
+        if value < 10_000_000:
+            return f"{value / 1_000_000:.1f}M"
+        return f"{value // 1_000_000 + int(value % 1_000_000 >= 500_000)}M"
 
     def context_meter():
-        model = server.requests[-1]["model"]
-        window = {"alpha-model-id": 1_024, "beta-model-id": 2_048}.get(model, 128_000)
-        used = len(server.requests) + 2
-        percent = (used * 100 + window // 2) // window
-        return f"{count_tokens(used)}/{count_tokens(window)} {percent}%"
+        windows = {"alpha-model-id": 1_024, "beta-model-id": 2_048}
+        window = windows.get(active_model[0], 128_000)
+        percent = last_used[0] / window * 100
+        return f"{count_tokens(last_used[0])}/{count_tokens(window)} ({percent:.1f}%)"
 
     def turn(message):
-        # 最后一次模型响应的输入 + 输出用量会替代前一次值，不累计工具轮。
+        # 每次正常模型回复以最后一次服务端上报的 prompt + completion 覆盖占用。
         before = len(server.requests)
         mark = screen.mark()
         send(message)
         read_until(lambda _: len(server.requests) >= before + 2,
                    f"本轮请求 ({before} -> {len(server.requests)})")
+        last_used[0] = len(server.requests) + 2
         expect(context_meter(), mark)
         return [request["model"] for request in server.requests[before:]]
 
@@ -556,6 +563,7 @@ def main():
             read_until(lambda _: len(server.requests) >= 2, "命令行首条消息完成")
             expect("UI smoke")
             assert server.requests[0]["messages"][-1] == {"role": "user", "content": "launch prompt"}
+            last_used[0] = len(server.requests) + 2
             expect(context_meter())  # 初始回复用量
             send(b"\x1bOP")
             expect("快捷键")
@@ -617,8 +625,9 @@ def main():
             expect("mock/beta-model-id", start)
             start = screen.mark()
             send(b"\r")
+            active_model[0] = "beta-model-id"
             expect("Beta Mock · mock", start)  # 会话里的切换卡片
-            expect("/2.0k", start)  # 窗口切换，用量保留
+            expect(context_meter(), start)  # 窗口切换，用量保留
             assert server.requests[-1]["model"] == "smoke-model"
             models = turn(b"after switch\r")
             assert models == ["beta-model-id"] * len(models), models
@@ -630,9 +639,14 @@ def main():
             for keys, name, expected in cycles:
                 start = screen.mark()
                 send(keys)
+                active_model[0] = expected
                 expect(name, start)
                 models = set(turn(b"cycle check\r"))
                 assert models == {expected}, (keys, models)
+
+            start = screen.mark()
+            send(b"/clear\r")
+            expect("0/1.0k (0.0%)", start)
 
             start = screen.mark()
             send(b"\x0c")  # Ctrl-L 打开模型选择器

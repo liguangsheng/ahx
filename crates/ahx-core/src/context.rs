@@ -1,5 +1,71 @@
-use crate::{Message, StopReason, ToolCall, ToolResultMessage};
+use crate::{AssistantMessage, ContentBlock, Message, StopReason, ToolCall, ToolResultMessage};
 use std::collections::HashSet;
+
+/// 按 Pi 的 chars/4 规则估算追加日志的上下文 token 数。
+pub fn estimate_context_tokens(messages: &[Message]) -> u64 {
+    let last_usage = messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find_map(|(index, message)| {
+            let Message::Assistant(assistant) = message else {
+                return None;
+            };
+            let tokens = assistant_usage_tokens(assistant)?;
+            Some((index, tokens))
+        });
+    match last_usage {
+        Some((index, usage_tokens)) => usage_tokens.saturating_add(
+            messages[index + 1..]
+                .iter()
+                .map(estimate_message_tokens)
+                .fold(0, u64::saturating_add),
+        ),
+        None => messages
+            .iter()
+            .map(estimate_message_tokens)
+            .fold(0, u64::saturating_add),
+    }
+}
+
+fn assistant_usage_tokens(message: &AssistantMessage) -> Option<u64> {
+    let tokens = if message.usage.total_tokens > 0 {
+        message.usage.total_tokens
+    } else {
+        message.usage.input.saturating_add(message.usage.output)
+    };
+    if matches!(message.stop_reason, StopReason::Error | StopReason::Aborted)
+        || message.error_message.is_some()
+        || tokens == 0
+    {
+        return None;
+    }
+    Some(tokens)
+}
+
+fn estimate_message_tokens(message: &Message) -> u64 {
+    let chars = match message {
+        Message::User(user) => utf16_len(&user.content),
+        Message::Assistant(assistant) => assistant
+            .content
+            .iter()
+            .map(|block| match block {
+                ContentBlock::Text { text } | ContentBlock::Thinking { thinking: text } => {
+                    utf16_len(text)
+                }
+                ContentBlock::ToolCall(call) => utf16_len(&call.name).saturating_add(utf16_len(
+                    &serde_json::to_string(&call.arguments).unwrap_or_default(),
+                )),
+            })
+            .fold(0, usize::saturating_add),
+        Message::ToolResult(result) => utf16_len(&result.content),
+    };
+    chars.div_ceil(4) as u64
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
 
 /// 将追加日志投影为模型上下文，并修复没有结果的工具调用。
 pub fn project_context(messages: &[Message]) -> Vec<Message> {
@@ -62,7 +128,7 @@ fn close_pending(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AssistantMessage, ContentBlock};
+    use crate::{AssistantMessage, ContentBlock, Usage};
     use serde_json::json;
 
     fn user(text: &str) -> Message {
@@ -98,6 +164,176 @@ mod tests {
                 && result.tool_name == name
                 && result.content == "No result provided"
                 && result.is_error)
+    }
+
+    fn assistant_with_usage(
+        content: Vec<ContentBlock>,
+        usage: Usage,
+        stop_reason: StopReason,
+    ) -> Message {
+        Message::Assistant(AssistantMessage {
+            content,
+            usage,
+            stop_reason,
+            error_message: (stop_reason == StopReason::Error).then(|| "failed".into()),
+        })
+    }
+
+    fn ascii_assistant(text: &str, usage: Usage, reason: StopReason) -> Message {
+        assistant_with_usage(
+            vec![ContentBlock::Text { text: text.into() }],
+            usage,
+            reason,
+        )
+    }
+
+    #[test]
+    fn empty_context_usage_is_zero() {
+        assert_eq!(estimate_context_tokens(&[]), 0);
+    }
+
+    #[test]
+    fn context_usage_prefers_total_tokens_to_components() {
+        let messages = [ascii_assistant(
+            "reply",
+            Usage {
+                input: 10,
+                output: 5,
+                total_tokens: 30,
+            },
+            StopReason::Stop,
+        )];
+        assert_eq!(estimate_context_tokens(&messages), 30);
+    }
+
+    #[test]
+    fn total_tokens_zero_uses_input_and_output() {
+        let messages = [ascii_assistant(
+            "abcdefgh",
+            Usage {
+                input: 4,
+                output: 2,
+                total_tokens: 0,
+            },
+            StopReason::Stop,
+        )];
+        assert_eq!(estimate_context_tokens(&messages), 6);
+    }
+
+    #[test]
+    fn latest_valid_usage_skips_zero_usage_and_adds_trailing_messages() {
+        let messages = [
+            user("first"),
+            ascii_assistant(
+                "earlier",
+                Usage {
+                    input: 100,
+                    output: 10,
+                    total_tokens: 0,
+                },
+                StopReason::Stop,
+            ),
+            user("four"),
+            ascii_assistant("later", Usage::default(), StopReason::Stop),
+        ];
+        assert_eq!(estimate_context_tokens(&messages), 113);
+    }
+
+    #[test]
+    fn all_zero_usage_falls_back_to_estimated_reply_tokens() {
+        let messages = [ascii_assistant(
+            "abcdefgh",
+            Usage::default(),
+            StopReason::Stop,
+        )];
+        assert_eq!(estimate_context_tokens(&messages), 2);
+    }
+
+    #[test]
+    fn estimates_tool_result_text() {
+        let messages = [Message::ToolResult(ToolResultMessage {
+            tool_call_id: "call".into(),
+            tool_name: "read".into(),
+            content: "12345".into(),
+            details: None,
+            is_error: false,
+        })];
+        assert_eq!(estimate_context_tokens(&messages), 2);
+    }
+
+    #[test]
+    fn errors_and_aborts_are_estimated_as_trailing_log_content() {
+        let messages = [
+            ascii_assistant(
+                "valid",
+                Usage {
+                    input: 40,
+                    output: 2,
+                    total_tokens: 42,
+                },
+                StopReason::Stop,
+            ),
+            ascii_assistant(
+                "error text",
+                Usage {
+                    input: 200,
+                    output: 100,
+                    total_tokens: 300,
+                },
+                StopReason::Error,
+            ),
+            ascii_assistant(
+                "abort",
+                Usage {
+                    input: 50,
+                    output: 25,
+                    total_tokens: 75,
+                },
+                StopReason::Aborted,
+            ),
+        ];
+        assert_eq!(estimate_context_tokens(&messages), 42 + 3 + 2);
+        let no_usage = [
+            user("all"),
+            ascii_assistant(
+                "error",
+                Usage {
+                    total_tokens: 80,
+                    ..Usage::default()
+                },
+                StopReason::Error,
+            ),
+            ascii_assistant("stop", Usage::default(), StopReason::Aborted),
+        ];
+        assert_eq!(estimate_context_tokens(&no_usage), 1 + 2 + 1);
+    }
+
+    #[test]
+    fn estimates_assistant_text_thinking_and_tool_calls() {
+        let messages = [Message::Assistant(AssistantMessage {
+            content: vec![
+                ContentBlock::Text { text: "ab".into() },
+                ContentBlock::Thinking {
+                    thinking: "cd".into(),
+                },
+                ContentBlock::ToolCall(ToolCall {
+                    id: "ignored-id".into(),
+                    name: "go".into(),
+                    arguments: json!({"x":1}),
+                }),
+            ],
+            usage: Usage::default(),
+            stop_reason: StopReason::Stop,
+            error_message: None,
+        })];
+        // text(2) + thinking(2) + name(2) + JSON arguments(7) = 13 chars.
+        assert_eq!(estimate_context_tokens(&messages), 4);
+    }
+
+    #[test]
+    fn estimates_utf16_code_units_like_javascript_string_length() {
+        let messages = [user("😀")];
+        assert_eq!(estimate_context_tokens(&messages), 1);
     }
 
     #[test]

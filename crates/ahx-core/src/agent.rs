@@ -2,6 +2,7 @@ use crate::{
     AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, ContextUsage, Message, Model,
     ModelError, SessionId, StopReason, StreamDelta, ThinkingLevel, ToolCall, ToolContext,
     ToolError, ToolRegistry, ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage,
+    estimate_context_tokens,
 };
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -90,7 +91,7 @@ impl Agent {
     pub fn clear_history(&mut self) {
         self.history.clear();
         self.session_id = SessionId::new_v4();
-        self.context_usage.used_tokens = None;
+        self.context_usage.used_tokens = 0;
     }
 
     /// 追加所有完成的消息；取消只停止等待，不回滚日志或工具副作用。
@@ -412,24 +413,13 @@ impl Agent {
     }
 
     fn append_message(&mut self, message: Message, emit: &mut impl FnMut(AgentEvent)) {
-        let context_usage = match &message {
-            Message::Assistant(assistant)
-                if !matches!(
-                    assistant.stop_reason,
-                    StopReason::Error | StopReason::Aborted
-                ) && assistant.error_message.is_none() =>
-            {
-                self.context_usage.used_tokens =
-                    Some(assistant.usage.input.saturating_add(assistant.usage.output));
-                Some(self.context_usage)
-            }
-            _ => None,
-        };
         self.history.push(message.clone());
+        self.context_usage.used_tokens = estimate_context_tokens(&self.history);
+        self.context_usage.context_window = self.model.context_window();
         emit(AgentEvent::MessageAdded { message });
-        if let Some(context_usage) = context_usage {
-            emit(AgentEvent::ContextUsageChanged { context_usage });
-        }
+        emit(AgentEvent::ContextUsageChanged {
+            context_usage: self.context_usage,
+        });
     }
 
     async fn execute(

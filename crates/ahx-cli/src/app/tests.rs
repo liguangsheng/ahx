@@ -290,17 +290,17 @@ async fn thinking_picker_shows_supported_levels_and_model_switch_clamps_selectio
     assert_eq!(app.thinking_level, ThinkingLevel::Low);
 
     app.set_thinking_level(ThinkingLevel::High);
-    app.context_usage.used_tokens = Some(37);
+    app.context_usage.used_tokens = 37;
     let plain = app.catalog.exact("plain").unwrap();
     assert!(app.switch_model(plain).await);
     assert_eq!(app.thinking_level, ThinkingLevel::Off);
-    assert_eq!(app.context_usage.used_tokens, Some(37));
+    assert_eq!(app.context_usage.used_tokens, 37);
     assert_eq!(app.context_usage.context_window, 2048);
 
     app.input.insert_str("/clear");
     app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
         .await;
-    assert_eq!(app.context_usage.used_tokens, None);
+    assert_eq!(app.context_usage.used_tokens, 0);
     assert_eq!(app.context_usage.context_window, 2048);
 }
 

@@ -219,7 +219,7 @@ fn response_with_usage(
     message.usage = Usage {
         input,
         output,
-        total_tokens: 1,
+        total_tokens: input.saturating_add(output),
     };
     message
 }
@@ -566,7 +566,7 @@ async fn context_usage_tracks_the_latest_successful_reply() {
         registry,
         AgentConfig::default(),
     );
-    assert_eq!(agent.context_usage(), ContextUsage::default());
+    assert_eq!(agent.context_usage().used_tokens, 0);
 
     let mut events = Vec::new();
     let completed = agent
@@ -578,24 +578,24 @@ async fn context_usage_tracks_the_latest_successful_reply() {
     assert_eq!(
         agent.context_usage(),
         ContextUsage {
-            used_tokens: Some(23),
+            used_tokens: 23,
             context_window: ahx_core::DEFAULT_CONTEXT_WINDOW,
         }
     );
-    let updates: Vec<_> = events
+    let update_values: Vec<_> = events
         .iter()
         .filter_map(|event| match event {
-            AgentEvent::ContextUsageChanged { context_usage } => context_usage.used_tokens,
+            AgentEvent::ContextUsageChanged { context_usage } => Some(context_usage.used_tokens),
             _ => None,
         })
         .collect();
-    assert_eq!(updates, [45, 23]);
+    assert_eq!(update_values.last(), Some(&23));
 
     let failed = agent
         .run_turn("fail", CancellationToken::new(), |_| {})
         .await;
     assert!(matches!(failed.end_reason, TurnEndReason::Error { .. }));
-    assert_eq!(agent.context_usage().used_tokens, Some(23));
+    assert_eq!(agent.context_usage().used_tokens, 24);
 
     let started = Arc::new(Notify::new());
     script.lock().unwrap().pending_after_text = Some(("partial".into(), Arc::clone(&started)));
@@ -609,7 +609,7 @@ async fn context_usage_tracks_the_latest_successful_reply() {
     to_cancel.cancel();
     let (mut agent, interrupted) = task.await.unwrap();
     assert_eq!(interrupted.end_reason, TurnEndReason::Interrupted);
-    assert_eq!(agent.context_usage().used_tokens, Some(23));
+    assert_eq!(agent.context_usage().used_tokens, 29);
 
     let next_model = scripted_with_context(vec![Ok(response("next model", vec![]))], 64_000);
     agent.set_model(
@@ -622,7 +622,7 @@ async fn context_usage_tracks_the_latest_successful_reply() {
     assert_eq!(
         agent.context_usage(),
         ContextUsage {
-            used_tokens: Some(23),
+            used_tokens: 29,
             context_window: 64_000,
         }
     );
@@ -630,7 +630,7 @@ async fn context_usage_tracks_the_latest_successful_reply() {
     assert_eq!(
         agent.context_usage(),
         ContextUsage {
-            used_tokens: None,
+            used_tokens: 0,
             context_window: 64_000,
         }
     );

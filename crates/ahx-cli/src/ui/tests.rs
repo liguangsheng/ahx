@@ -1,4 +1,4 @@
-use super::{draw, theme::*};
+use super::{context_color, draw, format_tokens, theme::*};
 use crate::{app::App, test_support};
 use ahx_host::{
     AgentEvent, AssistantMessage, ContentBlock, ContextUsage, Message, StopReason,
@@ -114,7 +114,7 @@ fn conversation(app: &mut App) {
     });
     app.apply_event(AgentEvent::ContextUsageChanged {
         context_usage: ContextUsage {
-            used_tokens: Some(1234),
+            used_tokens: 1234,
             context_window: 128_000,
         },
     });
@@ -148,23 +148,41 @@ fn conversation(app: &mut App) {
 fn top_bar_shows_context_usage_only_when_idle() {
     let mut app = test_support::app();
     let empty = squash(&render(&mut app, 120, 36));
-    assert!(!empty.contains("/128.0k"), "{empty}");
+    assert!(empty.contains("0/128k(0.0%)"), "{empty}");
 
     app.apply_event(AgentEvent::ContextUsageChanged {
         context_usage: ContextUsage {
-            used_tokens: Some(12_000),
+            used_tokens: 12_000,
             context_window: 128_000,
         },
     });
     let idle = squash(&render(&mut app, 120, 36));
-    assert!(idle.contains("12.0k/128.0k9%"), "{idle}");
+    assert!(idle.contains("12k/128k(9.4%)"), "{idle}");
 
     app.busy = true;
     app.turn_started = Some(std::time::Duration::from_secs(1));
     app.motion.now = std::time::Duration::from_secs(3);
     let busy = squash(&render(&mut app, 120, 36));
     assert!(busy.contains("2.0s"), "{busy}");
-    assert!(!busy.contains("12.0k/128.0k"), "{busy}");
+    assert!(!busy.contains("12k/128k"), "{busy}");
+}
+
+#[test]
+fn token_abbreviations_match_pi_and_context_colors_use_thresholds() {
+    for (value, expected) in [
+        (999, "999"),
+        (1_234, "1.2k"),
+        (12_345, "12k"),
+        (128_000, "128k"),
+        (1_048_576, "1.0M"),
+        (20_000_000, "20M"),
+    ] {
+        assert_eq!(format_tokens(value), expected);
+    }
+    assert_eq!(context_color(70, 100), DIM);
+    assert_eq!(context_color(71, 100), AMBER);
+    assert_eq!(context_color(90, 100), AMBER);
+    assert_eq!(context_color(91, 100), RED);
 }
 
 #[test]
@@ -199,7 +217,8 @@ fn welcome_and_conversation_adapt_to_terminal_sizes() {
         conversation(&mut app);
         let output = render(&mut app, width, height);
         if width >= 80 {
-            assert!(output.contains("1.2k/128.0k 1%"));
+            let flat = squash(&output);
+            assert!(flat.contains("1.2k/128k(1.0%)"));
             assert!(output.contains("read  README.md"));
         }
         app.show_help = true;
@@ -294,7 +313,7 @@ fn conversation_cards_have_no_labels_or_hints() {
     let flat = squash(&output);
     // 工具只占一行：名称、关键参数、状态；顶栏显示上下文占用、模型、状态点。
     assert!(flat.contains("┃readREADME.md✓12ms"), "{output}");
-    assert!(flat.contains("1.2k/128.0k1%test-model·off●"), "{output}");
+    assert!(flat.contains("1.2k/128k(1.0%)test-model·off●"), "{output}");
     for noise in [
         "AHX",
         "YOU",
