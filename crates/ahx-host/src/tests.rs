@@ -1,4 +1,5 @@
 use crate::{Choice, config, registry};
+use serde_json::{Value, json};
 
 fn config(workspace: &std::path::Path) -> config::Config {
     config::Settings::default()
@@ -12,62 +13,92 @@ fn config(workspace: &std::path::Path) -> config::Config {
 fn declared(choice: &Choice<'_>) -> Vec<String> {
     let dir = tempfile::tempdir().unwrap();
     let (registry, _) = registry(&config(dir.path()), choice).unwrap();
-    let mut names: Vec<_> = registry
+    registry
         .definitions()
         .iter()
         .map(|definition| definition.name.clone())
-        .collect();
-    names.sort();
-    names
+        .collect()
 }
 
-#[test]
-fn default_registry_declares_read_ls_grep_only() {
-    assert_eq!(declared(&Choice::default()), ["grep", "ls", "read"]);
+fn declared_json(choice: &Choice<'_>) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
-    let (read_only, _) = registry(&config(dir.path()), &Choice::default()).unwrap();
-    // edit、find 与 bash 已注册但不进默认选择：只由工具选择决定。
-    assert!(read_only.get("write").is_none());
-    assert!(read_only.get("edit").is_none());
-    assert!(read_only.get("bash").is_none());
+    let (registry, _) = registry(&config(dir.path()), choice).unwrap();
+    registry
+        .definitions()
+        .iter()
+        .map(|definition| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": definition.name,
+                    "description": definition.description,
+                    "parameters": definition.parameters,
+                }
+            })
+        })
+        .collect()
+}
+
+/// 期望值来自 Pi 1.9.0 的默认工具集（`tests/fixtures/pi_default_tools.json`，由 Node 生成）。
+#[test]
+fn default_tools_match_pi_in_name_order_description_and_schema() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/pi_default_tools.json")).unwrap();
     assert_eq!(
-        read_only.names(),
-        ["ls", "read", "grep", "write", "edit", "find", "bash"]
+        json!(declared(&Choice::default())),
+        json!(["read", "bash", "edit", "write"])
     );
+    assert_eq!(json!(declared_json(&Choice::default())), fixture);
 }
 
 #[test]
-fn tool_selection_alone_controls_write() {
-    assert_eq!(declared(&Choice::default()), ["grep", "ls", "read"]);
-
-    let only = vec!["read".to_owned()];
-    assert_eq!(
+fn tool_selection_keeps_pi_order() {
+    let pick = |entries: &[&str]| {
+        let entries: Vec<String> = entries.iter().map(|entry| (*entry).to_owned()).collect();
         declared(&Choice {
-            tools: Some(&only),
+            tools: Some(&entries),
             ..Choice::default()
-        }),
-        ["read"]
+        })
+    };
+    // 确切名字按给出顺序。
+    assert_eq!(pick(&["write", "read"]), ["write", "read"]);
+    // 模式命中的工具按 Pi 注册顺序排在确切名字之后。
+    assert_eq!(pick(&["gr*", "read"]), ["read", "grep"]);
+    assert_eq!(
+        pick(&["*"]),
+        ["read", "bash", "edit", "write", "grep", "find", "ls"]
     );
 
-    let writable = vec!["read".to_owned(), "write".to_owned()];
-    assert_eq!(
-        declared(&Choice {
-            tools: Some(&writable),
-            ..Choice::default()
-        }),
-        ["read", "write"]
-    );
-
-    let defaults = vec!["+write".to_owned()];
+    let defaults = vec!["-bash".to_owned()];
     assert_eq!(
         declared(&Choice {
             default_tools: Some(&defaults),
             ..Choice::default()
         }),
-        ["grep", "ls", "read", "write"]
+        ["read", "edit", "write"]
     );
 
+    let excluded = vec!["write".to_owned()];
+    assert_eq!(
+        declared(&Choice {
+            exclude: &excluded,
+            ..Choice::default()
+        }),
+        ["read", "bash", "edit"]
+    );
+}
+
+#[test]
+fn unselected_tools_stay_registered_but_hidden() {
     let dir = tempfile::tempdir().unwrap();
+    let (chosen, _) = registry(&config(dir.path()), &Choice::default()).unwrap();
+    assert!(chosen.get("grep").is_none());
+    assert!(chosen.get("find").is_none());
+    assert_eq!(
+        chosen.names(),
+        ["ls", "read", "grep", "write", "edit", "find", "bash"]
+    );
+
     let typo = vec!["nope".to_owned()];
     let error = registry(
         &config(dir.path()),

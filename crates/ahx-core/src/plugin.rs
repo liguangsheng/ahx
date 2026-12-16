@@ -121,6 +121,20 @@ impl ToolRegistry {
 
     /// 只保留 `keep` 返回 true 的工具。未保留的不再出现在 `definitions()` 里，`get()` 也取不到，
     /// 模型仍调用时按未知工具处理。例如只读启动：`registry.retain(|name| name != "write")`。
+    /// 只保留 `order` 里的工具，并按此顺序排列定义：模型看到的 tools 数组顺序由这里决定。
+    pub fn retain_ordered(&mut self, order: &[String]) {
+        self.tools
+            .retain(|name, _| order.iter().any(|keep| keep == name));
+        self.definitions.sort_by_key(|definition| {
+            order
+                .iter()
+                .position(|name| name == &definition.name)
+                .unwrap_or(usize::MAX)
+        });
+        self.definitions
+            .retain(|def| self.tools.contains_key(&def.name));
+    }
+
     pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
         self.tools.retain(|name, _| keep(name));
         self.definitions

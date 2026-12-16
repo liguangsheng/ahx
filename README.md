@@ -17,11 +17,12 @@ cargo run --release -- \
 cargo run -- --base-url http://127.0.0.1:8000/v1 --model local-model
 ```
 
-工作区文件插件提供 `ls`、`read`、`grep`、`find`、`write`、`edit`。默认只声明 `read`、`ls`、`grep`；要启用 `find`、`write` 或 `edit`，通过工具选择指定它：
+工作区文件插件提供 `ls`、`read`、`grep`、`find`、`write`、`edit`，`plugins/ahx-shell` 提供 `bash`。默认工具与 Pi 相同：`read`、`bash`、`edit`、`write`。启用其余工具、或去掉默认工具时，用工具选择：
 
 ```sh
-ahx --tools '+write'       # 在默认选择上加入 write
-ahx --tools read,find,write,edit # 白名单选择
+ahx --tools '+grep,+find'  # 在默认选择上加入 grep 和 find
+ahx --tools read,grep,find # 白名单选择，取代默认
+ahx --tools -bash          # 从默认选择里去掉 bash
 ```
 
 工具选择规则同 Pi：
@@ -37,7 +38,8 @@ ahx --no-tools --tools +read  # 默认选择变为空，--tools 照常生效
 - `--tools` 里的名字不能和 `+名字` / `-名字` 混用；`+` / `-` 条目只接受确切名字，不接受模式。
 - `--exclude-tools` 没有增删语义，带 `+` / `-` 前缀的条目直接报错。
 - 求值顺序：默认选择（`default_tools` 或内置默认）→ `--tools` → `--exclude-tools`。`--no-tools` 只清空默认选择，之后的 `--tools` 仍生效。
-- `write` 与 `edit` 是否可用只由最终工具选择决定。未选择的工具不会声明给模型；即使模型直接调用，也按未知工具拒绝。
+- 每个工具是否可用只由最终工具选择决定。未选择的工具不会声明给模型；即使模型直接调用，也按未知工具拒绝。
+- 顺序同 Pi：白名单里的确切名字按给出的顺序排在前，随后是模式命中的工具（按 Pi 注册顺序 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls`）；`+名字` 追加到末尾，`-名字` 就地删除。
 - 旧设置键 `allow_write` 与环境变量 `AHX_ALLOW_WRITE` 会启动时报错，并提示改用 `default_tools` 或 `--tools`。
 - 未知的确切名字在启动时报错并指出名字，`--tools`、`--exclude-tools`、`default_tools` 都检查；Pi 是静默忽略。模式不匹配任何工具不算错。
 - 不提供 Pi 的 `--no-builtin-tools` 和短参数 `-xt`、`-nt`。
@@ -81,8 +83,8 @@ workspace = "~/Projects"
 max_tool_rounds = 8
 # 默认 thinking 档位：off、minimal、low、medium、high、xhigh、max
 # default_thinking_level = "medium"
-# 默认工具通过 default_tools 配置；例如只在默认选择上加入 write：
-# default_tools = ["+write"]
+# 默认工具同 Pi：read、bash、edit、write；这里用 default_tools 调整：
+# default_tools = ["+grep", "-bash"]
 # bash 用的 shell：默认 /bin/bash，否则 PATH 里的 bash，最后 sh
 # shell_path = "~/bin/bash"
 # 每条命令前先执行这段；用换行拼接，例如开启 alias：
@@ -168,8 +170,8 @@ HTTP 429、500、502、503、504、520、524、525、网络错误、流中断和
 
 `default_tools` 对应 Pi 的 `defaultTools`，决定启动时的默认工具选择：
 
-- `default_tools` 的普通名字（也可以是 `*` 模式）组成选择，取代内置默认 `read`、`ls`、`grep`；随后 `+名字` / `-名字` 按顺序增删，例如 `["ls", "+write"]` 得到 `ls`、`write`。
-- 只有增删条目时在内置默认上修改，例如 `["-grep", "+write"]` 得到 `read`、`ls`、`write`。
+- `default_tools` 的普通名字（也可以是 `*` 模式）组成选择，取代内置默认 `read`、`bash`、`edit`、`write`；随后 `+名字` / `-名字` 按顺序增删，例如 `["grep", "+find"]` 得到 `grep`、`find`。
+- 只有增删条目时在内置默认上修改，例如 `["-bash", "+grep"]` 得到 `read`、`edit`、`write`、`grep`。
 - 空列表 `[]` 表示全部禁用。
 - 未知的确切名字启动即报错；`+` / `-` 条目不接受模式。
 - 命令行的 `--no-tools` 清空默认选择；之后的 `--tools` 可以重新选择工具。
@@ -304,7 +306,7 @@ plugins/ahx-shell      bash 工具
 
 `ls`、`grep`、`find` 的参数、默认上限、输出格式与提示文本同 Pi，但全部用 Rust 原生 crate（`ignore`、`globset`、`regex`）实现，不调用也不下载 rg、fd：`ls` 默认 500 条、`grep` 默认 100 个匹配且每行截到 500 字符、`find` 默认 1000 个结果，三者都受 50KB 上限约束；`grep`、`find` 遵循 `.gitignore`，`grep` 跳过含 NUL 的二进制文件。与 Pi 仍有几处语义差异：结果顺序（rg/fd 并行遍历，非确定；ahx 按路径排序）、`ls` 排序（Pi 用随 locale 变化的 `localeCompare`，ahx 用 Unicode 小写码点序；C locale 下一致）、`grep` 二进制判定只看前 8KB、非 UTF-8 输入按替换字符解码。
 
-`bash` 在 `plugins/ahx-shell`，默认不声明；`--tools +bash` 或 `default_tools = ["+bash"]` 启用。参数、描述与文本同 Pi：stdout 与 stderr 合并；输出经进度回调流式上报；保留最后 2000 行或 50KB（先到者为准），截断时把全文写入临时文件并在结果里给出路径；非 0 退出、超时和取消都以错误结果交回模型，文本分别带 `Command exited with code N`、`Command timed out after N seconds`、`Command aborted`。每个命令单独一个进程组，超时和 Esc 都结束整个组。`shell_path` 与 `shell_command_prefix` 同 Pi 的 `shellPath`、`shellCommandPrefix`。ahx 不注入 Pi 的 `PI_*` 会话变量。
+`bash` 在 `plugins/ahx-shell`，默认启用（同 Pi）；`--tools -bash` 或 `default_tools = ["-bash"]` 关闭。参数、描述与文本同 Pi：stdout 与 stderr 合并；输出经进度回调流式上报；保留最后 2000 行或 50KB（先到者为准），截断时把全文写入临时文件并在结果里给出路径；非 0 退出、超时和取消都以错误结果交回模型，文本分别带 `Command exited with code N`、`Command timed out after N seconds`、`Command aborted`。每个命令单独一个进程组，超时和 Esc 都结束整个组。`shell_path` 与 `shell_command_prefix` 同 Pi 的 `shellPath`、`shellCommandPrefix`。ahx 不注入 Pi 的 `PI_*` 会话变量。
 
 依赖单向流动：`ahx-cli` 通过 `ahx-host` 获取组装好的 Agent、模型目录和结构化提示词来源；`ahx-host` 依赖 `ahx-core` 并显式注册 adapter 与插件，不依赖终端或界面库。新增打印 / JSON 前端可复用宿主入口，不需要引入 ratatui 或 crossterm。
 
@@ -340,7 +342,7 @@ registry.register_plugin(MyPlugin)?;
 ahx 与 Pi 一样没有内置沙箱或逐次操作审批。工具以当前操作系统用户的权限运行；工作区只决定相对路径的解析基准，不限制文件工具能访问的路径。绝对路径、`~/` 路径和符号链接均可访问。项目文件信任只控制提示词资源是否加载，不构成文件访问边界。
 
 - `--tools`、`default_tools` 与 `--exclude-tools` 只决定模型能调用哪些工具，不限制已启用工具的文件系统访问能力，也不会回滚外部副作用。需要隔离时使用操作系统权限、容器或其他沙箱。
-- `write` 只有在最终工具选择中才可用；未选择的工具不会声明给模型，直接调用会作为未知工具拒绝。
+- 默认工具是 `read`、`bash`、`edit`、`write`（同 Pi），因此默认就能读写文件并执行 shell 命令；要收紧权限，用 `--tools` / `default_tools` 移除它们。每个工具只有被选中才声明给模型，直接调用未选中的工具会作为未知工具拒绝。
 - 文件工具仍有各自的输入、输出和搜索数量限制；它们不是安全边界。
 - 工具名写错在启动时报错退出，不会静默地少开或多开工具。
 - 模型返回的工具参数必须是对象；未知工具、失败和非法参数都会作为 tool 消息交回模型。工具结果是面向模型的纯文本；可选结构化 `details` 保存在工具结果日志并交给界面，不进入模型上下文，失败时模型收到错误文本。

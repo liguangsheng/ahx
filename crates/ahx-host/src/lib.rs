@@ -210,7 +210,7 @@ fn registry(config: &config::Config, choice: &Choice<'_>) -> Result<(ToolRegistr
         config.shell_command_prefix.clone(),
     ))?;
     let selected = tools::select(registry.names(), &tools::DEFAULT_TOOLS, choice)?;
-    registry.retain(|name| selected.iter().any(|keep| keep == name));
+    registry.retain_ordered(&selected);
     Ok((registry, root))
 }
 

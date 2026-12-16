@@ -587,9 +587,9 @@ def main():
             turn("\x1b[200~smoke request\n中文粘贴\x1b[201~\r".encode())
             expect("UI smoke")
             assert server.requests[0]["stream"]
-            # 默认只读：首个请求声明的工具正好是 read、ls、grep。
+            # 默认工具同 Pi：read、bash、edit、write，顺序也一致。
             offered = [t["function"]["name"] for t in server.requests[0]["tools"]]
-            assert sorted(offered) == ["grep", "ls", "read"], offered
+            assert offered == ["read", "bash", "edit", "write"], offered
             assert server.requests[1]["messages"][-1]["tool_call_id"] == "smoke-1"
             system = server.requests[0]["messages"][0]
             prompt = system["content"]

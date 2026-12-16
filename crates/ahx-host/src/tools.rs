@@ -3,8 +3,11 @@
 
 use std::fmt;
 
-/// ahx 的内置默认：只读。Pi 默认是 read、bash、edit、write，这里故意不对齐，等安全模型定了再议。
-pub(crate) const DEFAULT_TOOLS: [&str; 3] = ["read", "ls", "grep"];
+/// 内置默认，同 Pi 的 DEFAULT_TOOL_NAMES。
+pub(crate) const DEFAULT_TOOLS: [&str; 4] = ["read", "bash", "edit", "write"];
+
+/// Pi 注册工具的顺序，决定模式条目展开后的顺序。
+const CANONICAL_ORDER: [&str; 7] = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 
 /// 各处给出的选择；列表条目已按逗号拆开、去掉空白。
 #[derive(Default)]
@@ -162,25 +165,41 @@ fn check(
     Ok(())
 }
 
-/// 白名单展开：名字原样保留，模式换成命中的已注册工具；重复的只留一个。
+/// 白名单展开，顺序同 Pi：先按给出的顺序放确切名字，再按注册顺序放模式命中的工具。
+/// 例如 `--tools 'gr*,read'` 得到 read、grep。重复的只留一个。
 fn expand<'a>(registered: &[String], entries: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    let entries: Vec<&String> = entries.into_iter().collect();
     let mut names = Vec::new();
-    for entry in entries {
-        let hits: Vec<&String> = if entry.contains('*') {
-            registered
-                .iter()
-                .filter(|name| matches(entry, name))
-                .collect()
-        } else {
-            vec![entry]
-        };
-        for name in hits {
-            if !names.contains(name) {
-                names.push(name.clone());
+    for entry in &entries {
+        if !entry.contains('*') && registered.iter().any(|name| name == *entry) {
+            add(&mut names, entry);
+        }
+    }
+    for entry in &entries {
+        if !entry.contains('*') {
+            continue;
+        }
+        for name in canonical(registered) {
+            if matches(entry, name) {
+                add(&mut names, name);
             }
         }
     }
     names
+}
+
+/// 已注册工具按 Pi 的注册顺序排列；不在表里的排在后面，保持注册先后。
+fn canonical(registered: &[String]) -> Vec<&String> {
+    let mut ordered: Vec<&String> = CANONICAL_ORDER
+        .iter()
+        .filter_map(|name| registered.iter().find(|known| known == name))
+        .collect();
+    ordered.extend(
+        registered
+            .iter()
+            .filter(|name| !CANONICAL_ORDER.contains(&name.as_str())),
+    );
+    ordered
 }
 
 /// `+名字` 没有时追加，`-名字` 有时移除，按条目顺序；其余条目忽略。同 Pi 的 applyToolModifiers。
@@ -224,92 +243,109 @@ mod tests {
         entries.iter().map(|entry| (*entry).to_owned()).collect()
     }
 
-    // 按名字排序，只比较选中哪些。
+    fn registered() -> Vec<String> {
+        list(&["ls", "read", "grep", "write", "edit", "find", "bash"])
+    }
+
+    /// 选中哪些、按什么顺序，都照原样返回。
     fn run(choice: Choice) -> Result<Vec<String>, SelectError> {
-        let registered = list(&["ls", "read", "grep", "write"]);
-        let mut names = select(&registered, &DEFAULT_TOOLS, &choice)?;
-        names.sort();
-        Ok(names)
+        select(&registered(), &DEFAULT_TOOLS, &choice)
     }
 
-    fn set(names: &[&str]) -> Result<Vec<String>, SelectError> {
-        let mut names = list(names);
-        names.sort();
-        Ok(names)
+    fn pick(entries: &[&str]) -> Result<Vec<String>, SelectError> {
+        let entries = list(entries);
+        run(Choice {
+            tools: Some(&entries),
+            ..Choice::default()
+        })
+    }
+
+    fn setting(entries: &[&str]) -> Result<Vec<String>, SelectError> {
+        let entries = list(entries);
+        run(Choice {
+            default_tools: Some(&entries),
+            ..Choice::default()
+        })
     }
 
     #[test]
-    fn defaults_are_read_only() {
-        assert_eq!(run(Choice::default()), set(&["read", "ls", "grep"]));
+    fn defaults_match_pi_tool_names() {
+        assert_eq!(
+            run(Choice::default()).unwrap(),
+            ["read", "bash", "edit", "write"]
+        );
     }
 
     #[test]
-    fn plain_list_replaces_the_defaults_and_accepts_patterns() {
-        let only = |entries: &[&str]| {
-            let entries = list(entries);
-            run(Choice {
-                tools: Some(&entries),
-                ..Choice::default()
-            })
-        };
-        assert_eq!(only(&["read"]), set(&["read"]));
-        assert_eq!(only(&["re*"]), set(&["read"]));
-        assert_eq!(only(&["*e*"]), set(&["read", "grep", "write"]));
+    fn allowlist_keeps_pi_order() {
+        // 确切名字按给出顺序。
+        assert_eq!(pick(&["write", "read"]).unwrap(), ["write", "read"]);
+        // 模式命中的工具按 Pi 的注册顺序排在确切名字之后。
+        assert_eq!(pick(&["gr*", "read"]).unwrap(), ["read", "grep"]);
+        assert_eq!(pick(&["re*"]).unwrap(), ["read"]);
+        assert_eq!(
+            pick(&["*"]).unwrap(),
+            ["read", "bash", "edit", "write", "grep", "find", "ls"]
+        );
         // 模式不命中不算错；空白名单就是不声明工具。
-        assert_eq!(only(&["zz*"]), set(&[]));
-        assert_eq!(only(&[]), set(&[]));
+        assert_eq!(pick(&["zz*"]).unwrap(), Vec::<String>::new());
+        assert_eq!(pick(&[]).unwrap(), Vec::<String>::new());
 
         // 白名单取代默认选择，不管它来自哪里。
         let (tools, defaults) = (list(&["ls"]), list(&["-ls"]));
-        let replaced = Choice {
-            tools: Some(&tools),
-            default_tools: Some(&defaults),
-            no_tools: true,
-            ..Choice::default()
-        };
-        assert_eq!(run(replaced), set(&["ls"]));
+        assert_eq!(
+            run(Choice {
+                tools: Some(&tools),
+                default_tools: Some(&defaults),
+                no_tools: true,
+                ..Choice::default()
+            })
+            .unwrap(),
+            ["ls"]
+        );
     }
 
     #[test]
     fn plus_and_minus_edit_the_defaults_in_order() {
-        let edit = |entries: &[&str]| {
-            let entries = list(entries);
-            run(Choice {
-                tools: Some(&entries),
-                ..Choice::default()
-            })
-        };
-        assert_eq!(run(Choice::default()), set(&["read", "ls", "grep"]));
-        assert_eq!(edit(&["+write"]), set(&["read", "ls", "grep", "write"]));
-        assert_eq!(edit(&["-grep", "+write"]), set(&["read", "ls", "write"]));
-        assert_eq!(edit(&["+write", "-write"]), set(&["read", "ls", "grep"]));
+        assert_eq!(
+            pick(&["+find", "-bash"]).unwrap(),
+            ["read", "edit", "write", "find"]
+        );
+        assert_eq!(pick(&["-bash"]).unwrap(), ["read", "edit", "write"]);
+        // 已有的名字不重复、也不改位置。
+        assert_eq!(pick(&["+bash"]).unwrap(), ["read", "bash", "edit", "write"]);
+        assert_eq!(
+            pick(&["+write", "-write"]).unwrap(),
+            ["read", "bash", "edit"]
+        );
     }
 
     #[test]
     fn mixed_lists_and_patterns_in_edits_are_rejected() {
         let tools = list(&["read", "+write"]);
-        let mixed = run(Choice {
-            tools: Some(&tools),
-            ..Choice::default()
-        });
-        assert_eq!(mixed, Err(SelectError::Mixed));
-
-        let tools = list(&["+wr*"]);
-        let pattern = run(Choice {
-            tools: Some(&tools),
-            ..Choice::default()
-        });
-        assert!(
-            matches!(pattern, Err(SelectError::Pattern { source: "--tools", entry }) if entry == "+wr*")
+        assert_eq!(
+            run(Choice {
+                tools: Some(&tools),
+                ..Choice::default()
+            }),
+            Err(SelectError::Mixed)
         );
 
-        let defaults = list(&["-gr*"]);
-        let setting = run(Choice {
-            default_tools: Some(&defaults),
-            ..Choice::default()
-        });
+        let tools = list(&["+wr*"]);
         assert!(matches!(
-            setting,
+            run(Choice {
+                tools: Some(&tools),
+                ..Choice::default()
+            }),
+            Err(SelectError::Pattern { source: "--tools", entry }) if entry == "+wr*"
+        ));
+
+        let defaults = list(&["-gr*"]);
+        assert!(matches!(
+            run(Choice {
+                default_tools: Some(&defaults),
+                ..Choice::default()
+            }),
             Err(SelectError::Pattern {
                 source: "default_tools",
                 ..
@@ -359,35 +395,44 @@ mod tests {
             );
             let message = error.to_string();
             assert!(
-                message.contains("'nope'") && message.contains("ls、read、grep、write"),
+                message.contains("'nope'") && message.contains("bash") && message.contains("find"),
                 "{message}"
             );
         }
         // 模式即使不命中也不报错。
         let unmatched = list(&["zz*"]);
-        let excluded = run(Choice {
-            exclude: &unmatched,
-            ..Choice::default()
-        });
-        assert_eq!(excluded, set(&["read", "ls", "grep"]));
+        assert_eq!(
+            run(Choice {
+                exclude: &unmatched,
+                ..Choice::default()
+            })
+            .unwrap(),
+            ["read", "bash", "edit", "write"]
+        );
     }
 
     #[test]
     fn no_tools_empties_only_the_defaults() {
-        let none = Choice {
-            no_tools: true,
-            ..Choice::default()
-        };
-        assert_eq!(run(none), set(&[]));
+        assert_eq!(
+            run(Choice {
+                no_tools: true,
+                ..Choice::default()
+            })
+            .unwrap(),
+            Vec::<String>::new()
+        );
 
         let (tools, defaults) = (list(&["+read"]), list(&["ls", "grep"]));
-        let edited = Choice {
-            no_tools: true,
-            tools: Some(&tools),
-            default_tools: Some(&defaults),
-            ..Choice::default()
-        };
-        assert_eq!(run(edited), set(&["read"]));
+        assert_eq!(
+            run(Choice {
+                no_tools: true,
+                tools: Some(&tools),
+                default_tools: Some(&defaults),
+                ..Choice::default()
+            })
+            .unwrap(),
+            ["read"]
+        );
     }
 
     #[test]
@@ -399,17 +444,20 @@ mod tests {
                 ..Choice::default()
             })
         };
-        assert_eq!(exclude(&["write"]), set(&["read", "ls", "grep"]));
-        assert_eq!(exclude(&["re*"]), set(&["ls", "grep"]));
-        assert_eq!(exclude(&["*"]), set(&[]));
+        assert_eq!(exclude(&["write"]).unwrap(), ["read", "bash", "edit"]);
+        assert_eq!(exclude(&["re*"]).unwrap(), ["bash", "edit", "write"]);
+        assert_eq!(exclude(&["*"]).unwrap(), Vec::<String>::new());
 
-        let (tools, excluded) = (list(&["+write"]), list(&["write"]));
-        let added_then_removed = Choice {
-            tools: Some(&tools),
-            exclude: &excluded,
-            ..Choice::default()
-        };
-        assert_eq!(run(added_then_removed), set(&["read", "ls", "grep"]));
+        let (tools, excluded) = (list(&["+find"]), list(&["find"]));
+        assert_eq!(
+            run(Choice {
+                tools: Some(&tools),
+                exclude: &excluded,
+                ..Choice::default()
+            })
+            .unwrap(),
+            ["read", "bash", "edit", "write"]
+        );
     }
 
     #[test]
@@ -427,54 +475,30 @@ mod tests {
     }
 
     #[test]
-    fn write_is_selected_only_by_tool_lists() {
-        assert_eq!(run(Choice::default()), set(&["read", "ls", "grep"]));
-
-        let defaults = list(&["+write"]);
-        assert_eq!(
-            run(Choice {
-                default_tools: Some(&defaults),
-                ..Choice::default()
-            }),
-            set(&["read", "ls", "grep", "write"])
-        );
-
-        let tools = list(&["read", "write"]);
-        assert_eq!(
-            run(Choice {
-                tools: Some(&tools),
-                ..Choice::default()
-            }),
-            set(&["read", "write"])
-        );
-    }
-
-    #[test]
     fn default_tools_setting_follows_pi() {
-        let setting = |entries: &[&str]| {
-            let entries = list(entries);
-            run(Choice {
-                default_tools: Some(&entries),
-                ..Choice::default()
-            })
-        };
         // 只有增删：在内置默认上改。
-        assert_eq!(setting(&["-grep", "+write"]), set(&["read", "ls", "write"]));
+        assert_eq!(
+            setting(&["-bash", "+find"]).unwrap(),
+            ["read", "edit", "write", "find"]
+        );
         // 空列表：全部禁用。
-        assert_eq!(setting(&[]), set(&[]));
+        assert_eq!(setting(&[]).unwrap(), Vec::<String>::new());
         // 普通名字取代内置默认，再按顺序增删；设置里允许混用。
-        assert_eq!(setting(&["ls", "+write", "-ls"]), set(&["write"]));
-        assert_eq!(setting(&["re*"]), set(&["read"]));
-        assert_eq!(setting(&["zz*"]), set(&[]));
+        assert_eq!(setting(&["ls", "+find", "-ls"]).unwrap(), ["find"]);
+        assert_eq!(setting(&["re*"]).unwrap(), ["read"]);
+        assert_eq!(setting(&["zz*"]).unwrap(), Vec::<String>::new());
 
         // 设置之后的 --tools 增删改的是设置的结果。
         let (defaults, tools) = (list(&["ls"]), list(&["+read"]));
-        let layered = Choice {
-            default_tools: Some(&defaults),
-            tools: Some(&tools),
-            ..Choice::default()
-        };
-        assert_eq!(run(layered), set(&["ls", "read"]));
+        assert_eq!(
+            run(Choice {
+                default_tools: Some(&defaults),
+                tools: Some(&tools),
+                ..Choice::default()
+            })
+            .unwrap(),
+            ["ls", "read"]
+        );
     }
 
     #[test]
