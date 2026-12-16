@@ -1,5 +1,5 @@
 use super::*;
-use crate::fuzzy;
+use ahx_host::fuzzy_scores;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::cmp::Reverse;
 
@@ -160,7 +160,7 @@ impl App {
 }
 
 fn commands(prefix: &str) -> Vec<Suggestion> {
-    let mut scored = fuzzy::scores(prefix, COMMANDS.iter().map(|(name, _)| &name[1..]));
+    let mut scored = fuzzy_scores(prefix, COMMANDS.iter().map(|(name, _)| &name[1..]));
     scored.sort_by_key(|&(_, score)| Reverse(score));
     scored
         .into_iter()

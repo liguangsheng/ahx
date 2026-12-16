@@ -13,7 +13,6 @@ dependencies = [
  "crossterm",
  "dirs",
  "futures",
- "nucleo-matcher",
  "ratatui",
  "ratatui-textarea",
  "serde_json",

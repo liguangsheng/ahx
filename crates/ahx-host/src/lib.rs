@@ -1,5 +1,6 @@
 mod config;
 mod fuzzy;
+pub use fuzzy::scores as fuzzy_scores;
 mod json;
 mod models;
 mod prompt;

@@ -1,5 +1,4 @@
 mod app;
-mod fuzzy;
 mod motion;
 mod startup;
 mod terminal;
