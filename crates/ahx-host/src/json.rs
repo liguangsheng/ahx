@@ -136,6 +136,24 @@ impl JsonEventEncoder {
                     "args": arguments
                 })]
             }
+            AgentEvent::ToolCallUpdated {
+                call_id,
+                partial_result,
+            } => {
+                let Some(call) = self.tool_calls.get(call_id) else {
+                    return Vec::new();
+                };
+                vec![json!({
+                    "type": "tool_execution_update",
+                    "toolCallId": call_id,
+                    "toolName": call.name,
+                    "args": call.arguments,
+                    "partialResult": {
+                        "content": [{"type": "text", "text": partial_result.content}],
+                        "details": partial_result.details.clone().unwrap_or_else(|| json!({}))
+                    }
+                })]
+            }
             AgentEvent::ToolCallFinished {
                 call_id,
                 duration_ms,
@@ -255,7 +273,7 @@ fn stop_reason(reason: StopReason) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ahx_core::ToolCall;
+    use ahx_core::{ToolCall, ToolOutput};
     use serde_json::json;
 
     #[test]
@@ -366,6 +384,20 @@ mod tests {
             name: call.name.clone(),
             arguments: call.arguments.clone(),
         }));
+        records.extend(encoder.event(&AgentEvent::ToolCallUpdated {
+            call_id: call.id.clone(),
+            partial_result: ToolOutput {
+                content: "partial output".into(),
+                details: Some(json!({"line": 1})),
+            },
+        }));
+        records.extend(encoder.event(&AgentEvent::ToolCallUpdated {
+            call_id: call.id.clone(),
+            partial_result: ToolOutput {
+                content: "more output".into(),
+                details: None,
+            },
+        }));
         records.extend(encoder.event(&AgentEvent::MessageAdded { message: result }));
         records.extend(encoder.event(&AgentEvent::ToolCallFinished {
             call_id: call.id.clone(),
@@ -384,6 +416,8 @@ mod tests {
                 "message_update",
                 "message_end",
                 "tool_execution_start",
+                "tool_execution_update",
+                "tool_execution_update",
                 "message_start",
                 "message_end",
                 "tool_execution_end"
@@ -391,7 +425,27 @@ mod tests {
         );
         assert_eq!(records[1]["assistantMessageEvent"]["contentIndex"], 0);
         assert_eq!(records[2]["message"], message_value(&assistant));
-        assert_eq!(records[6]["durationMs"], 12);
-        assert_eq!(records[6]["result"]["content"][0]["text"], "contents");
+        assert_eq!(
+            records[4],
+            json!({
+                "type": "tool_execution_update",
+                "toolCallId": "call-1",
+                "toolName": "read",
+                "args": {"path":"README.md"},
+                "partialResult": {
+                    "content": [{"type":"text", "text":"partial output"}],
+                    "details": {"line": 1}
+                }
+            })
+        );
+        assert_eq!(
+            records[5]["partialResult"],
+            json!({
+                "content": [{"type":"text", "text":"more output"}],
+                "details": {}
+            })
+        );
+        assert_eq!(records[8]["durationMs"], 12);
+        assert_eq!(records[8]["result"]["content"][0]["text"], "contents");
     }
 }

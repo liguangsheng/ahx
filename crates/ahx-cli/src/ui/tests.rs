@@ -1,5 +1,6 @@
 use super::{context_color, draw, format_tokens, theme::*};
 use crate::{app::App, test_support};
+use ahx_core::ToolOutput;
 use ahx_host::{
     AgentEvent, AssistantMessage, ContentBlock, ContextUsage, Message, StopReason,
     ToolResultMessage, TurnEndReason, Usage,
@@ -292,6 +293,42 @@ fn reduced_motion_renders_identical_frames() {
     app.motion.now += std::time::Duration::from_secs(10);
     let second = render(&mut app, 120, 36);
     assert_eq!(first, second);
+}
+
+#[test]
+fn running_tool_card_shows_only_the_latest_progress_tail() {
+    let mut app = test_support::app();
+    app.apply_event(AgentEvent::ToolCallStarted {
+        call_id: "progress-call".into(),
+        name: "bash".into(),
+        arguments: json!({"command":"task"}),
+    });
+    app.apply_event(AgentEvent::ToolCallUpdated {
+        call_id: "progress-call".into(),
+        partial_result: ToolOutput {
+            content: "discarded\nline two\nline three\nline four".into(),
+            details: None,
+        },
+    });
+    let before = render(&mut app, 80, 24);
+    assert!(!before.contains("discarded"));
+    assert!(before.contains("line two"));
+    assert!(before.contains("line four"));
+
+    app.apply_event(AgentEvent::ToolCallUpdated {
+        call_id: "progress-call".into(),
+        partial_result: ToolOutput {
+            content: "latest output".into(),
+            details: None,
+        },
+    });
+    let after = render(&mut app, 80, 24);
+    assert!(after.contains("latest output"));
+    assert!(!after.contains("line two"));
+    app.expand_tools = true;
+    let expanded = render(&mut app, 80, 24);
+    assert!(expanded.contains("latest output"));
+    assert!(expanded.contains("task"));
 }
 
 #[test]

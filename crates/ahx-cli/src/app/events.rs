@@ -130,6 +130,7 @@ impl App {
                         } else {
                             ToolStatus::Done
                         };
+                        tool.latest_progress = None;
                     }
                     if let Some(line) = self
                         .lines
@@ -154,7 +155,29 @@ impl App {
                     id: call_id,
                     status: ToolStatus::Running,
                     duration_ms: 0,
+                    latest_progress: None,
                 });
+            }
+            AgentEvent::ToolCallUpdated {
+                call_id,
+                partial_result,
+            } => {
+                if let Some(tool) = self
+                    .tool_states
+                    .iter_mut()
+                    .rev()
+                    .find(|tool| tool.id == call_id)
+                {
+                    tool.latest_progress = Some(partial_result.content);
+                }
+                if let Some(line) = self
+                    .lines
+                    .iter_mut()
+                    .rev()
+                    .find(|line| line.tool_id.as_ref() == Some(&call_id))
+                {
+                    line.rendered = None;
+                }
             }
             AgentEvent::ToolCallFinished {
                 call_id,
@@ -171,6 +194,7 @@ impl App {
                         tool.status = ToolStatus::Cancelled;
                     }
                     tool.duration_ms = duration_ms;
+                    tool.latest_progress = None;
                 }
             }
             AgentEvent::ContextUsageChanged { context_usage } => {

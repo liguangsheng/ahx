@@ -6,7 +6,10 @@ use crate::{
 };
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+const TOOL_CANCEL_GRACE: Duration = Duration::from_secs(5);
 
 pub struct Agent {
     model: Box<dyn Model>,
@@ -362,19 +365,12 @@ impl Agent {
                 }
                 match self.execute(call, &cancellation, &mut emit).await {
                     Some((result, duration_ms)) => {
-                        let cancelled = cancellation.is_cancelled();
-                        self.append_message(Message::ToolResult(result.clone()), &mut emit);
-                        emit(AgentEvent::ToolCallFinished {
-                            call_id: result.tool_call_id.clone(),
-                            duration_ms,
-                            cancelled: false,
-                        });
-                        if cancelled {
-                            for pending in &calls[index + 1..] {
+                        if cancellation.is_cancelled() {
+                            for (pending_index, pending) in calls[index..].iter().enumerate() {
                                 self.reject_tool_call(
                                     pending,
                                     "Tool execution cancelled.",
-                                    true,
+                                    pending_index > 0,
                                     true,
                                     &mut emit,
                                 );
@@ -387,6 +383,12 @@ impl Agent {
                                 &mut emit,
                             );
                         }
+                        self.append_message(Message::ToolResult(result.clone()), &mut emit);
+                        emit(AgentEvent::ToolCallFinished {
+                            call_id: result.tool_call_id.clone(),
+                            duration_ms,
+                            cancelled: false,
+                        });
                     }
                     None => {
                         for (pending_index, pending) in calls[index..].iter().enumerate() {
@@ -434,22 +436,58 @@ impl Agent {
             arguments: call.arguments.clone(),
         });
         let started = Instant::now();
-        let context = ToolContext {
-            session_id: self.session_id,
-            working_dir: self.config.working_dir.clone(),
+        let (progress_tx, mut progress_rx) = mpsc::unbounded_channel();
+        let context = ToolContext::with_runtime(
+            self.session_id,
+            self.config.working_dir.clone(),
+            cancellation.clone(),
+            move |partial_result| {
+                let _ = progress_tx.send(partial_result);
+            },
+        );
+        let operation = async {
+            match self.tools.get(&call.name) {
+                Some(tool) => tool.execute(call.arguments.clone(), context).await,
+                None => Err(ToolError::InvalidInput(format!(
+                    "unknown tool '{}'",
+                    call.name
+                ))),
+            }
         };
-        let response = tokio::select! {
-            biased;
-            response = async {
-                match self.tools.get(&call.name) {
-                    Some(tool) => tool.execute(call.arguments.clone(), context).await,
-                    None => Err(ToolError::InvalidInput(format!(
-                        "unknown tool '{}'",
-                        call.name
-                    ))),
+        tokio::pin!(operation);
+        let response = loop {
+            tokio::select! {
+                biased;
+                response = &mut operation => {
+                    emit_tool_updates(call, &mut progress_rx, emit);
+                    break Some(response);
                 }
-            } => Some(response),
-            _ = cancellation.cancelled() => None,
+                _ = cancellation.cancelled() => {
+                    let grace = tokio::time::sleep(TOOL_CANCEL_GRACE);
+                    tokio::pin!(grace);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            _ = &mut grace => break,
+                            _ = &mut operation => break,
+                            Some(partial_result) = progress_rx.recv() => {
+                                emit(AgentEvent::ToolCallUpdated {
+                                    call_id: call.id.clone(),
+                                    partial_result,
+                                });
+                            }
+                        }
+                    }
+                    emit_tool_updates(call, &mut progress_rx, emit);
+                    break None;
+                }
+                Some(partial_result) = progress_rx.recv() => {
+                    emit(AgentEvent::ToolCallUpdated {
+                        call_id: call.id.clone(),
+                        partial_result,
+                    });
+                }
+            }
         }?;
         let result = match response {
             Ok(output) => ToolResultMessage {
@@ -499,6 +537,19 @@ impl Agent {
             call_id: call.id.clone(),
             duration_ms: 0,
             cancelled,
+        });
+    }
+}
+
+fn emit_tool_updates(
+    call: &ToolCall,
+    progress: &mut mpsc::UnboundedReceiver<crate::ToolOutput>,
+    emit: &mut impl FnMut(AgentEvent),
+) {
+    while let Ok(partial_result) = progress.try_recv() {
+        emit(AgentEvent::ToolCallUpdated {
+            call_id: call.id.clone(),
+            partial_result,
         });
     }
 }

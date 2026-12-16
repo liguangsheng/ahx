@@ -30,12 +30,18 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         if message.kind == LineKind::Thinking && !app.show_thinking {
             continue;
         }
+        let progress = message
+            .tool_id
+            .as_ref()
+            .and_then(|id| app.tool_states.iter().find(|tool| &tool.id == id))
+            .filter(|tool| tool.status == ToolStatus::Running)
+            .and_then(|tool| tool.latest_progress.as_deref());
         if message
             .rendered
             .as_ref()
-            .is_none_or(|c| c.width != width || c.expanded != app.expand_tools)
+            .is_none_or(|cache| cache.width != width || cache.expanded != app.expand_tools)
         {
-            message.rendered = Some(prepare(message, width, app.expand_tools));
+            message.rendered = Some(prepare(message, width, app.expand_tools, progress));
         }
         total += rows(message) + 1;
     }
@@ -196,17 +202,27 @@ fn duration(ms: u128) -> String {
     }
 }
 
-fn prepare(message: &UiLine, width: u16, expanded: bool) -> RenderCache {
+fn prepare(message: &UiLine, width: u16, expanded: bool, progress: Option<&str>) -> RenderCache {
     let source = clean(&message.text);
     let text = match message.kind {
         LineKind::Assistant => {
             let options = tui_markdown::Options::new(Markdown).table_width(width);
             own(tui_markdown::from_str_with_options(&source, &options))
         }
-        // 工具默认只有标题行；Ctrl-O 展开参数或结果。
+        // 运行中显示进度尾部；Ctrl-O 展开参数或结果。
         LineKind::Thinking => Text::styled(source, style(DIM)),
-        LineKind::Tool if !expanded => Text::default(),
-        LineKind::Tool | LineKind::System => Text::styled(source, style(MUTED)),
+        LineKind::Tool if !expanded => progress
+            .filter(|text| !text.is_empty())
+            .map(|text| Text::styled(tail_lines(text, 3), style(DIM)))
+            .unwrap_or_default(),
+        LineKind::Tool => {
+            let source = match progress.filter(|text| !text.is_empty()) {
+                Some(text) => format!("{source}\n\n{}", tail_lines(text, 3)),
+                None => source,
+            };
+            Text::styled(source, style(MUTED))
+        }
+        LineKind::System => Text::styled(source, style(MUTED)),
         LineKind::Error => Text::styled(source, style(RED)),
         LineKind::User => Text::from(source),
     };
@@ -223,6 +239,11 @@ fn prepare(message: &UiLine, width: u16, expanded: bool) -> RenderCache {
         text,
         height,
     }
+}
+
+fn tail_lines(text: &str, count: usize) -> String {
+    let lines: Vec<_> = text.lines().collect();
+    lines[lines.len().saturating_sub(count)..].join("\n")
 }
 
 fn own(text: Text<'_>) -> Text<'static> {

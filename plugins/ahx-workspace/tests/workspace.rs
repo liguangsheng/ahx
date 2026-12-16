@@ -251,8 +251,5 @@ async fn workspace_rejects_absolute_and_symlink_paths() {
 }
 
 fn context() -> ahx_core::ToolContext {
-    ahx_core::ToolContext {
-        session_id: ahx_core::SessionId::new_v4(),
-        working_dir: std::env::temp_dir(),
-    }
+    ahx_core::ToolContext::new(ahx_core::SessionId::new_v4(), std::env::temp_dir())
 }

@@ -1,5 +1,6 @@
 use serde_json::Value;
-use std::{collections::BTreeMap, path::PathBuf, str::FromStr};
+use std::{collections::BTreeMap, fmt, path::PathBuf, str::FromStr, sync::Arc};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
@@ -305,10 +306,50 @@ impl Default for AgentConfig {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ToolContext {
     pub session_id: SessionId,
     pub working_dir: PathBuf,
+    cancellation: CancellationToken,
+    progress: Arc<dyn Fn(crate::ToolOutput) + Send + Sync>,
+}
+
+impl ToolContext {
+    pub fn new(session_id: SessionId, working_dir: PathBuf) -> Self {
+        Self::with_runtime(session_id, working_dir, CancellationToken::new(), |_| {})
+    }
+
+    pub fn cancellation_token(&self) -> &CancellationToken {
+        &self.cancellation
+    }
+
+    pub fn report_progress(&self, partial_result: crate::ToolOutput) {
+        (self.progress)(partial_result);
+    }
+
+    pub(crate) fn with_runtime(
+        session_id: SessionId,
+        working_dir: PathBuf,
+        cancellation: CancellationToken,
+        progress: impl Fn(crate::ToolOutput) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            session_id,
+            working_dir,
+            cancellation,
+            progress: Arc::new(progress),
+        }
+    }
+}
+
+impl fmt::Debug for ToolContext {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ToolContext")
+            .field("session_id", &self.session_id)
+            .field("working_dir", &self.working_dir)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -346,6 +387,10 @@ pub enum AgentEvent {
         call_id: String,
         name: String,
         arguments: Value,
+    },
+    ToolCallUpdated {
+        call_id: String,
+        partial_result: crate::ToolOutput,
     },
     ToolCallFinished {
         call_id: String,

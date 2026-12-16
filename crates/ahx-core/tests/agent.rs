@@ -7,13 +7,17 @@ use ahx_core::{
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 use tokio::sync::Notify;
 
 struct Script {
     replies: VecDeque<Result<AssistantMessage, ModelError>>,
     requests: Vec<Vec<Message>>,
+    request_bytes: Vec<Vec<u8>>,
     system_prompts: Vec<String>,
     /// 每次请求发给模型的工具名。
     offered: Vec<Vec<String>>,
@@ -57,6 +61,7 @@ impl Model for MockModel {
         let (response, stream_before_error, pending_after_text) = {
             let mut script = self.script.lock().unwrap();
             script.requests.push(request.messages.to_vec());
+            script.request_bytes.push(request_bytes(&request));
             script.thinking_levels.push(request.thinking_level);
             script.system_prompts.push(request.system_prompt.to_owned());
             script
@@ -85,6 +90,53 @@ impl Model for MockModel {
     }
 }
 
+fn request_bytes(request: &CompletionRequest<'_>) -> Vec<u8> {
+    let messages: Vec<Value> = request.messages.iter().map(request_message).collect();
+    let tools: Vec<Value> = request
+        .tools
+        .iter()
+        .map(|tool| {
+            json!({
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters
+            })
+        })
+        .collect();
+    serde_json::to_vec(&json!({
+        "systemPrompt": request.system_prompt,
+        "messages": messages,
+        "tools": tools,
+        "temperature": request.temperature,
+        "thinkingLevel": request.thinking_level.as_str()
+    }))
+    .unwrap()
+}
+
+fn request_message(message: &Message) -> Value {
+    match message {
+        Message::User(user) => json!({"role":"user", "content":user.content}),
+        Message::Assistant(assistant) => json!({
+            "role":"assistant",
+            "content": assistant.content.iter().map(|block| match block {
+                ContentBlock::Text { text } => json!({"type":"text", "text":text}),
+                ContentBlock::Thinking { thinking } => json!({"type":"thinking", "thinking":thinking}),
+                ContentBlock::ToolCall(call) => json!({
+                    "type":"toolCall", "id":call.id, "name":call.name, "arguments":call.arguments
+                }),
+            }).collect::<Vec<_>>()
+        }),
+        Message::ToolResult(result) => json!({
+            "role":"toolResult",
+            "toolCallId":result.tool_call_id,
+            "toolName":result.tool_name,
+            "content":result.content,
+            "details":result.details,
+            "isError":result.is_error
+        }),
+    }
+}
+
 struct EchoTool;
 
 #[async_trait]
@@ -106,8 +158,117 @@ impl Tool for EchoTool {
     }
 }
 
+struct ProgressTool {
+    enabled: bool,
+}
+
+#[async_trait]
+impl Tool for ProgressTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "progress".into(),
+            description: "Report progress.".into(),
+            parameters: json!({"type":"object", "properties":{}}),
+        }
+    }
+
+    async fn execute(&self, _: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        if self.enabled {
+            context.report_progress(ToolOutput {
+                content: "partial one".into(),
+                details: Some(json!({"part": 1})),
+            });
+            context.report_progress(ToolOutput {
+                content: "partial two".into(),
+                details: None,
+            });
+        }
+        Ok(ToolOutput {
+            content: "final output".into(),
+            details: Some(json!({"complete": true})),
+        })
+    }
+}
+
+struct ProgressPlugin {
+    enabled: bool,
+}
+
+impl Plugin for ProgressPlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            name: "progress".into(),
+            version: "0.1.0".into(),
+            description: "progress test tool".into(),
+        }
+    }
+
+    fn tools(&self) -> Vec<Box<dyn Tool>> {
+        vec![Box::new(ProgressTool {
+            enabled: self.enabled,
+        })]
+    }
+}
+
+struct CooperativeTool {
+    started: Arc<Notify>,
+}
+
+#[async_trait]
+impl Tool for CooperativeTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "cooperative".into(),
+            description: "wait for cancellation".into(),
+            parameters: json!({"type":"object", "properties":{}}),
+        }
+    }
+
+    async fn execute(&self, _: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
+        context.report_progress(ToolOutput {
+            content: "waiting".into(),
+            details: None,
+        });
+        self.started.notify_one();
+        context.cancellation_token().cancelled().await;
+        Ok(ToolOutput {
+            content: "tool returned".into(),
+            details: None,
+        })
+    }
+}
+
+struct CooperativePlugin {
+    started: Arc<Notify>,
+}
+
+impl Plugin for CooperativePlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            name: "cooperative".into(),
+            version: "0.1.0".into(),
+            description: "cooperative test tool".into(),
+        }
+    }
+
+    fn tools(&self) -> Vec<Box<dyn Tool>> {
+        vec![Box::new(CooperativeTool {
+            started: Arc::clone(&self.started),
+        })]
+    }
+}
+
 struct SlowTool {
     started: Arc<Notify>,
+    dropped: Arc<AtomicBool>,
+}
+
+struct DropSignal(Arc<AtomicBool>);
+
+impl Drop for DropSignal {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 #[async_trait]
@@ -121,13 +282,16 @@ impl Tool for SlowTool {
     }
 
     async fn execute(&self, _: Value, _: ToolContext) -> Result<ToolOutput, ToolError> {
+        let _drop_signal = DropSignal(Arc::clone(&self.dropped));
         self.started.notify_one();
-        std::future::pending().await
+        std::future::pending::<()>().await;
+        unreachable!()
     }
 }
 
 struct SlowPlugin {
     started: Arc<Notify>,
+    dropped: Arc<AtomicBool>,
 }
 
 impl Plugin for SlowPlugin {
@@ -142,6 +306,7 @@ impl Plugin for SlowPlugin {
     fn tools(&self) -> Vec<Box<dyn Tool>> {
         vec![Box::new(SlowTool {
             started: Arc::clone(&self.started),
+            dropped: Arc::clone(&self.dropped),
         })]
     }
 }
@@ -200,6 +365,7 @@ fn scripted(replies: Vec<Result<AssistantMessage, ModelError>>) -> Arc<Mutex<Scr
     Arc::new(Mutex::new(Script {
         replies: replies.into(),
         requests: Vec::new(),
+        request_bytes: Vec::new(),
         system_prompts: Vec::new(),
         offered: Vec::new(),
         thinking_levels: Vec::new(),
@@ -429,6 +595,139 @@ async fn tool_round_is_committed_in_order() {
             details: Some(json!({"echo":"second"})),
             is_error: false,
         })
+    );
+}
+
+#[tokio::test]
+async fn tool_progress_events_keep_order_without_changing_model_requests() {
+    let replies = || {
+        vec![
+            Ok(response(
+                "",
+                vec![ToolCall {
+                    id: "progress-call".into(),
+                    name: "progress".into(),
+                    arguments: json!({}),
+                }],
+            )),
+            Ok(response("done", vec![])),
+        ]
+    };
+    let progress_script = scripted(replies());
+    let mut progress_registry = ToolRegistry::new();
+    progress_registry
+        .register_plugin(ProgressPlugin { enabled: true })
+        .unwrap();
+    let mut progress_agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&progress_script),
+        },
+        progress_registry,
+        AgentConfig::default(),
+    );
+    let mut events = Vec::new();
+    let result = progress_agent
+        .run_turn("run progress tool", CancellationToken::new(), |event| {
+            events.push(event)
+        })
+        .await;
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+
+    let lifecycle: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolCallStarted { .. } => Some("start"),
+            AgentEvent::ToolCallUpdated { .. } => Some("update"),
+            AgentEvent::MessageAdded {
+                message: Message::ToolResult(_),
+            } => Some("result"),
+            AgentEvent::ToolCallFinished { .. } => Some("finish"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(lifecycle, ["start", "update", "update", "result", "finish"]);
+    let updates: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolCallUpdated { partial_result, .. } => Some(partial_result),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(updates[0].content, "partial one");
+    assert_eq!(updates[0].details, Some(json!({"part": 1})));
+    assert_eq!(updates[1].content, "partial two");
+    assert_eq!(updates[1].details, None);
+
+    let plain_script = scripted(replies());
+    let mut plain_registry = ToolRegistry::new();
+    plain_registry
+        .register_plugin(ProgressPlugin { enabled: false })
+        .unwrap();
+    let mut plain_agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&plain_script),
+        },
+        plain_registry,
+        AgentConfig::default(),
+    );
+    assert_eq!(
+        plain_agent
+            .run_turn("run progress tool", CancellationToken::new(), |_| {})
+            .await
+            .end_reason,
+        TurnEndReason::Completed
+    );
+    assert_eq!(
+        progress_script.lock().unwrap().request_bytes,
+        plain_script.lock().unwrap().request_bytes
+    );
+}
+
+#[tokio::test]
+async fn cooperative_tool_cancellation_returns_within_one_second() {
+    let started = Arc::new(Notify::new());
+    let script = scripted(vec![Ok(response(
+        "",
+        vec![ToolCall {
+            id: "cooperative-call".into(),
+            name: "cooperative".into(),
+            arguments: json!({}),
+        }],
+    ))]);
+    let mut registry = ToolRegistry::new();
+    registry
+        .register_plugin(CooperativePlugin {
+            started: Arc::clone(&started),
+        })
+        .unwrap();
+    let mut agent = Agent::new(MockModel { script }, registry, AgentConfig::default());
+    let cancellation = CancellationToken::new();
+    let cancel = cancellation.clone();
+    let task = tokio::spawn(async move {
+        let mut events = Vec::new();
+        let result = agent
+            .run_turn("cancel cooperative tool", cancellation, |event| {
+                events.push(event)
+            })
+            .await;
+        (result, agent.history().to_vec(), events)
+    });
+    tokio::time::timeout(Duration::from_secs(1), started.notified())
+        .await
+        .expect("cooperative tool started");
+    let cancelled_at = tokio::time::Instant::now();
+    cancel.cancel();
+    let (result, history, events) = tokio::time::timeout(Duration::from_secs(1), task)
+        .await
+        .expect("cooperative tool returned")
+        .unwrap();
+    assert!(cancelled_at.elapsed() < Duration::from_secs(1));
+    assert_eq!(result.end_reason, TurnEndReason::Interrupted);
+    assert!(matches!(history.last(), Some(Message::ToolResult(result))
+        if result.content == "Tool execution cancelled." && result.is_error));
+    assert!(
+        events.iter().any(|event| matches!(event,
+        AgentEvent::ToolCallUpdated { partial_result, .. } if partial_result.content == "waiting"))
     );
 }
 
@@ -889,11 +1188,13 @@ async fn cancelling_a_tool_keeps_finished_results_and_records_remaining_calls() 
         Ok(response("resumed", vec![])),
     ]);
     let started = Arc::new(Notify::new());
+    let dropped = Arc::new(AtomicBool::new(false));
     let mut registry = ToolRegistry::new();
     registry.register_plugin(TestPlugin).unwrap();
     registry
         .register_plugin(SlowPlugin {
             started: Arc::clone(&started),
+            dropped: Arc::clone(&dropped),
         })
         .unwrap();
     let agent = Arc::new(tokio::sync::Mutex::new(Agent::new(
@@ -921,11 +1222,15 @@ async fn cancelling_a_tool_keeps_finished_results_and_records_remaining_calls() 
     tokio::time::timeout(Duration::from_secs(1), started.notified())
         .await
         .expect("slow tool started");
+    let cancelled_at = tokio::time::Instant::now();
     cancellation.cancel();
-    let result = tokio::time::timeout(Duration::from_secs(1), task)
+    let result = tokio::time::timeout(Duration::from_secs(6), task)
         .await
-        .expect("tool wait is cancelled")
+        .expect("unresponsive tool is discarded at the cancellation limit")
         .unwrap();
+    assert!(cancelled_at.elapsed() >= Duration::from_millis(4_800));
+    assert!(cancelled_at.elapsed() < Duration::from_secs(6));
+    assert!(dropped.load(Ordering::SeqCst));
     assert_eq!(result.end_reason, TurnEndReason::Interrupted);
 
     let log = agent.lock().await.history().to_vec();
