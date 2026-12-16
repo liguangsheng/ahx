@@ -156,6 +156,13 @@ impl App {
                     status: ToolStatus::Running,
                     duration_ms: 0,
                     latest_progress: None,
+                    read_start_line: (name == "read").then(|| {
+                        arguments
+                            .get("offset")
+                            .and_then(serde_json::Value::as_u64)
+                            .map(|offset| offset.max(1) as usize)
+                            .unwrap_or(1)
+                    }),
                 });
             }
             AgentEvent::ToolCallUpdated {

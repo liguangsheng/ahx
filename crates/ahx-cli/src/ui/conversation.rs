@@ -190,6 +190,12 @@ fn tool_header(message: &UiLine, app: &App, width: u16) -> Line<'static> {
     if !detail.is_empty() {
         spans.push(Span::styled(format!("  {detail}"), style(MUTED)));
     }
+    if let Some(tool) = tool
+        && name == "read"
+        && let Some(line) = tool.read_start_line
+    {
+        spans.push(Span::styled(format!("  L{line}"), style(AMBER)));
+    }
     spans.push(Span::styled(format!("  {state}"), style(color)));
     Line::from(spans)
 }

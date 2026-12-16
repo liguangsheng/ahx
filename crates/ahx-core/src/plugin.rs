@@ -19,6 +19,8 @@ pub enum ToolError {
     PermissionDenied(String),
     #[error("tool failed: {0}")]
     Failed(String),
+    #[error("{0}")]
+    Direct(String),
 }
 
 #[derive(Clone, Debug)]

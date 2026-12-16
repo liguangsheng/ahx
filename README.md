@@ -291,6 +291,8 @@ plugins/ahx-workspace 工作区文件插件
 
 工作区路径仅作为相对路径的解析基准；文件工具使用普通文件系统，绝对路径和 `~/` 路径也可用。它不构成访问隔离边界。
 
+`read` 的参数和输出与 Pi 对齐：`offset` 从 1 起，`limit` 按行选择；默认最多 2000 行或 50KB，超限时只返回完整行并在文本末尾给出续读 offset，截断信息放在 `details.truncation`。图片文件返回明确的不支持错误。
+
 依赖单向流动：`ahx-cli` 通过 `ahx-host` 获取组装好的 Agent、模型目录和结构化提示词来源；`ahx-host` 依赖 `ahx-core` 并显式注册 adapter 与插件，不依赖终端或界面库。新增打印 / JSON 前端可复用宿主入口，不需要引入 ratatui 或 crossterm。
 
 插件总是注册全部工具，宿主再用 `ToolRegistry::retain` 按名字保留子集；`names()` 列出注册过的全部工具名，供匹配和校验。未保留的工具不出现在 `definitions()` 里，`get()` 也取不到，模型调用时按未知工具处理。

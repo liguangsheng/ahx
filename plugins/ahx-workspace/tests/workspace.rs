@@ -42,8 +42,7 @@ async fn read_tools_access_files_outside_workspace_and_write_can_be_deselected()
         .await
         .unwrap();
     assert_eq!(output.content, "hello agent");
-    assert_eq!(output.details.as_ref().unwrap()["path"], "note.txt");
-    assert!(output.details.as_ref().unwrap().get("content").is_none());
+    assert!(output.details.is_none());
 
     let file_text = "{\"content\":\"not a preview field\"}\nquoted: \"text\"\\path";
     std::fs::write(root.path().join("literal.json"), file_text).unwrap();
@@ -54,8 +53,7 @@ async fn read_tools_access_files_outside_workspace_and_write_can_be_deselected()
         .await
         .unwrap();
     assert_eq!(raw.content, file_text);
-    assert_eq!(raw.details.as_ref().unwrap()["path"], "literal.json");
-    assert!(raw.details.as_ref().unwrap().get("content").is_none());
+    assert!(raw.details.is_none());
 }
 
 #[tokio::test]
@@ -114,11 +112,228 @@ async fn workspace_tools_can_read_and_write_project_prompt_files() {
 }
 
 #[tokio::test]
-async fn read_returns_file_text_and_a_continuation_hint() {
-    const PAGE: usize = 16_384;
+async fn read_matches_pi_schema_and_text_pagination() {
+    const TOTAL_LINES: usize = 3_000;
     let root = tempdir().unwrap();
-    let text = format!("{}!", "x".repeat(PAGE));
-    std::fs::write(root.path().join("large.txt"), &text).unwrap();
+    let lines = (1..=TOTAL_LINES)
+        .map(|line| format!("line {line:04}"))
+        .collect::<Vec<_>>();
+    std::fs::write(root.path().join("lines.txt"), lines.join("\n") + "\n").unwrap();
+    let registry = registry(root.path());
+    let definition = registry
+        .definitions()
+        .iter()
+        .find(|definition| definition.name == "read")
+        .unwrap();
+    assert_eq!(
+        definition.description,
+        "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete."
+    );
+    assert_eq!(
+        definition.parameters,
+        json!({
+            "type": "object",
+            "properties": {
+                "path": {"type":"string", "description":"Path to the file to read (relative or absolute)"},
+                "offset": {"type":"number", "description":"Line number to start reading from (1-indexed)"},
+                "limit": {"type":"number", "description":"Maximum number of lines to read"}
+            },
+            "required": ["path"]
+        })
+    );
+
+    let first = registry
+        .get("read")
+        .unwrap()
+        .execute(json!({"path":"lines.txt"}), context())
+        .await
+        .unwrap();
+    assert!(first.content.starts_with("line 0001\nline 0002\n"));
+    assert!(
+        first
+            .content
+            .ends_with("[Showing lines 1-2000 of 3001. Use offset=2001 to continue.]")
+    );
+    let truncation = &first.details.as_ref().unwrap()["truncation"];
+    assert_eq!(truncation["truncatedBy"], "lines");
+    assert_eq!(truncation["totalLines"], 3000);
+    assert_eq!(truncation["totalBytes"], 30000);
+    assert_eq!(truncation["outputLines"], 2000);
+    assert_eq!(truncation["outputBytes"], 19999);
+    assert_eq!(truncation["firstLineExceedsLimit"], false);
+
+    let second = registry
+        .get("read")
+        .unwrap()
+        .execute(json!({"path":"lines.txt", "offset":2001}), context())
+        .await
+        .unwrap();
+    assert!(second.content.starts_with("line 2001\n"));
+    assert!(second.content.ends_with("line 3000\n"));
+    assert!(second.details.is_none());
+
+    let beyond_end = registry
+        .get("read")
+        .unwrap()
+        .execute(json!({"path":"lines.txt", "offset":3002}), context())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        beyond_end.to_string(),
+        "Offset 3002 is beyond end of file (3001 lines total)"
+    );
+}
+
+#[tokio::test]
+async fn read_matches_pi_long_lines_offsets_unicode_and_crlf() {
+    let root = tempdir().unwrap();
+    std::fs::write(
+        root.path().join("long.txt"),
+        "x".repeat(60 * 1024) + "\nsecond\n",
+    )
+    .unwrap();
+    std::fs::write(root.path().join("unicode.txt"), "甲乙\n你好🌍\n尾\n").unwrap();
+    std::fs::write(root.path().join("crlf.txt"), "first\r\n中文\r\nlast\r\n").unwrap();
+    let registry = registry(root.path());
+
+    let long = registry
+        .get("read")
+        .unwrap()
+        .execute(json!({"path":"long.txt"}), context())
+        .await
+        .unwrap();
+    assert_eq!(
+        long.content,
+        "[Line 1 is 60.0KB, exceeds 50.0KB limit. Use bash: sed -n '1p' long.txt | head -c 51200]"
+    );
+    assert_eq!(
+        long.details.as_ref().unwrap()["truncation"]["firstLineExceedsLimit"],
+        true
+    );
+
+    let offset = registry
+        .get("read")
+        .unwrap()
+        .execute(json!({"path":"long.txt", "offset":4}), context())
+        .await;
+    assert!(offset.is_err());
+    assert!(
+        offset
+            .unwrap_err()
+            .to_string()
+            .contains("Offset 4 is beyond end of file")
+    );
+
+    for (path, expected) in [
+        ("unicode.txt", "甲乙\n你好🌍\n尾\n"),
+        ("crlf.txt", "first\r\n中文\r\nlast\r\n"),
+    ] {
+        let result = registry
+            .get("read")
+            .unwrap()
+            .execute(json!({"path":path}), context())
+            .await
+            .unwrap();
+        assert_eq!(result.content, expected);
+        assert!(result.details.is_none());
+    }
+}
+
+#[tokio::test]
+async fn read_truncates_at_pi_byte_limit_on_line_boundaries() {
+    let root = tempdir().unwrap();
+    let first = "a".repeat(20_000);
+    let second = "中".repeat(12_000);
+    let text = format!("{first}\n{second}\ntail\n");
+    std::fs::write(root.path().join("bytes.txt"), text).unwrap();
+    let result = registry(root.path())
+        .get("read")
+        .unwrap()
+        .execute(json!({"path":"bytes.txt"}), context())
+        .await
+        .unwrap();
+
+    assert!(result.content.starts_with(&first));
+    assert!(
+        result
+            .content
+            .ends_with("[Showing lines 1-1 of 4 (50.0KB limit). Use offset=2 to continue.]")
+    );
+    assert_eq!(
+        result.details.as_ref().unwrap()["truncation"],
+        json!({
+            "content": first,
+            "truncated": true,
+            "truncatedBy": "bytes",
+            "totalLines": 3,
+            "totalBytes": 56007,
+            "outputLines": 1,
+            "outputBytes": 20000,
+            "lastLinePartial": false,
+            "firstLineExceedsLimit": false,
+            "maxLines": 2000,
+            "maxBytes": 51200
+        })
+    );
+}
+
+#[tokio::test]
+async fn read_errors_match_pi_file_errors() {
+    let root = tempdir().unwrap();
+    std::fs::create_dir(root.path().join("folder")).unwrap();
+    let registry = registry(root.path());
+
+    let missing = registry
+        .get("read")
+        .unwrap()
+        .execute(json!({"path":"missing.txt"}), context())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        missing.to_string(),
+        format!(
+            "ENOENT: no such file or directory, access '{}/missing.txt'",
+            root.path().display()
+        )
+    );
+
+    let directory = registry
+        .get("read")
+        .unwrap()
+        .execute(json!({"path":"folder"}), context())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        directory.to_string(),
+        "EISDIR: illegal operation on a directory, read"
+    );
+}
+
+#[tokio::test]
+async fn read_reports_images_as_unsupported() {
+    let root = tempdir().unwrap();
+    std::fs::write(
+        root.path().join("image.png"),
+        [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'],
+    )
+    .unwrap();
+    let error = registry(root.path())
+        .get("read")
+        .unwrap()
+        .execute(json!({"path":"image.png"}), context())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "image files are not supported by ahx read"
+    );
+}
+
+#[tokio::test]
+async fn read_returns_file_text_and_a_continuation_hint() {
+    let root = tempdir().unwrap();
+    let text = "whole line\nsecond line\n";
+    std::fs::write(root.path().join("large.txt"), text).unwrap();
     let registry = registry(root.path());
 
     let first = registry
@@ -127,29 +342,17 @@ async fn read_returns_file_text_and_a_continuation_hint() {
         .execute(json!({"path":"large.txt"}), context())
         .await
         .unwrap();
-    assert!(first.content.starts_with(&"x".repeat(PAGE)));
-    assert!(first.content.ends_with(&format!(
-        "[Showing characters 1-{PAGE} of {}. Use offset={PAGE} to continue.]",
-        PAGE + 1
-    )));
-    let details = first.details.as_ref().unwrap();
-    assert_eq!(details["offset"], 0);
-    assert_eq!(details["total_chars"], PAGE + 1);
-    assert_eq!(details["next_offset"], PAGE);
-    assert!(details.get("content").is_none());
-    assert!(!first.content.starts_with('{'));
+    assert_eq!(first.content, text);
+    assert!(first.details.is_none());
 
     let second = registry
         .get("read")
         .unwrap()
-        .execute(json!({"path":"large.txt", "offset":PAGE}), context())
+        .execute(json!({"path":"large.txt", "offset":1}), context())
         .await
         .unwrap();
-    assert_eq!(second.content, "!");
-    assert_eq!(
-        second.details.as_ref().unwrap()["next_offset"],
-        serde_json::Value::Null
-    );
+    assert_eq!(second.content, text);
+    assert!(second.details.is_none());
 }
 
 #[tokio::test]

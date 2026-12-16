@@ -34,7 +34,9 @@ struct List {
 struct Read {
     path: PathBuf,
     #[serde(default)]
-    offset: usize,
+    offset: Option<f64>,
+    #[serde(default)]
+    limit: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -63,18 +65,20 @@ impl Tool for FileTool {
     fn definition(&self) -> ToolDefinition {
         let path =
             json!({"type":"string", "description":"Workspace-relative, absolute, or ~/ path"});
-        let (name, description, properties, required) = match self.action {
+        let (name, description, properties, required, parameters_extra) = match self.action {
             Action::List => (
                 "ls",
                 "List up to 256 entries. Default: workspace root.",
                 json!({"path":path}),
                 json!([]),
+                true,
             ),
             Action::Read => (
                 "read",
-                "Read a UTF-8 file (up to 1 MiB). Output shows file text directly; pass offset from the continuation hint to read more.",
-                json!({"path":path, "offset":{"type":"integer", "minimum":0}}),
+                "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                json!({"path":{"type":"string", "description":"Path to the file to read (relative or absolute)"}, "offset":{"type":"number", "description":"Line number to start reading from (1-indexed)"}, "limit":{"type":"number", "description":"Maximum number of lines to read"}}),
                 json!(["path"]),
+                false,
             ),
             Action::Search => (
                 "grep",
@@ -83,18 +87,24 @@ impl Tool for FileTool {
                     "case_sensitive":{"type":"boolean"},
                     "max_results":{"type":"integer","minimum":1,"maximum":100}}),
                 json!(["query"]),
+                true,
             ),
             Action::Write => (
                 "write",
                 "Create or replace a whole UTF-8 file (up to 1 MiB). Creates parent directories.",
                 json!({"path":path,"content":{"type":"string"}}),
                 json!(["path", "content"]),
+                true,
             ),
         };
+        let mut parameters = json!({"type":"object", "properties":properties, "required":required});
+        if parameters_extra {
+            parameters["additionalProperties"] = json!(false);
+        }
         ToolDefinition {
             name: name.into(),
             description: description.into(),
-            parameters: json!({"type":"object", "properties":properties, "required":required, "additionalProperties":false}),
+            parameters,
         }
     }
 
@@ -110,11 +120,15 @@ impl Tool for FileTool {
                     .map_err(tool_error)
             }
             Action::Read => {
-                let Read { path, offset } = parse(input)?;
+                let Read {
+                    path,
+                    offset,
+                    limit,
+                } = parse(input)?;
                 workspace
-                    .read(&path, offset)
+                    .read(&path, offset, limit)
                     .map(read_output)
-                    .map_err(tool_error)
+                    .map_err(|error| ToolError::Direct(error.to_string()))
             }
             Action::Search => {
                 let Search {
@@ -178,24 +192,9 @@ fn list_output(result: ListResult) -> ToolOutput {
 }
 
 fn read_output(result: ReadResult) -> ToolOutput {
-    let mut content = result.content.clone();
-    if let Some(next_offset) = result.next_offset {
-        content.push_str(&format!(
-            "\n\n[Showing characters {}-{} of {}. Use offset={} to continue.]",
-            result.offset + 1,
-            result.offset + result.content.chars().count(),
-            result.total_chars,
-            next_offset,
-        ));
-    }
     ToolOutput {
-        content,
-        details: Some(json!({
-            "path": result.path,
-            "offset": result.offset,
-            "total_chars": result.total_chars,
-            "next_offset": result.next_offset,
-        })),
+        content: result.content,
+        details: result.truncation,
     }
 }
 

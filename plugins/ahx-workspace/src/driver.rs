@@ -1,3 +1,5 @@
+use serde::Serialize;
+use serde_json::json;
 use std::{
     fs::{self, File},
     io::{self, Error, ErrorKind, Read},
@@ -6,7 +8,8 @@ use std::{
 use url::Url;
 
 const MAX_FILE: u64 = 1024 * 1024;
-const PAGE: usize = 16_384;
+const READ_MAX_LINES: usize = 2_000;
+const READ_MAX_BYTES: usize = 50 * 1024;
 
 pub(super) struct ListResult {
     pub(super) path: String,
@@ -15,11 +18,32 @@ pub(super) struct ListResult {
 }
 
 pub(super) struct ReadResult {
-    pub(super) path: String,
     pub(super) content: String,
-    pub(super) offset: usize,
-    pub(super) total_chars: usize,
-    pub(super) next_offset: Option<usize>,
+    pub(super) truncation: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(super) struct Truncation {
+    pub(super) content: String,
+    pub(super) truncated: bool,
+    #[serde(rename = "truncatedBy")]
+    pub(super) truncated_by: Option<&'static str>,
+    #[serde(rename = "totalLines")]
+    pub(super) total_lines: usize,
+    #[serde(rename = "totalBytes")]
+    pub(super) total_bytes: usize,
+    #[serde(rename = "outputLines")]
+    pub(super) output_lines: usize,
+    #[serde(rename = "outputBytes")]
+    pub(super) output_bytes: usize,
+    #[serde(rename = "lastLinePartial")]
+    pub(super) last_line_partial: bool,
+    #[serde(rename = "firstLineExceedsLimit")]
+    pub(super) first_line_exceeds_limit: bool,
+    #[serde(rename = "maxLines")]
+    pub(super) max_lines: usize,
+    #[serde(rename = "maxBytes")]
+    pub(super) max_bytes: usize,
 }
 
 pub(super) struct SearchResult {
@@ -107,19 +131,82 @@ impl Workspace {
         Ok(text)
     }
 
-    pub(super) fn read(&self, path: &Path, offset: usize) -> io::Result<ReadResult> {
+    pub(super) fn read(
+        &self,
+        path: &Path,
+        offset: Option<f64>,
+        limit: Option<f64>,
+    ) -> io::Result<ReadResult> {
         let resolved = self.resolve(path)?;
-        let text = self.text(&resolved)?;
-        let total_chars = text.chars().count();
-        let mut chars = text.chars().skip(offset);
-        let content: String = chars.by_ref().take(PAGE).collect();
-        let next = chars.next().map(|_| offset + PAGE);
+        let bytes = read_file(&resolved)?;
+        if is_supported_image(&bytes) {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "image files are not supported by ahx read",
+            ));
+        }
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let lines: Vec<&str> = text.split('\n').collect();
+        let start = line_index(offset);
+        if start >= lines.len() {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                format!(
+                    "Offset {} is beyond end of file ({} lines total)",
+                    format_number(offset.unwrap_or_default()),
+                    lines.len()
+                ),
+            ));
+        }
+        let end = selection_end(start, limit, lines.len());
+        let selected = lines[start..end].join("\n");
+        let truncation = truncate_head(&selected);
+        let start_display = start + 1;
+        let user_limited_lines = limit.map(|value| {
+            let raw_end = start as f64 + value;
+            raw_end.min(lines.len() as f64).trunc() as isize - start as isize
+        });
+        let content = if truncation.first_line_exceeds_limit {
+            format!(
+                "[Line {start_display} is {}, exceeds {} limit. Use bash: sed -n '{start_display}p' {} | head -c {}]",
+                format_size(first_line_bytes(&selected)),
+                format_size(READ_MAX_BYTES),
+                path.to_string_lossy(),
+                READ_MAX_BYTES
+            )
+        } else if truncation.truncated {
+            let end_display = start_display + truncation.output_lines - 1;
+            let next_offset = end_display + 1;
+            let notice = match truncation.truncated_by {
+                Some("lines") => format!(
+                    "[Showing lines {start_display}-{end_display} of {}. Use offset={next_offset} to continue.]",
+                    lines.len()
+                ),
+                _ => format!(
+                    "[Showing lines {start_display}-{end_display} of {} ({} limit). Use offset={next_offset} to continue.]",
+                    lines.len(),
+                    format_size(READ_MAX_BYTES)
+                ),
+            };
+            format!("{}\n\n{notice}", truncation.content)
+        } else if let Some(user_limited_lines) = user_limited_lines
+            && start as isize + user_limited_lines < lines.len() as isize
+        {
+            let remaining = lines.len() as isize - (start as isize + user_limited_lines);
+            let next_offset = start as isize + user_limited_lines + 1;
+            format!(
+                "{}\n\n[{remaining} more lines in file. Use offset={next_offset} to continue.]",
+                truncation.content
+            )
+        } else {
+            truncation.content.clone()
+        };
+        let details = truncation
+            .truncated
+            .then(|| json!({"truncation": truncation}));
         Ok(ReadResult {
-            path: path.to_string_lossy().into_owned(),
             content,
-            offset,
-            total_chars,
-            next_offset: next,
+            truncation: details,
         })
     }
 
@@ -194,6 +281,152 @@ impl Workspace {
             }
         }
         Ok(SearchResult { matches, truncated })
+    }
+}
+
+fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    fs::read(path).map_err(|error| {
+        let message = match error.kind() {
+            ErrorKind::NotFound => {
+                format!(
+                    "ENOENT: no such file or directory, access '{}'",
+                    path.display()
+                )
+            }
+            ErrorKind::PermissionDenied => {
+                format!("EACCES: permission denied, access '{}'", path.display())
+            }
+            ErrorKind::IsADirectory => "EISDIR: illegal operation on a directory, read".into(),
+            _ => error.to_string(),
+        };
+        Error::new(error.kind(), message)
+    })
+}
+
+fn is_supported_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(&[0xff, 0xd8, 0xff])
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
+        || bytes.starts_with(b"BM")
+        || bytes.starts_with(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'])
+}
+
+fn line_index(offset: Option<f64>) -> usize {
+    let Some(offset) = offset else { return 0 };
+    if offset == 0.0 || !offset.is_finite() {
+        return 0;
+    }
+    (offset - 1.0).max(0.0).trunc() as usize
+}
+
+fn selection_end(start: usize, limit: Option<f64>, total: usize) -> usize {
+    let Some(limit) = limit else { return total };
+    if !limit.is_finite() {
+        return total;
+    }
+    let end = (start as f64 + limit).trunc();
+    if end < 0.0 {
+        (total as f64 + end).max(0.0) as usize
+    } else {
+        (end as usize).min(total)
+    }
+}
+
+fn first_line_bytes(content: &str) -> usize {
+    content.split('\n').next().map_or(0, str::len)
+}
+
+fn truncate_head(content: &str) -> Truncation {
+    let mut lines: Vec<&str> = if content.is_empty() {
+        Vec::new()
+    } else {
+        content.split('\n').collect()
+    };
+    if content.ends_with('\n') {
+        lines.pop();
+    }
+    let total_lines = lines.len();
+    let total_bytes = content.len();
+    if total_lines <= READ_MAX_LINES && total_bytes <= READ_MAX_BYTES {
+        return Truncation {
+            content: content.into(),
+            truncated: false,
+            truncated_by: None,
+            total_lines,
+            total_bytes,
+            output_lines: total_lines,
+            output_bytes: total_bytes,
+            last_line_partial: false,
+            first_line_exceeds_limit: false,
+            max_lines: READ_MAX_LINES,
+            max_bytes: READ_MAX_BYTES,
+        };
+    }
+
+    let first_bytes = lines.first().map_or(0, |line| line.len());
+    if first_bytes > READ_MAX_BYTES {
+        return Truncation {
+            content: String::new(),
+            truncated: true,
+            truncated_by: Some("bytes"),
+            total_lines,
+            total_bytes,
+            output_lines: 0,
+            output_bytes: 0,
+            last_line_partial: false,
+            first_line_exceeds_limit: true,
+            max_lines: READ_MAX_LINES,
+            max_bytes: READ_MAX_BYTES,
+        };
+    }
+
+    let mut output = Vec::new();
+    let mut bytes = 0;
+    let mut truncated_by = "lines";
+    for (index, line) in lines.iter().enumerate().take(READ_MAX_LINES) {
+        let line_bytes = line.len() + usize::from(index > 0);
+        if bytes + line_bytes > READ_MAX_BYTES {
+            truncated_by = "bytes";
+            break;
+        }
+        output.push(*line);
+        bytes += line_bytes;
+    }
+    if output.len() == READ_MAX_LINES && bytes <= READ_MAX_BYTES {
+        truncated_by = "lines";
+    }
+    let output = output.join("\n");
+    Truncation {
+        content: output.clone(),
+        truncated: true,
+        truncated_by: Some(truncated_by),
+        total_lines,
+        total_bytes,
+        output_lines: output.split('\n').count(),
+        output_bytes: output.len(),
+        last_line_partial: false,
+        first_line_exceeds_limit: false,
+        max_lines: READ_MAX_LINES,
+        max_bytes: READ_MAX_BYTES,
+    }
+}
+
+fn format_size(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes}B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1}KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1}MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn format_number(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{}", value as i64)
+    } else {
+        value.to_string()
     }
 }
 
@@ -313,9 +546,15 @@ mod tests {
                 .unwrap(),
             root.path().join("file.txt")
         );
-        assert_eq!(workspace.read(&absolute, 0).unwrap().content, "outside");
         assert_eq!(
-            workspace.read(Path::new("~/home.txt"), 0).unwrap().content,
+            workspace.read(&absolute, None, None).unwrap().content,
+            "outside"
+        );
+        assert_eq!(
+            workspace
+                .read(Path::new("~/home.txt"), None, None)
+                .unwrap()
+                .content,
             "home"
         );
         assert_eq!(

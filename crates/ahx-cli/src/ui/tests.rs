@@ -349,7 +349,7 @@ fn conversation_cards_have_no_labels_or_hints() {
     let output = render(&mut app, 120, 36);
     let flat = squash(&output);
     // 工具只占一行：名称、关键参数、状态；顶栏显示上下文占用、模型、状态点。
-    assert!(flat.contains("┃readREADME.md✓12ms"), "{output}");
+    assert!(flat.contains("┃readREADME.mdL1✓12ms"), "{output}");
     assert!(flat.contains("1.2k/128k(1.0%)test-model·off●"), "{output}");
     for noise in [
         "AHX",

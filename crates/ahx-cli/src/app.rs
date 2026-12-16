@@ -69,6 +69,7 @@ pub(crate) struct ToolState {
     pub(crate) status: ToolStatus,
     pub(crate) duration_ms: u128,
     pub(crate) latest_progress: Option<String>,
+    pub(crate) read_start_line: Option<usize>,
 }
 
 #[derive(Default)]
