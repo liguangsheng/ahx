@@ -7,13 +7,14 @@ mod types;
 pub use agent::Agent;
 pub use async_trait::async_trait;
 pub use context::project_context;
-pub use model::{Model, ModelError, RetryInfo, TextSink};
+pub use model::{DeltaSink, Model, ModelError, RetryInfo, TextSink};
 pub use plugin::{
     Plugin, PluginManifest, RegistryError, Tool, ToolError, ToolOutput, ToolRegistry,
 };
 pub use tokio_util::sync::CancellationToken;
 pub use types::{
     AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, ContentBlock, Message,
-    RetryConfig, SessionId, StopReason, ToolCall, ToolContext, ToolDefinition, ToolResultMessage,
-    TurnEndReason, TurnResult, Usage, UserMessage,
+    RetryConfig, SessionId, StopReason, StreamDelta, ThinkingFormat, ThinkingLevel,
+    ThinkingSettings, ToolCall, ToolContext, ToolDefinition, ToolResultMessage, TurnEndReason,
+    TurnResult, Usage, UserMessage,
 };

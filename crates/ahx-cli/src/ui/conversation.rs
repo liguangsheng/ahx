@@ -27,6 +27,9 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     let width = area.width.saturating_sub(2).max(1);
     let mut total = 0;
     for message in &mut app.lines {
+        if message.kind == LineKind::Thinking && !app.show_thinking {
+            continue;
+        }
         if message
             .rendered
             .as_ref()
@@ -41,7 +44,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
             .lines
             .iter()
             .enumerate()
-            .any(|(i, _)| app.is_streaming(i))
+            .any(|(i, _)| app.is_streaming(i) || app.is_thinking_streaming(i))
         && !app
             .tool_states
             .iter()
@@ -56,6 +59,9 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
 
     let mut start = 0;
     for (index, message) in app.lines.iter().enumerate() {
+        if message.kind == LineKind::Thinking && !app.show_thinking {
+            continue;
+        }
         let height = rows(message);
         if let Some((visible, skipped)) = clip(area, start, height, offset) {
             card(frame, visible, skipped, index, message, app);
@@ -197,7 +203,8 @@ fn prepare(message: &UiLine, width: u16, expanded: bool) -> RenderCache {
             let options = tui_markdown::Options::new(Markdown).table_width(width);
             own(tui_markdown::from_str_with_options(&source, &options))
         }
-        // 工具默认只有标题行；Ctrl-T 展开参数或结果。
+        // 工具默认只有标题行；Ctrl-O 展开参数或结果。
+        LineKind::Thinking => Text::styled(source, style(DIM)),
         LineKind::Tool if !expanded => Text::default(),
         LineKind::Tool | LineKind::System => Text::styled(source, style(MUTED)),
         LineKind::Error => Text::styled(source, style(RED)),
@@ -247,6 +254,7 @@ fn accent(message: &UiLine, app: &App) -> Color {
             FAILED => RED,
             _ => MINT,
         },
+        LineKind::Thinking => DIM,
         LineKind::System => LILAC,
         LineKind::Error => RED,
         LineKind::Tool => match message

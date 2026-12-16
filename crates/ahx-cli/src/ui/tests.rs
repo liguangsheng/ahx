@@ -181,8 +181,14 @@ fn welcome_and_conversation_adapt_to_terminal_sizes() {
             let flat = squash(&help);
             assert!(flat.contains("选择模型"), "{help}");
             assert!(flat.contains("下一个/上一个模型"), "{help}");
+            assert!(flat.contains("Ctrl-Tthinking显示"), "{help}");
+            assert!(flat.contains("Ctrl-O工具详情"), "{help}");
+            assert!(flat.contains("Shift-Tab切换thinking档位"), "{help}");
             assert!(!flat.contains("清屏"), "{help}");
-            assert!(flat.contains("/model/clear/plugins/motion/quit"), "{help}");
+            assert!(
+                flat.contains("/model/thinking/clear/plugins/motion/quit"),
+                "{help}"
+            );
         }
     }
 }
@@ -240,6 +246,17 @@ fn reduced_motion_renders_identical_frames() {
 }
 
 #[test]
+fn thinking_card_visibility_is_toggled_independently_of_text() {
+    let mut app = test_support::app();
+    app.apply_event(AgentEvent::ThinkingDelta("private reasoning".into()));
+    assert!(render(&mut app, 80, 24).contains("private reasoning"));
+    app.show_thinking = false;
+    assert!(!render(&mut app, 80, 24).contains("private reasoning"));
+    app.show_thinking = true;
+    assert!(render(&mut app, 80, 24).contains("private reasoning"));
+}
+
+#[test]
 fn conversation_cards_have_no_labels_or_hints() {
     let mut app = test_support::app();
     conversation(&mut app);
@@ -247,7 +264,7 @@ fn conversation_cards_have_no_labels_or_hints() {
     let flat = squash(&output);
     // 工具只占一行：名称、关键参数、状态；顶栏只有 tokens、模型、状态点。
     assert!(flat.contains("┃readREADME.md✓12ms"), "{output}");
-    assert!(flat.contains("1.2ktest-model●"), "{output}");
+    assert!(flat.contains("1.2ktest-model·off●"), "{output}");
     for noise in [
         "AHX",
         "YOU",

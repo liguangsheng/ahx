@@ -14,7 +14,7 @@ pub(super) fn draw(frame: &mut Frame, composer: Rect, app: &App) {
         return;
     };
     // 弹层打开时按键不到输入框，菜单也不显示。
-    if app.show_help || app.picker.is_some() {
+    if app.show_help || app.picker.is_some() || app.thinking_picker.is_some() {
         return;
     }
     let rows = completion.items.len().min(COMPLETION_ROWS) as u16;

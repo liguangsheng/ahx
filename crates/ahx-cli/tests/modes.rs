@@ -256,6 +256,23 @@ fn json_length_and_tool_limit_are_events_not_invocation_failures() {
 }
 
 #[test]
+fn invalid_thinking_level_is_rejected_by_cli() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--print", "--thinking", "urgent", "hello"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(server.requests().is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("urgent"));
+}
+
+#[test]
 fn no_message_without_piped_input_fails_before_startup() {
     let server = MockServer::start(Scenario::Success);
     let (home, workspace) = layout();
@@ -578,6 +595,156 @@ fn ordinary_429_is_retryable_but_quota_429_is_not() {
             .iter()
             .any(|record| record["type"] == "auto_retry_start")
     );
+}
+
+#[test]
+fn thinking_level_maps_streaming_json_and_print_output() {
+    let (home, workspace) = layout();
+    fs::write(
+        home.path().join("settings.toml"),
+        r#"
+            default_thinking_level = "high"
+            [models.test-model]
+            reasoning = true
+            thinking_level_map = { off = "none", minimal = false, high = "deep", xhigh = "xhigh-provider" }
+            [models.test-model.compat]
+            supports_reasoning_effort = true
+        "#,
+    )
+    .unwrap();
+
+    let server = MockServer::start(Scenario::Thinking);
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--mode", "json", "--thinking", "high", "explain"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(server.requests()[0]["reasoning_effort"], "deep");
+    let records = output_json(&output.stdout);
+    assert!(records.iter().any(|record| {
+        record["type"] == "message_update"
+            && record["assistantMessageEvent"]["type"] == "thinking_delta"
+            && record["assistantMessageEvent"]["delta"] == "private thought"
+    }));
+    let assistant = records
+        .iter()
+        .find(|record| record["type"] == "message_end" && record["message"]["role"] == "assistant")
+        .unwrap();
+    assert_eq!(
+        assistant["message"]["content"],
+        json!([
+            {"type":"thinking","thinking":"private thought"},
+            {"type":"text","text":"answer"}
+        ])
+    );
+
+    let off_server = MockServer::start(Scenario::Thinking);
+    let off = invoke(
+        &off_server,
+        home.path(),
+        workspace.path(),
+        &["--print", "--thinking", "off", "disable"],
+        None,
+    );
+    assert_eq!(off.status.code(), Some(0));
+    assert_eq!(off_server.requests()[0]["reasoning_effort"], "none");
+    assert_eq!(off.stdout, b"answer\n");
+
+    let print_server = MockServer::start(Scenario::Thinking);
+    let printed = invoke(
+        &print_server,
+        home.path(),
+        workspace.path(),
+        &["--print", "--thinking", "high", "print"],
+        None,
+    );
+    assert_eq!(printed.status.code(), Some(0));
+    assert_eq!(printed.stdout, b"answer\n");
+    assert!(!String::from_utf8_lossy(&printed.stdout).contains("private thought"));
+}
+
+#[test]
+fn hidden_and_unsupported_thinking_levels_clamp_with_a_notice() {
+    let (home, workspace) = layout();
+    fs::write(
+        home.path().join("settings.toml"),
+        r#"
+            [models.test-model]
+            reasoning = true
+            thinking_level_map = { off = "none", minimal = false, xhigh = "extended" }
+        "#,
+    )
+    .unwrap();
+    let server = MockServer::start(Scenario::Thinking);
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--print", "--thinking", "minimal", "clamp"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(server.requests()[0]["reasoning_effort"], "none");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("已切换到 off"));
+
+    let no_reasoning = MockServer::start(Scenario::Thinking);
+    fs::write(home.path().join("settings.toml"), "").unwrap();
+    let output = invoke(
+        &no_reasoning,
+        home.path(),
+        workspace.path(),
+        &["--print", "--thinking", "high", "unsupported"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert!(no_reasoning.requests()[0].get("reasoning_effort").is_none());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("已切换到 off"));
+}
+
+#[test]
+fn zai_thinking_replay_obeys_compatibility_settings() {
+    let (home, workspace) = layout();
+    fs::write(
+        home.path().join("settings.toml"),
+        r#"
+            [models.test-model]
+            reasoning = true
+            [models.test-model.compat]
+            thinking_format = "zai"
+            supports_reasoning_effort = true
+            requires_reasoning_content_on_assistant_messages = true
+        "#,
+    )
+    .unwrap();
+    let server = MockServer::start(Scenario::Thinking);
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--print", "--thinking", "high", "first", "second"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.stdout, b"answer\n");
+    let requests = server.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0]["thinking"],
+        json!({"type":"enabled","clear_thinking":false})
+    );
+    assert_eq!(requests[0]["reasoning_effort"], "high");
+    let replayed = requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "assistant")
+        .unwrap();
+    assert_eq!(replayed["reasoning_content"], "");
+    assert_eq!(replayed["content"], "answer");
+    assert!(!replayed.to_string().contains("private thought"));
 }
 
 #[test]

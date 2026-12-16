@@ -64,6 +64,7 @@ async fn complete(base_url: String) -> Result<ahx_core::AssistantMessage, ModelE
         api_key: None,
         model: "test".into(),
         display_name: None,
+        thinking: ahx_core::ThinkingSettings::default(),
         idle_timeout: IDLE,
         stream: true,
     })
@@ -76,6 +77,7 @@ async fn complete(base_url: String) -> Result<ahx_core::AssistantMessage, ModelE
         messages: &messages,
         tools: &[],
         temperature: None,
+        thinking_level: ahx_core::ThinkingLevel::Medium,
     };
     model.complete(request, &mut |_| {}).await
 }

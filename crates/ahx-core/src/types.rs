@@ -1,6 +1,137 @@
 use serde_json::Value;
-use std::path::PathBuf;
+use std::{collections::BTreeMap, path::PathBuf, str::FromStr};
 use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
+pub enum ThinkingLevel {
+    Off,
+    Minimal,
+    Low,
+    #[default]
+    Medium,
+    High,
+    XHigh,
+    Max,
+}
+
+impl ThinkingLevel {
+    pub const ALL: [Self; 7] = [
+        Self::Off,
+        Self::Minimal,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::XHigh,
+        Self::Max,
+    ];
+
+    pub fn is_enabled(self) -> bool {
+        self != Self::Off
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        Self::ALL
+            .iter()
+            .position(|level| *level == self)
+            .expect("all thinking levels are listed")
+    }
+
+    pub fn clamp(self, supported: &[Self]) -> Self {
+        supported
+            .iter()
+            .copied()
+            .min_by_key(|level| (level.index().abs_diff(self.index()), level.index()))
+            .unwrap_or(Self::Off)
+    }
+}
+
+impl FromStr for ThinkingLevel {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .into_iter()
+            .find(|level| level.as_str() == value)
+            .ok_or_else(|| {
+                format!(
+                    "未知 thinking 档位：{value}；可选 off、minimal、low、medium、high、xhigh、max"
+                )
+            })
+    }
+}
+
+impl std::fmt::Display for ThinkingLevel {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ThinkingFormat {
+    OpenAi,
+    Zai,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ThinkingSettings {
+    pub reasoning: bool,
+    /// `Some(value)` sends the provider value; `None` means the configured level is hidden.
+    pub level_map: BTreeMap<ThinkingLevel, Option<String>>,
+    pub format: ThinkingFormat,
+    pub supports_reasoning_effort: bool,
+    pub requires_reasoning_content_on_assistant_messages: bool,
+}
+
+impl Default for ThinkingSettings {
+    fn default() -> Self {
+        Self {
+            reasoning: false,
+            level_map: BTreeMap::new(),
+            format: ThinkingFormat::OpenAi,
+            supports_reasoning_effort: true,
+            requires_reasoning_content_on_assistant_messages: false,
+        }
+    }
+}
+
+impl ThinkingSettings {
+    pub fn supported_levels(&self) -> Vec<ThinkingLevel> {
+        if !self.reasoning {
+            return vec![ThinkingLevel::Off];
+        }
+        ThinkingLevel::ALL
+            .into_iter()
+            .filter(|level| {
+                self.level_map.get(level).is_some_and(Option::is_some)
+                    || (!self.level_map.contains_key(level) && *level <= ThinkingLevel::High)
+            })
+            .collect()
+    }
+
+    pub fn clamp(&self, requested: ThinkingLevel) -> ThinkingLevel {
+        requested.clamp(&self.supported_levels())
+    }
+
+    pub fn provider_value(&self, level: ThinkingLevel) -> Option<String> {
+        match self.level_map.get(&level) {
+            Some(value) => value.clone(),
+            None if level == ThinkingLevel::Off => None,
+            None => Some(level.to_string()),
+        }
+    }
+}
 
 pub type SessionId = Uuid;
 
@@ -30,22 +161,29 @@ impl AssistantMessage {
             .iter()
             .filter_map(|block| match block {
                 ContentBlock::Text { text } => Some(text.as_str()),
-                ContentBlock::ToolCall(_) => None,
+                ContentBlock::Thinking { .. } | ContentBlock::ToolCall(_) => None,
             })
             .collect()
     }
 
     pub fn tool_calls(&self) -> impl Iterator<Item = &ToolCall> {
         self.content.iter().filter_map(|block| match block {
-            ContentBlock::Text { .. } => None,
+            ContentBlock::Text { .. } | ContentBlock::Thinking { .. } => None,
             ContentBlock::ToolCall(call) => Some(call),
         })
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum StreamDelta {
+    Thinking(String),
+    Text(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum ContentBlock {
     Text { text: String },
+    Thinking { thinking: String },
     ToolCall(ToolCall),
 }
 
@@ -94,6 +232,7 @@ pub struct CompletionRequest<'a> {
     pub messages: &'a [Message],
     pub tools: &'a [ToolDefinition],
     pub temperature: Option<f32>,
+    pub thinking_level: ThinkingLevel,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -123,6 +262,7 @@ pub struct AgentConfig {
     pub working_dir: PathBuf,
     pub max_tool_rounds: usize,
     pub temperature: Option<f32>,
+    pub thinking_level: ThinkingLevel,
     pub retry: RetryConfig,
 }
 
@@ -136,6 +276,7 @@ impl Default for AgentConfig {
             working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             max_tool_rounds: 8,
             temperature: None,
+            thinking_level: ThinkingLevel::default(),
             retry: RetryConfig::default(),
         }
     }
@@ -173,6 +314,7 @@ pub enum AgentEvent {
     ModelThinking {
         round: usize,
     },
+    ThinkingDelta(String),
     TextDelta(String),
     MessageAdded {
         message: Message,
@@ -192,6 +334,40 @@ pub enum AgentEvent {
         usage: Usage,
         rounds: usize,
     },
+}
+
+#[cfg(test)]
+mod thinking_tests {
+    use super::*;
+
+    #[test]
+    fn thinking_levels_parse_clamp_and_hide_mapped_levels() {
+        let settings = ThinkingSettings {
+            reasoning: true,
+            level_map: BTreeMap::from([
+                (ThinkingLevel::Minimal, None),
+                (ThinkingLevel::XHigh, Some("extended".into())),
+            ]),
+            ..ThinkingSettings::default()
+        };
+        assert_eq!(
+            settings.supported_levels(),
+            [
+                ThinkingLevel::Off,
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+                ThinkingLevel::XHigh,
+            ]
+        );
+        assert_eq!(settings.clamp(ThinkingLevel::Minimal), ThinkingLevel::Off);
+        assert_eq!("max".parse::<ThinkingLevel>().unwrap(), ThinkingLevel::Max);
+        assert!("urgent".parse::<ThinkingLevel>().is_err());
+        assert_eq!(
+            ThinkingSettings::default().supported_levels(),
+            [ThinkingLevel::Off]
+        );
+    }
 }
 
 #[derive(Clone, Debug)]

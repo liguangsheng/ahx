@@ -5,6 +5,7 @@ impl App {
     pub(crate) async fn handle_event(&mut self, event: Event) {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.handle_key(key).await,
+            Event::Paste(_) if self.thinking_picker.is_some() => {}
             Event::Paste(text) if self.picker.is_some() => self.picker_append(&text),
             Event::Paste(text) if !self.show_help => {
                 // 粘贴只插入文本；其中的换行不会提交消息或命令。
@@ -37,6 +38,10 @@ impl App {
             self.should_quit = true;
             return;
         }
+        if self.thinking_picker.is_some() {
+            self.thinking_picker_key(key);
+            return;
+        }
         if self.picker.is_some() {
             self.picker_key(key).await;
             return;
@@ -54,7 +59,9 @@ impl App {
             KeyCode::F(1) => self.open_help(),
             KeyCode::Esc if self.busy => self.cancel_turn().await,
             KeyCode::Esc => self.open_help(),
-            KeyCode::Char('t') if ctrl => self.expand_tools = !self.expand_tools,
+            KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
+            KeyCode::Char('t') if ctrl => self.toggle_thinking(),
+            KeyCode::BackTab => self.cycle_thinking(),
             // 同 Pi：Ctrl-L 选模型；Ctrl-P / Shift-Ctrl-P 切到下一个 / 上一个。
             // Shift-Ctrl-P 只在 kitty 键盘协议下能与 Ctrl-P 区分，Alt-P 是其他终端的备用键。
             KeyCode::Char('l') if ctrl => self.model_command("").await,
@@ -115,6 +122,12 @@ impl App {
         }
         self.input = editor();
         self.completion = None;
+        if let Some(rest) = command.strip_prefix("/thinking")
+            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+        {
+            self.thinking_command(rest.trim());
+            return;
+        }
         if let Some(rest) = command.strip_prefix("/model")
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {

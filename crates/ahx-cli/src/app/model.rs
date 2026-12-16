@@ -7,7 +7,96 @@ const PICKER_PAGE: usize = 10;
 const NO_MODELS: &str = "没有可选模型：在 settings.toml 的 [models] 中配置";
 
 impl App {
-    /// /model 与 Ctrl-L：无参数打开选择器；精确命中直接切换；否则以参数为筛选词打开选择器，同 Pi。
+    fn available_thinking_levels(&self) -> Option<Vec<ThinkingLevel>> {
+        self.agent
+            .try_lock()
+            .ok()
+            .map(|agent| agent.thinking_settings().supported_levels())
+    }
+
+    pub(crate) fn toggle_thinking(&mut self) {
+        self.show_thinking = !self.show_thinking;
+        self.scroll.offset = None;
+    }
+
+    pub(crate) fn set_thinking_level(&mut self, requested: ThinkingLevel) {
+        let Some(levels) = self.available_thinking_levels() else {
+            self.notify("请求进行中");
+            return;
+        };
+        if levels.is_empty() || (levels.len() == 1 && levels[0] == ThinkingLevel::Off) {
+            self.notify("当前模型不支持 thinking");
+            return;
+        }
+        let effective = requested.clamp(&levels);
+        self.thinking_level = effective;
+        if effective != requested {
+            self.notify(format!("模型不支持 {requested}，已切换到 {effective}"));
+        } else {
+            self.notify(format!("Thinking：{effective}"));
+        }
+    }
+
+    pub(crate) fn thinking_command(&mut self, argument: &str) {
+        let Some(levels) = self.available_thinking_levels() else {
+            self.notify("请求进行中");
+            return;
+        };
+        if levels.is_empty() || (levels.len() == 1 && levels[0] == ThinkingLevel::Off) {
+            self.notify("当前模型不支持 thinking");
+            return;
+        }
+        if argument.is_empty() {
+            let selected = levels
+                .iter()
+                .position(|level| *level == self.thinking_level)
+                .unwrap_or(0);
+            self.thinking_picker = Some(ThinkingPicker { levels, selected });
+            return;
+        }
+        match argument.parse::<ThinkingLevel>() {
+            Ok(level) => self.set_thinking_level(level),
+            Err(error) => self.notify(error),
+        }
+    }
+
+    pub(crate) fn cycle_thinking(&mut self) {
+        let Some(levels) = self.available_thinking_levels() else {
+            self.notify("请求进行中");
+            return;
+        };
+        if levels.len() <= 1 {
+            self.notify("当前模型不支持 thinking");
+            return;
+        }
+        let current = levels
+            .iter()
+            .position(|level| *level == self.thinking_level)
+            .unwrap_or(0);
+        self.set_thinking_level(levels[(current + 1) % levels.len()]);
+    }
+
+    pub(super) fn thinking_picker_key(&mut self, key: KeyEvent) {
+        let Some(picker) = &mut self.thinking_picker else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => self.thinking_picker = None,
+            KeyCode::Up => {
+                picker.selected = picker.selected.saturating_sub(1);
+            }
+            KeyCode::Down => {
+                picker.selected = (picker.selected + 1).min(picker.levels.len().saturating_sub(1));
+            }
+            KeyCode::Enter => {
+                let level = picker.levels[picker.selected];
+                self.thinking_picker = None;
+                self.set_thinking_level(level);
+            }
+            _ => {}
+        }
+    }
+
     pub(super) async fn model_command(&mut self, term: &str) {
         if self.catalog.entries().is_empty() {
             self.notify(NO_MODELS);
@@ -144,10 +233,13 @@ impl App {
                 return false;
             }
         };
+        let previous_thinking = self.thinking_level;
+        let effective_thinking = previous_thinking.clamp(&switch.thinking.supported_levels());
         self.agent
             .lock()
             .await
             .set_model(switch.model, switch.temperature, switch.max_tool_rounds);
+        self.thinking_level = effective_thinking;
         self.model = switch.name.clone();
         self.current_model = Some(index);
         // 两次切换之间没有新消息时只更新同一张卡片：连按 Ctrl-P 不刷屏。
@@ -166,6 +258,10 @@ impl App {
         // 切换本身由顶栏和卡片体现；只有缺少密钥这种看不出来的问题才提示。
         if let Some(name) = switch.missing_key {
             self.notify(format!("未设置环境变量 {name}"));
+        } else if effective_thinking != previous_thinking {
+            self.notify(format!(
+                "模型不支持 {previous_thinking}，已切换到 {effective_thinking}"
+            ));
         }
         // 菜单里的 ✓ 跟着当前模型走。
         if self.completion.is_some() {

@@ -1,5 +1,5 @@
 use crate::trust::DefaultTrust;
-use ahx_core::RetryConfig;
+use ahx_core::{RetryConfig, ThinkingFormat, ThinkingLevel, ThinkingSettings};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::{
@@ -19,6 +19,7 @@ const SUPPORTED_API: &str = "openai-completions";
 pub(crate) struct Settings {
     pub(crate) default_provider: Option<String>,
     pub(crate) default_model: Option<String>,
+    pub(crate) default_thinking_level: Option<String>,
     pub(crate) provider: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) base_url: Option<String>,
@@ -86,6 +87,22 @@ pub(crate) struct ProviderSettings {
     pub(crate) api_key: Option<String>,
     pub(crate) api_key_env: Option<String>,
     pub(crate) timeout_seconds: Option<u64>,
+    pub(crate) compat: CompatSettings,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub(crate) struct CompatSettings {
+    pub(crate) thinking_format: Option<String>,
+    pub(crate) supports_reasoning_effort: Option<bool>,
+    pub(crate) requires_reasoning_content_on_assistant_messages: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum ThinkingMapValue {
+    Value(String),
+    Hidden(bool),
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -101,6 +118,9 @@ pub(crate) struct ModelSettings {
     pub(crate) timeout_seconds: Option<u64>,
     pub(crate) max_tool_rounds: Option<usize>,
     pub(crate) temperature: Option<f32>,
+    pub(crate) reasoning: bool,
+    pub(crate) thinking_level_map: Option<BTreeMap<String, ThinkingMapValue>>,
+    pub(crate) compat: CompatSettings,
 }
 
 #[derive(Debug, Default)]
@@ -114,6 +134,7 @@ pub(crate) struct Overrides {
     pub(crate) max_tool_rounds: Option<usize>,
     pub(crate) timeout_seconds: Option<u64>,
     pub(crate) temperature: Option<f32>,
+    pub(crate) thinking_level: Option<ThinkingLevel>,
     pub(crate) allow_write: Option<bool>,
     pub(crate) no_motion: Option<bool>,
 }
@@ -133,6 +154,9 @@ pub(crate) struct Config {
     pub(crate) timeout_seconds: u64,
     pub(crate) project_trust: DefaultTrust,
     pub(crate) temperature: Option<f32>,
+    pub(crate) thinking_level: ThinkingLevel,
+    pub(crate) thinking: ThinkingSettings,
+    pub(crate) thinking_problem: Option<String>,
     pub(crate) allow_write: bool,
     pub(crate) default_tools: Option<Vec<String>>,
     pub(crate) no_motion: bool,
@@ -204,23 +228,24 @@ impl Settings {
             .unwrap_or_else(|| model_ref.clone());
         let api = model_settings
             .api
-            .or(provider_settings.api)
+            .clone()
+            .or(provider_settings.api.clone())
             .unwrap_or_else(|| SUPPORTED_API.into());
         let base_url = overrides
             .base_url
-            .or(model_settings.base_url)
-            .or(provider_settings.base_url)
+            .or(model_settings.base_url.clone())
+            .or(provider_settings.base_url.clone())
             .or_else(|| self.base_url.clone())
             .unwrap_or_else(|| DEFAULT_BASE_URL.into());
         let api_key_env = overrides
             .api_key_env
-            .or(model_settings.api_key_env)
-            .or(provider_settings.api_key_env)
+            .or(model_settings.api_key_env.clone())
+            .or(provider_settings.api_key_env.clone())
             .or_else(|| self.api_key_env.clone());
         let api_key = overrides
             .api_key
-            .or(model_settings.api_key)
-            .or(provider_settings.api_key)
+            .or(model_settings.api_key.clone())
+            .or(provider_settings.api_key.clone())
             .or_else(|| self.api_key.clone());
         let workspace = overrides
             .workspace
@@ -242,6 +267,17 @@ impl Settings {
             .temperature
             .or(model_settings.temperature)
             .or(self.temperature);
+        let configured_thinking_level = self
+            .default_thinking_level
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+            .map_err(|error| anyhow::anyhow!("settings: default_thinking_level 无效：{error}"))?;
+        let thinking_level = overrides
+            .thinking_level
+            .or(configured_thinking_level)
+            .unwrap_or_default();
+        let (thinking, thinking_problem) = resolve_thinking(&provider_settings, &model_settings)?;
         let allow_write = overrides.allow_write.or(self.allow_write).unwrap_or(false);
         let no_motion = overrides.no_motion.or(self.no_motion).unwrap_or(false);
         let retry = self.retry.resolve()?;
@@ -284,6 +320,9 @@ impl Settings {
             timeout_seconds,
             project_trust: self.default_project_trust.unwrap_or_default(),
             temperature,
+            thinking_level,
+            thinking,
+            thinking_problem,
             allow_write,
             default_tools: self.default_tools.clone(),
             no_motion,
@@ -295,13 +334,11 @@ impl Settings {
 impl Config {
     // 登记与运行分开：清单可以完整对齐 Pi，但协议不匹配时不能把请求发到错误端点。
     pub(crate) fn ensure_supported_api(&self) -> Result<()> {
+        if let Some(problem) = &self.thinking_problem {
+            bail!("模型 {} 的 thinking 格式不可用：{problem}", self.model_name);
+        }
         if self.api != SUPPORTED_API {
-            bail!(
-                "模型 {} 的 provider '{}' 使用 '{}' 协议；ahx 目前只支持 '{SUPPORTED_API}'",
-                self.model_name,
-                self.provider,
-                self.api
-            );
+            bail!("{} 协议未支持", self.api);
         }
         Ok(())
     }
@@ -317,6 +354,63 @@ impl Config {
     }
 }
 
+fn resolve_thinking(
+    provider: &ProviderSettings,
+    model: &ModelSettings,
+) -> Result<(ThinkingSettings, Option<String>)> {
+    let format = model
+        .compat
+        .thinking_format
+        .as_deref()
+        .or(provider.compat.thinking_format.as_deref())
+        .unwrap_or("openai");
+    let (format, problem) = match format {
+        "openai" => (ThinkingFormat::OpenAi, None),
+        "zai" => (ThinkingFormat::Zai, None),
+        other => (
+            ThinkingFormat::OpenAi,
+            Some(format!(
+                "不支持 thinking_format '{other}'，仅支持 openai 和 zai"
+            )),
+        ),
+    };
+    let mut level_map = BTreeMap::new();
+    if let Some(map) = &model.thinking_level_map {
+        for (name, value) in map {
+            let level: ThinkingLevel = name.parse().map_err(|error: String| {
+                anyhow::anyhow!("settings: thinking_level_map 键无效：{error}")
+            })?;
+            let value = match value {
+                ThinkingMapValue::Value(value) => Some(value.clone()),
+                ThinkingMapValue::Hidden(false) => None,
+                ThinkingMapValue::Hidden(true) => {
+                    bail!("settings: thinking_level_map 的 false 表示隐藏档位；不接受 true")
+                }
+            };
+            level_map.insert(level, value);
+        }
+    }
+    Ok((
+        ThinkingSettings {
+            reasoning: model.reasoning,
+            level_map,
+            format,
+            supports_reasoning_effort: model
+                .compat
+                .supports_reasoning_effort
+                .or(provider.compat.supports_reasoning_effort)
+                .unwrap_or(true),
+            requires_reasoning_content_on_assistant_messages: model
+                .compat
+                .requires_reasoning_content_on_assistant_messages
+                .or(provider
+                    .compat
+                    .requires_reasoning_content_on_assistant_messages)
+                .unwrap_or(false),
+        },
+        problem,
+    ))
+}
 fn expand_tilde(path: PathBuf) -> PathBuf {
     let value = path.to_string_lossy();
     let Some(home) = dirs::home_dir() else {
@@ -477,6 +571,105 @@ mod tests {
             Some("MODEL_KEY")
         );
         assert_eq!(config.resolve_api_key_with(|_| None), None);
+    }
+
+    #[test]
+    fn thinking_config_merges_compat_and_preserves_hidden_and_opt_in_levels() {
+        let settings: Settings = toml::from_str(
+            r#"
+            default_provider = "gateway"
+            default_model = "reasoner"
+            default_thinking_level = "high"
+            [providers.gateway]
+            base_url = "http://gateway/v1"
+            [providers.gateway.compat]
+            thinking_format = "zai"
+            supports_reasoning_effort = true
+            requires_reasoning_content_on_assistant_messages = true
+            [models.reasoner]
+            reasoning = true
+            thinking_level_map = { minimal = false, xhigh = "extended" }
+            [models.reasoner.compat]
+            supports_reasoning_effort = false
+        "#,
+        )
+        .unwrap();
+        let config = settings.resolve(Overrides::default()).unwrap();
+        assert_eq!(config.thinking_level, ThinkingLevel::High);
+        assert_eq!(config.thinking.format, ThinkingFormat::Zai);
+        assert!(!config.thinking.supports_reasoning_effort);
+        assert!(
+            config
+                .thinking
+                .requires_reasoning_content_on_assistant_messages
+        );
+        assert_eq!(
+            config.thinking.supported_levels(),
+            [
+                ThinkingLevel::Off,
+                ThinkingLevel::Low,
+                ThinkingLevel::Medium,
+                ThinkingLevel::High,
+                ThinkingLevel::XHigh,
+            ]
+        );
+        assert_eq!(
+            config
+                .thinking
+                .provider_value(ThinkingLevel::XHigh)
+                .as_deref(),
+            Some("extended")
+        );
+        let selected_level = settings
+            .resolve(Overrides {
+                thinking_level: Some(ThinkingLevel::Max),
+                ..Overrides::default()
+            })
+            .unwrap();
+        assert_eq!(selected_level.thinking_level, ThinkingLevel::Max);
+        let model_override: Settings = toml::from_str(
+            r#"
+            default_provider = "gateway"
+            default_model = "reasoner"
+            [providers.gateway]
+            base_url = "http://gateway/v1"
+            [providers.gateway.compat]
+            thinking_format = "openai"
+            [models.reasoner]
+            reasoning = true
+            [models.reasoner.compat]
+            thinking_format = "zai"
+        "#,
+        )
+        .unwrap();
+        assert_eq!(
+            model_override
+                .resolve(Overrides::default())
+                .unwrap()
+                .thinking
+                .format,
+            ThinkingFormat::Zai
+        );
+    }
+
+    #[test]
+    fn unsupported_thinking_format_is_reported_without_rejecting_model_listing() {
+        let settings: Settings = toml::from_str(
+            r#"
+            default_provider = "gateway"
+            default_model = "reasoner"
+            [providers.gateway]
+            base_url = "http://gateway/v1"
+            [providers.gateway.compat]
+            thinking_format = "vendor"
+            [models.reasoner]
+            reasoning = true
+        "#,
+        )
+        .unwrap();
+        let config = settings.resolve(Overrides::default()).unwrap();
+        let error = config.ensure_supported_api().unwrap_err().to_string();
+        assert!(error.contains("thinking_format 'vendor'"));
     }
 
     #[test]

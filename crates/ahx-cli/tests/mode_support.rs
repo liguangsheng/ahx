@@ -26,6 +26,7 @@ pub enum Scenario {
     StreamError,
     ToolRoundLimit,
     ToolOnly,
+    Thinking,
     Hold,
 }
 
@@ -142,6 +143,10 @@ fn serve(
         Scenario::Length => vec![json!({
             "choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"length"}],
             "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}
+        })],
+        Scenario::Thinking => vec![json!({
+            "choices":[{"index":0,"delta":{"reasoning_content":"private thought","content":"answer"},"finish_reason":"stop"}],
+            "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}
         })],
         Scenario::StreamError => vec![json!({
             "choices":[{"index":0,"delta":{"content":"partial"}}]

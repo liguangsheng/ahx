@@ -4,8 +4,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::cmp::Reverse;
 
 // 内置命令；顺序即空查询时的菜单顺序。/exit 是 /quit 的别名，不单列。
-const COMMANDS: [(&str, &str); 6] = [
+const COMMANDS: [(&str, &str); 7] = [
     ("/model", "[词] 切换模型"),
+    ("/thinking", "[档位] thinking 设置"),
     ("/clear", "开启新会话"),
     ("/plugins", "查看扩展"),
     ("/motion", "切换动效"),
@@ -87,6 +88,12 @@ impl App {
                 arg,
                 false,
             ),
+            Some(("thinking", arg)) => (
+                self.thinking_suggestions(arg),
+                format!("{leading}/thinking "),
+                arg,
+                false,
+            ),
             Some(_) => return None,
         };
         if items.is_empty() {
@@ -105,6 +112,25 @@ impl App {
         })
     }
 
+    fn thinking_suggestions(&self, arg: &str) -> Vec<Suggestion> {
+        let levels = self
+            .agent
+            .try_lock()
+            .ok()
+            .map(|agent| agent.thinking_settings().supported_levels())
+            .unwrap_or_default();
+        levels
+            .into_iter()
+            .filter(|level| arg.is_empty() || level.as_str().starts_with(arg))
+            .map(|level| Suggestion {
+                value: level.to_string(),
+                label: level.to_string(),
+                detail: "thinking 档位".into(),
+                current: level == self.thinking_level,
+                usable: true,
+            })
+            .collect()
+    }
     fn model_suggestions(&self, arg: &str) -> Vec<Suggestion> {
         self.catalog
             .filter(arg, self.current_model)

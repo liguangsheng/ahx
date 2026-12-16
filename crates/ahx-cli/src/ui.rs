@@ -55,6 +55,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     if app.show_help {
         panels::help(frame, app);
     }
+    if app.thinking_picker.is_some() {
+        panels::thinking(frame, app);
+    }
     models::draw(frame, app);
 }
 
@@ -77,6 +80,8 @@ fn top_bar(frame: &mut Frame, area: Rect, app: &App) {
     }
     right.extend([
         Span::styled(fit(&app.model, area.width / 2), style(MUTED)),
+        Span::raw(" · "),
+        Span::styled(app.thinking_level.to_string(), style(DIM)),
         Span::raw("  "),
         status_dot(app),
     ]);
@@ -105,7 +110,7 @@ fn status_dot(app: &App) -> Span<'static> {
 
 /// 圆角输入框：没有标题和占位说明。提示嵌在底边，历史阅读时右上角一个 ↓。
 fn composer(frame: &mut Frame, area: Rect, app: &mut App) {
-    let overlay = app.show_help || app.picker.is_some();
+    let overlay = app.show_help || app.picker.is_some() || app.thinking_picker.is_some();
     let color = if app.busy {
         mix(BORDER, MINT, 0.25 + app.motion.pulse(0.0) * 0.45)
     } else if app.input.is_empty() || overlay {

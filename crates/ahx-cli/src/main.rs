@@ -85,6 +85,8 @@ struct Args {
     no_approve: bool,
     #[arg(long)]
     temperature: Option<f32>,
+    #[arg(long, value_parser = parse_thinking_level)]
+    thinking: Option<ahx_host::ThinkingLevel>,
     #[arg(long, env = "AHX_ALLOW_WRITE", action = clap::ArgAction::SetTrue, help = "Enable the workspace write tool")]
     allow_write: bool,
     #[arg(
@@ -119,6 +121,10 @@ struct Args {
     mode: OutputMode,
     #[arg(value_name = "MESSAGE", num_args = 0..)]
     messages: Vec<String>,
+}
+
+fn parse_thinking_level(value: &str) -> Result<ahx_host::ThinkingLevel, String> {
+    value.parse()
 }
 
 fn main() -> ExitCode {
@@ -176,6 +182,7 @@ async fn run() -> Result<ExitCode> {
             _ => None,
         },
         temperature: args.temperature,
+        thinking_level: args.thinking,
         allow_write_by_default,
         allow_write,
         tools: args.tools,
@@ -243,6 +250,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<String>) -> Result<ExitC
     let Some(prepared) = prepare(options, &mut trust_dialog).await? else {
         return Ok(ExitCode::SUCCESS);
     };
+    let thinking_warning = prepared.thinking_warning.clone();
     let (mut session, mut input) = trust_dialog.into_session()?;
     let mut app = App::new(prepared.agent, prepared.workspace, prepared.no_motion);
     app.prompt_sources = prepared
@@ -252,6 +260,9 @@ async fn run_tui(options: StartupOptions, messages: Vec<String>) -> Result<ExitC
         .collect();
     app.catalog = prepared.catalog;
     app.current_model = prepared.current_model;
+    if let Some(warning) = thinking_warning {
+        app.notify(warning);
+    }
     if !prepared.skipped_prompt_files.is_empty() {
         app.notify(skipped_prompt_message(&prepared.skipped_prompt_files));
     }
@@ -268,6 +279,9 @@ async fn run_print(options: StartupOptions, messages: Vec<String>) -> Result<Exi
         return Ok(ExitCode::SUCCESS);
     };
     warn_skipped_prompts(&prepared.skipped_prompt_files);
+    if let Some(warning) = &prepared.thinking_warning {
+        eprintln!("Warning: {warning}");
+    }
     let mut agent = prepared.agent;
     let mut final_text = String::new();
     let mut end_reason = TurnEndReason::Completed;
@@ -326,6 +340,9 @@ async fn run_json(options: StartupOptions, messages: Vec<String>) -> Result<Exit
         return Ok(ExitCode::SUCCESS);
     };
     warn_skipped_prompts(&prepared.skipped_prompt_files);
+    if let Some(warning) = &prepared.thinking_warning {
+        eprintln!("Warning: {warning}");
+    }
     let mut agent = prepared.agent;
     let cwd = prepared.workspace.display().to_string();
     let mut stdout = BufWriter::new(io::stdout());

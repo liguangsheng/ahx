@@ -7,7 +7,8 @@ mod tests;
 
 use crate::motion::Motion;
 use ahx_host::{
-    Agent, AgentEvent, CancellationToken, Message, ModelCatalog, StopReason, TurnEndReason, Usage,
+    Agent, AgentEvent, CancellationToken, Message, ModelCatalog, StopReason, ThinkingLevel,
+    TurnEndReason, Usage,
 };
 use ratatui_textarea::{TextArea, WrapMode};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
@@ -35,6 +36,7 @@ pub(crate) enum LineKind {
     Assistant,
     Tool,
     System,
+    Thinking,
     Error,
 }
 
@@ -127,6 +129,11 @@ pub(crate) struct Picker {
     pub(crate) selected: usize,
 }
 
+pub(crate) struct ThinkingPicker {
+    pub(crate) levels: Vec<ThinkingLevel>,
+    pub(crate) selected: usize,
+}
+
 pub(crate) struct App {
     agent: Arc<Mutex<Agent>>,
     event_tx: mpsc::UnboundedSender<AgentEvent>,
@@ -142,6 +149,9 @@ pub(crate) struct App {
     pub(crate) should_quit: bool,
     pub(crate) show_help: bool,
     pub(crate) expand_tools: bool,
+    pub(crate) show_thinking: bool,
+    pub(crate) thinking_level: ThinkingLevel,
+    pub(crate) thinking_picker: Option<ThinkingPicker>,
     pub(crate) scroll: Scroll,
     pub(crate) model: String,
     pub(crate) workspace: PathBuf,
@@ -160,11 +170,14 @@ pub(crate) struct App {
     pub(crate) usage: Usage,
     pub(crate) toast: Option<(String, Duration)>,
     streaming_line: Option<usize>,
+    streaming_thinking_line: Option<usize>,
+    streaming_started: bool,
 }
 
 impl App {
     pub(crate) fn new(agent: Agent, workspace: PathBuf, reduced_motion: bool) -> Self {
         let model = agent.model_name().to_owned();
+        let thinking_level = agent.thinking_level();
         let plugins = agent
             .tools()
             .manifests()
@@ -188,6 +201,9 @@ impl App {
             should_quit: false,
             show_help: false,
             expand_tools: false,
+            show_thinking: true,
+            thinking_level,
+            thinking_picker: None,
             scroll: Scroll::default(),
             model,
             workspace,
@@ -204,6 +220,8 @@ impl App {
             usage: Usage::default(),
             toast: None,
             streaming_line: None,
+            streaming_thinking_line: None,
+            streaming_started: false,
         }
     }
 
@@ -247,6 +265,10 @@ impl App {
 
     pub(crate) fn is_streaming(&self, index: usize) -> bool {
         self.streaming_line == Some(index)
+    }
+
+    pub(crate) fn is_thinking_streaming(&self, index: usize) -> bool {
+        self.streaming_thinking_line == Some(index)
     }
 
     pub(crate) fn elapsed(&self) -> Duration {

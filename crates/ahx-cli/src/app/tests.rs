@@ -219,6 +219,9 @@ async fn shortcuts_and_motion_command_update_the_view() {
     let mut app = test_support::app();
     app.handle_event(key(KeyCode::Char('t'), KeyModifiers::CONTROL))
         .await;
+    assert!(!app.show_thinking);
+    app.handle_event(key(KeyCode::Char('o'), KeyModifiers::CONTROL))
+        .await;
     assert!(app.expand_tools);
     app.handle_event(key(KeyCode::F(1), KeyModifiers::NONE))
         .await;
@@ -241,6 +244,63 @@ async fn model_app() -> App {
     let mut app = test_support::app();
     app.catalog = test_support::catalog().await;
     app
+}
+
+#[tokio::test]
+async fn thinking_picker_shows_supported_levels_and_model_switch_clamps_selection() {
+    let mut app = test_support::app();
+    app.catalog = test_support::catalog_from_settings(
+        r#"
+            [providers.compat]
+            api = "openai-completions"
+            base_url = "http://compat.invalid/v1"
+            [models.reasoner]
+            provider = "compat"
+            model = "reasoner"
+            reasoning = true
+            thinking_level_map = { minimal = false, xhigh = "extended" }
+            [models.plain]
+            provider = "compat"
+            model = "plain"
+        "#,
+    )
+    .await;
+    let reasoner = app.catalog.exact("reasoner").unwrap();
+    assert!(app.switch_model(reasoner).await);
+    app.thinking_command("");
+    let picker = app.thinking_picker.as_ref().unwrap();
+    assert_eq!(
+        picker.levels,
+        [
+            ThinkingLevel::Off,
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+            ThinkingLevel::XHigh,
+        ]
+    );
+    assert_eq!(picker.selected, 0);
+    app.handle_event(key(KeyCode::Down, KeyModifiers::NONE))
+        .await;
+    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
+        .await;
+    assert_eq!(app.thinking_level, ThinkingLevel::Low);
+
+    app.set_thinking_level(ThinkingLevel::High);
+    let plain = app.catalog.exact("plain").unwrap();
+    assert!(app.switch_model(plain).await);
+    assert_eq!(app.thinking_level, ThinkingLevel::Off);
+}
+
+#[tokio::test]
+async fn unsupported_thinking_command_and_shift_tab_report_status() {
+    let mut app = test_support::app();
+    app.thinking_command("");
+    assert!(app.thinking_picker.is_none());
+    assert!(app.toast.as_ref().unwrap().0.contains("不支持 thinking"));
+    app.handle_event(key(KeyCode::BackTab, KeyModifiers::SHIFT))
+        .await;
+    assert!(app.toast.as_ref().unwrap().0.contains("不支持 thinking"));
 }
 
 fn alias(app: &App, index: usize) -> &str {

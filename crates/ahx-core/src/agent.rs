@@ -1,7 +1,7 @@
 use crate::{
     AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, Message, Model, ModelError,
-    SessionId, StopReason, ToolCall, ToolContext, ToolError, ToolRegistry, ToolResultMessage,
-    TurnEndReason, TurnResult, Usage, UserMessage,
+    SessionId, StopReason, StreamDelta, ThinkingLevel, ToolCall, ToolContext, ToolError,
+    ToolRegistry, ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage,
 };
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -13,6 +13,7 @@ pub struct Agent {
     config: AgentConfig,
     session_id: SessionId,
     system_prompt: String,
+    thinking_level: ThinkingLevel,
     history: Vec<Message>,
 }
 
@@ -24,12 +25,14 @@ impl Agent {
             .filter(|part| !part.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
+        let thinking_level = model.thinking_settings().clamp(config.thinking_level);
         Self {
             model: Box::new(model),
             tools,
             config,
             session_id: SessionId::new_v4(),
             system_prompt,
+            thinking_level,
             history: Vec::new(),
         }
     }
@@ -42,6 +45,19 @@ impl Agent {
         self.session_id
     }
 
+    pub fn thinking_level(&self) -> ThinkingLevel {
+        self.thinking_level
+    }
+
+    pub fn thinking_settings(&self) -> crate::ThinkingSettings {
+        self.model.thinking_settings()
+    }
+
+    pub fn set_thinking_level(&mut self, requested: ThinkingLevel) -> ThinkingLevel {
+        self.thinking_level = self.model.thinking_settings().clamp(requested);
+        self.thinking_level
+    }
+
     /// 换模型不清历史：已提交的对话原样交给新模型。`&mut self` 保证只在两轮之间发生。
     pub fn set_model(
         &mut self,
@@ -52,6 +68,7 @@ impl Agent {
         self.model = Box::new(model);
         self.config.temperature = temperature;
         self.config.max_tool_rounds = max_tool_rounds;
+        self.thinking_level = self.model.thinking_settings().clamp(self.thinking_level);
     }
 
     pub fn tools(&self) -> &ToolRegistry {
@@ -104,20 +121,37 @@ impl Agent {
                     messages: &context,
                     tools: self.tools.definitions(),
                     temperature: self.config.temperature,
+                    thinking_level: self.thinking_level,
                 };
                 let mut streamed_text = String::new();
-                let mut on_text = |text: &str| {
-                    streamed_text.push_str(text);
-                    emit(AgentEvent::TextDelta(text.to_owned()));
+                let mut streamed_content = Vec::new();
+                let mut on_delta = |delta: StreamDelta| match delta {
+                    StreamDelta::Thinking(text) => {
+                        append_streamed_content(
+                            &mut streamed_content,
+                            crate::ContentBlock::Thinking {
+                                thinking: text.clone(),
+                            },
+                        );
+                        emit(AgentEvent::ThinkingDelta(text));
+                    }
+                    StreamDelta::Text(text) => {
+                        streamed_text.push_str(&text);
+                        append_streamed_content(
+                            &mut streamed_content,
+                            crate::ContentBlock::Text { text: text.clone() },
+                        );
+                        emit(AgentEvent::TextDelta(text));
+                    }
                 };
                 let response = tokio::select! {
                     biased;
                     _ = cancellation.cancelled() => None,
-                    response = self.model.complete(request, &mut on_text) => Some(response),
+                    response = self.model.complete_with_deltas(request, &mut on_delta) => Some(response),
                 };
                 let Some(response) = response else {
                     self.append_message(
-                        Message::Assistant(aborted_assistant(streamed_text.clone())),
+                        Message::Assistant(aborted_assistant(streamed_content.clone())),
                         &mut emit,
                     );
                     if retry_attempt > 0 {
@@ -141,7 +175,10 @@ impl Agent {
                         let error_text = error.to_string();
                         let retry_info = error.retry_info();
                         self.append_message(
-                            Message::Assistant(error_assistant(streamed_text, error_text.clone())),
+                            Message::Assistant(error_assistant(
+                                streamed_content,
+                                error_text.clone(),
+                            )),
                             &mut emit,
                         );
                         let can_retry = retry_info.is_some()
@@ -184,7 +221,7 @@ impl Agent {
                             biased;
                             _ = cancellation.cancelled() => {
                                 self.append_message(
-                                    Message::Assistant(aborted_assistant(String::new())),
+                                    Message::Assistant(aborted_assistant(Vec::new())),
                                     &mut emit,
                                 );
                                 emit(AgentEvent::RetryFinished {
@@ -480,34 +517,47 @@ fn finish_turn(
     }
 }
 
-fn aborted_assistant(content: String) -> AssistantMessage {
+fn aborted_assistant(content: Vec<crate::ContentBlock>) -> AssistantMessage {
     AssistantMessage {
-        content: if content.is_empty() {
-            Vec::new()
-        } else {
-            vec![crate::ContentBlock::Text { text: content }]
-        },
+        content,
         usage: Usage::default(),
         stop_reason: StopReason::Aborted,
         error_message: None,
     }
 }
 
-fn error_assistant(content: String, error: String) -> AssistantMessage {
+fn error_assistant(content: Vec<crate::ContentBlock>, error: String) -> AssistantMessage {
     AssistantMessage {
-        content: if content.is_empty() {
-            Vec::new()
-        } else {
-            vec![crate::ContentBlock::Text { text: content }]
-        },
+        content,
         usage: Usage::default(),
         stop_reason: StopReason::Error,
         error_message: Some(error),
     }
 }
 
+fn append_streamed_content(content: &mut Vec<crate::ContentBlock>, block: crate::ContentBlock) {
+    match (content.last_mut(), block) {
+        (
+            Some(crate::ContentBlock::Thinking { thinking }),
+            crate::ContentBlock::Thinking { thinking: delta },
+        ) => {
+            thinking.push_str(&delta);
+        }
+        (Some(crate::ContentBlock::Text { text }), crate::ContentBlock::Text { text: delta }) => {
+            text.push_str(&delta);
+        }
+        (_, block) => content.push(block),
+    }
+}
+
 fn validate(message: &AssistantMessage) -> Result<(), ModelError> {
-    if message.tool_calls().next().is_none() && message.text().trim().is_empty() {
+    if message.tool_calls().next().is_none()
+        && message.text().trim().is_empty()
+        && !message
+            .content
+            .iter()
+            .any(|block| matches!(block, crate::ContentBlock::Thinking { .. }))
+    {
         return Err(ModelError::Response(
             "expected an assistant reply or tool call".into(),
         ));

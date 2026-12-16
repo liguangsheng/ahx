@@ -10,13 +10,14 @@ impl App {
         self.busy = true;
         self.outcome = Outcome::Done;
         self.turn_started = Some(self.motion.now);
-        self.scroll.offset = None;
+        self.streaming_started = false;
         let agent = Arc::clone(&self.agent);
         let events = self.event_tx.clone();
+        let thinking_level = self.thinking_level;
         self.turn_task = Some(tokio::spawn(async move {
+            let mut agent = agent.lock().await;
+            agent.set_thinking_level(thinking_level);
             let _ = agent
-                .lock()
-                .await
                 .run_turn(&prompt, cancellation, |event| {
                     let _ = events.send(event);
                 })
@@ -46,7 +47,30 @@ impl App {
                     self.toast = None;
                 }
             }
+            AgentEvent::ThinkingDelta(text) => {
+                self.streaming_started = true;
+                self.streaming_line = None;
+                let index = match self.streaming_thinking_line {
+                    Some(index) => index,
+                    None => {
+                        let index = self.push(LineKind::Thinking, "THINKING", String::new());
+                        self.streaming_thinking_line = Some(index);
+                        index
+                    }
+                };
+                self.lines[index].text.push_str(&text);
+                self.lines[index].rendered = None;
+            }
             AgentEvent::TextDelta(text) => {
+                self.streaming_started = true;
+                self.streaming_thinking_line = None;
+                if self
+                    .lines
+                    .last()
+                    .is_some_and(|line| line.kind == LineKind::Thinking)
+                {
+                    self.streaming_line = None;
+                }
                 let index = match self.streaming_line {
                     Some(index) => index,
                     None => {
@@ -80,11 +104,15 @@ impl App {
                         StopReason::Aborted => CANCELLED,
                         _ => "AHX",
                     };
-                    if let Some(index) = self.streaming_line.take() {
+                    let streamed = self.streaming_line.take();
+                    let had_stream = std::mem::take(&mut self.streaming_started);
+                    if let Some(index) = streamed {
                         self.lines[index].label = label.into();
-                        self.lines[index].text = text;
+                        if stop_reason == StopReason::Error {
+                            self.lines[index].text = text;
+                        }
                         self.lines[index].rendered = None;
-                    } else if !text.is_empty()
+                    } else if (!had_stream && !text.is_empty())
                         || matches!(stop_reason, StopReason::Error | StopReason::Aborted)
                     {
                         self.push(LineKind::Assistant, label, text);
@@ -199,6 +227,8 @@ impl App {
         self.busy = false;
         self.turn_started = None;
         self.streaming_line = None;
+        self.streaming_thinking_line = None;
+        self.streaming_started = false;
         self.cancel_token = None;
     }
 }

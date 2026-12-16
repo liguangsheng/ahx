@@ -1,4 +1,6 @@
-use ahx_core::{AssistantMessage, ContentBlock, ModelError, StopReason, ToolCall, Usage};
+use ahx_core::{
+    AssistantMessage, ContentBlock, ModelError, StopReason, StreamDelta, ToolCall, Usage,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -84,6 +86,9 @@ struct Choice {
 struct Delta {
     content: Option<String>,
     refusal: Option<String>,
+    reasoning_content: Option<Value>,
+    reasoning: Option<Value>,
+    reasoning_text: Option<Value>,
     tool_calls: Option<Vec<CallDelta>>,
 }
 
@@ -107,9 +112,17 @@ struct PendingCall {
     arguments: String,
 }
 
+enum PendingBlock {
+    Text(String),
+    Thinking(String),
+    Tool(usize),
+}
+
 #[derive(Default)]
 pub(super) struct Reply {
     content: String,
+    thinking: String,
+    order: Vec<PendingBlock>,
     calls: BTreeMap<usize, PendingCall>,
     finish_reason: Option<String>,
     usage: Usage,
@@ -119,7 +132,7 @@ impl Reply {
     pub(super) fn push(
         &mut self,
         data: &str,
-        on_text: &mut dyn FnMut(&str),
+        on_delta: &mut dyn FnMut(StreamDelta),
     ) -> Result<(), ModelError> {
         let chunk: Chunk =
             serde_json::from_str(data).map_err(|error| ModelError::Response(error.to_string()))?;
@@ -138,16 +151,49 @@ impl Reply {
         let Some(delta) = choice.delta else {
             return Ok(());
         };
+        let reasoning = delta
+            .reasoning_content
+            .into_iter()
+            .chain(delta.reasoning)
+            .chain(delta.reasoning_text)
+            .find_map(|value| {
+                value
+                    .as_str()
+                    .filter(|text| !text.is_empty())
+                    .map(str::to_owned)
+            });
+        if let Some(text) = reasoning {
+            if let Some(PendingBlock::Thinking(existing)) = self.order.last_mut() {
+                existing.push_str(&text);
+            } else {
+                self.order.push(PendingBlock::Thinking(text.clone()));
+            }
+            on_delta(StreamDelta::Thinking(text.clone()));
+            self.thinking.push_str(&text);
+        }
         if let Some(text) = delta
             .content
             .or(delta.refusal)
             .filter(|text| !text.is_empty())
         {
-            on_text(&text);
+            if let Some(PendingBlock::Text(existing)) = self.order.last_mut() {
+                existing.push_str(&text);
+            } else {
+                self.order.push(PendingBlock::Text(text.clone()));
+            }
+            on_delta(StreamDelta::Text(text.clone()));
             self.content.push_str(&text);
         }
         for (index, part) in delta.tool_calls.unwrap_or_default().into_iter().enumerate() {
-            let call = self.calls.entry(part.index.unwrap_or(index)).or_default();
+            let index = part.index.unwrap_or(index);
+            if !self
+                .order
+                .iter()
+                .any(|block| matches!(block, PendingBlock::Tool(existing) if *existing == index))
+            {
+                self.order.push(PendingBlock::Tool(index));
+            }
+            let call = self.calls.entry(index).or_default();
             if let Some(id) = part.id {
                 call.id.push_str(&id);
             }
@@ -166,8 +212,8 @@ impl Reply {
     }
 
     pub(super) fn finish(self) -> Result<AssistantMessage, ModelError> {
-        let mut calls = Vec::new();
-        for call in self.calls.into_values() {
+        let mut calls = BTreeMap::new();
+        for (index, call) in self.calls {
             let arguments: Value = serde_json::from_str(&call.arguments).map_err(|error| {
                 ModelError::Response(format!("invalid arguments for '{}': {error}", call.name))
             })?;
@@ -176,15 +222,16 @@ impl Reply {
                     "expected a JSON object for tool arguments".into(),
                 ));
             }
-            calls.push(ToolCall {
-                id: call.id,
-                name: call.name,
-                arguments,
-            });
+            calls.insert(
+                index,
+                ToolCall {
+                    id: call.id,
+                    name: call.name,
+                    arguments,
+                },
+            );
         }
-        if calls.is_empty()
-            && (self.content.is_empty() || self.finish_reason.as_deref() == Some("tool_calls"))
-        {
+        if calls.is_empty() && self.content.is_empty() && self.thinking.is_empty() {
             return Err(ModelError::Response(
                 "missing assistant content or tool calls".into(),
             ));
@@ -200,10 +247,21 @@ impl Reply {
             _ => StopReason::Stop,
         };
         let mut content = Vec::new();
-        if !self.content.is_empty() {
+        for block in self.order {
+            match block {
+                PendingBlock::Text(text) => content.push(ContentBlock::Text { text }),
+                PendingBlock::Thinking(thinking) => {
+                    content.push(ContentBlock::Thinking { thinking });
+                }
+                PendingBlock::Tool(_) => {}
+            }
+        }
+        for call in calls.into_values() {
+            content.push(ContentBlock::ToolCall(call));
+        }
+        if content.is_empty() && !self.content.is_empty() {
             content.push(ContentBlock::Text { text: self.content });
         }
-        content.extend(calls.into_iter().map(ContentBlock::ToolCall));
         Ok(AssistantMessage {
             content,
             usage: self.usage,
@@ -216,6 +274,7 @@ impl Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ahx_core::StreamDelta;
     use serde_json::json;
 
     #[test]
@@ -228,10 +287,63 @@ mod tests {
         assert!(matches!(invalid, ModelError::Api(_)));
     }
     #[test]
+    fn streams_reasoning_aliases_before_text_and_keeps_ordered_blocks() {
+        let mut reply = Reply::default();
+        let mut deltas = Vec::new();
+        let mut sink = |delta| deltas.push(delta);
+        reply
+            .push(
+                r#"{"choices":[{"index":0,"delta":{"reasoning_content":"consider "}}]}"#,
+                &mut sink,
+            )
+            .unwrap();
+        reply
+            .push(
+                r#"{"choices":[{"index":0,"delta":{"content":"answer"}}]}"#,
+                &mut sink,
+            )
+            .unwrap();
+        reply
+            .push(
+                r#"{"choices":[{"index":0,"delta":{"reasoning":"again"},"finish_reason":"stop"}]}"#,
+                &mut sink,
+            )
+            .unwrap();
+        let message = reply.finish().unwrap();
+        assert_eq!(
+            message.content,
+            [
+                ContentBlock::Thinking {
+                    thinking: "consider ".into()
+                },
+                ContentBlock::Text {
+                    text: "answer".into()
+                },
+                ContentBlock::Thinking {
+                    thinking: "again".into()
+                },
+            ]
+        );
+        assert_eq!(message.text(), "answer");
+        assert_eq!(
+            deltas,
+            [
+                StreamDelta::Thinking("consider ".into()),
+                StreamDelta::Text("answer".into()),
+                StreamDelta::Thinking("again".into()),
+            ]
+        );
+    }
+
+    #[test]
     fn merges_text_and_preserves_tool_call_order() {
         let mut reply = Reply::default();
         let mut text = String::new();
-        let mut sink = |part: &str| text.push_str(part);
+        let mut sink = |delta| {
+            if let StreamDelta::Text(part) = delta {
+                text.push_str(&part);
+            }
+        };
         reply
             .push(
                 r#"{"choices":[{"index":0,"delta":{"content":"before "}}]}"#,
@@ -286,7 +398,7 @@ mod tests {
     #[test]
     fn non_stream_tool_only_reply_has_null_wire_content_shape_and_default_usage() {
         let mut reply = Reply::default();
-        let mut sink = |_: &str| {};
+        let mut sink = |_: StreamDelta| {};
         reply
             .push(r#"{"choices":[{"index":0,"message":{"content":null,"tool_calls":[{"id":"call-1","function":{"name":"read","arguments":"{\"path\":\"a\"}"}}]},"finish_reason":"tool_calls"}]}"#, &mut sink)
             .unwrap();
@@ -299,7 +411,7 @@ mod tests {
     #[test]
     fn maps_wire_usage_to_neutral_usage() {
         let mut reply = Reply::default();
-        let mut sink = |_: &str| {};
+        let mut sink = |_: StreamDelta| {};
         reply
             .push(r#"{"choices":[{"index":0,"message":{"content":"done"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}"#, &mut sink)
             .unwrap();

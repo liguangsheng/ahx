@@ -9,6 +9,8 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub struct JsonEventEncoder {
     assistant_open: bool,
+    assistant_content_index: usize,
+    last_delta_was_thinking: Option<bool>,
     tool_calls: HashMap<String, ToolCall>,
     tool_results: HashMap<String, ToolResultMessage>,
 }
@@ -45,10 +47,23 @@ pub fn message_value(message: &Message) -> Value {
 }
 
 impl JsonEventEncoder {
+    fn content_index(&mut self, thinking: bool) -> usize {
+        if self
+            .last_delta_was_thinking
+            .is_some_and(|previous| previous != thinking)
+        {
+            self.assistant_content_index += 1;
+        }
+        self.last_delta_was_thinking = Some(thinking);
+        self.assistant_content_index
+    }
+
     pub fn event(&mut self, event: &AgentEvent) -> Vec<Value> {
         match event {
             AgentEvent::AssistantStarted => {
                 self.assistant_open = true;
+                self.assistant_content_index = 0;
+                self.last_delta_was_thinking = None;
                 vec![json!({
                     "type": "message_start",
                     "message": {
@@ -60,14 +75,28 @@ impl JsonEventEncoder {
                 })]
             }
             AgentEvent::ModelThinking { .. } => Vec::new(),
-            AgentEvent::TextDelta(delta) => vec![json!({
-                "type": "message_update",
-                "assistantMessageEvent": {
-                    "type": "text_delta",
-                    "contentIndex": 0,
-                    "delta": delta
-                }
-            })],
+            AgentEvent::TextDelta(delta) => {
+                let content_index = self.content_index(false);
+                vec![json!({
+                    "type": "message_update",
+                    "assistantMessageEvent": {
+                        "type": "text_delta",
+                        "contentIndex": content_index,
+                        "delta": delta
+                    }
+                })]
+            }
+            AgentEvent::ThinkingDelta(delta) => {
+                let content_index = self.content_index(true);
+                vec![json!({
+                    "type": "message_update",
+                    "assistantMessageEvent": {
+                        "type": "thinking_delta",
+                        "contentIndex": content_index,
+                        "delta": delta
+                    }
+                })]
+            }
             AgentEvent::MessageAdded { message } => {
                 let value = message_value(message);
                 let mut events = Vec::new();
@@ -165,6 +194,9 @@ fn assistant_value(message: &AssistantMessage) -> Value {
         .iter()
         .map(|block| match block {
             ContentBlock::Text { text } => json!({"type": "text", "text": text}),
+            ContentBlock::Thinking { thinking } => {
+                json!({"type": "thinking", "thinking": thinking})
+            }
             ContentBlock::ToolCall(call) => json!({
                 "type": "toolCall",
                 "id": call.id,
@@ -262,6 +294,39 @@ mod tests {
         assert_eq!(
             session_header(SessionId::nil(), "/work"),
             json!({"type":"session","version":1,"id":SessionId::nil().to_string(),"cwd":"/work"})
+        );
+    }
+
+    #[test]
+    fn thinking_deltas_and_blocks_keep_their_content_indices_and_shape() {
+        let mut encoder = JsonEventEncoder::default();
+        let mut records = encoder.event(&AgentEvent::AssistantStarted);
+        records.extend(encoder.event(&AgentEvent::ThinkingDelta("reason".into())));
+        records.extend(encoder.event(&AgentEvent::TextDelta("answer".into())));
+        let assistant = Message::Assistant(AssistantMessage {
+            content: vec![
+                ContentBlock::Thinking {
+                    thinking: "reason".into(),
+                },
+                ContentBlock::Text {
+                    text: "answer".into(),
+                },
+            ],
+            usage: Usage::default(),
+            stop_reason: StopReason::Stop,
+            error_message: None,
+        });
+        records.extend(encoder.event(&AgentEvent::MessageAdded { message: assistant }));
+        assert_eq!(
+            records[1]["assistantMessageEvent"]["type"],
+            "thinking_delta"
+        );
+        assert_eq!(records[1]["assistantMessageEvent"]["contentIndex"], 0);
+        assert_eq!(records[2]["assistantMessageEvent"]["type"], "text_delta");
+        assert_eq!(records[2]["assistantMessageEvent"]["contentIndex"], 1);
+        assert_eq!(
+            records.last().unwrap()["message"]["content"][0],
+            json!({"type":"thinking","thinking":"reason"})
         );
     }
 

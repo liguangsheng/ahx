@@ -4,7 +4,10 @@ use crate::{
     config::{Config, Overrides, Settings},
     fuzzy,
 };
-use ahx_core::{AssistantMessage, CompletionRequest, Model, ModelError, TextSink, async_trait};
+use ahx_core::{
+    AssistantMessage, CompletionRequest, DeltaSink, Model, ModelError, TextSink, ThinkingLevel,
+    ThinkingSettings, async_trait,
+};
 use ahx_openai::{OpenAiCompatible, OpenAiConfig};
 use anyhow::{Context, Result, bail};
 use std::{cmp::Reverse, time::Duration};
@@ -29,6 +32,7 @@ pub(crate) struct Tuning {
     pub(crate) max_tool_rounds: Option<usize>,
     pub(crate) timeout_seconds: Option<u64>,
     pub(crate) temperature: Option<f32>,
+    pub(crate) thinking_level: ThinkingLevel,
 }
 
 impl Tuning {
@@ -38,6 +42,7 @@ impl Tuning {
             max_tool_rounds: self.max_tool_rounds,
             timeout_seconds: self.timeout_seconds,
             temperature: self.temperature,
+            thinking_level: Some(self.thinking_level),
             ..Overrides::default()
         }
     }
@@ -57,6 +62,7 @@ pub struct Switch {
     pub name: String,
     pub temperature: Option<f32>,
     pub max_tool_rounds: usize,
+    pub thinking: ThinkingSettings,
     /// 配置了 api_key_env 但环境变量不存在。
     pub missing_key: Option<String>,
 }
@@ -76,6 +82,18 @@ impl Model for ConnectedModel {
     ) -> Result<AssistantMessage, ModelError> {
         self.0.complete(request, on_text).await
     }
+
+    fn thinking_settings(&self) -> ThinkingSettings {
+        self.0.thinking_settings()
+    }
+
+    async fn complete_with_deltas(
+        &self,
+        request: CompletionRequest<'_>,
+        on_delta: &mut DeltaSink<'_>,
+    ) -> Result<AssistantMessage, ModelError> {
+        self.0.complete_with_deltas(request, on_delta).await
+    }
 }
 
 /// 启动和切换共用同一条连接路径，两边行为一致；adapter 类型保持在宿主内部。
@@ -86,6 +104,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
         api_key: config.resolve_api_key(),
         model: config.model.clone(),
         display_name: Some(config.model_name.clone()),
+        thinking: config.thinking.clone(),
         idle_timeout: Duration::from_secs(config.timeout_seconds),
         stream: true,
     })
@@ -219,6 +238,7 @@ impl Catalog {
             name: config.model_name,
             temperature: config.temperature,
             max_tool_rounds: config.max_tool_rounds,
+            thinking: config.thinking,
             missing_key,
         })
     }
@@ -236,7 +256,7 @@ fn entry(settings: &Settings, tuning: Tuning, alias: &str) -> Entry {
             problem: config
                 .ensure_supported_api()
                 .err()
-                .map(|_| format!("{} 协议未支持", config.api)),
+                .map(|error| format!("{error:#}")),
             search: format!(
                 "{}/{} {} {alias}",
                 config.provider, config.model, config.model_name
@@ -379,6 +399,7 @@ mod tests {
                 max_tool_rounds: Some(20),
                 timeout_seconds: Some(900),
                 temperature: Some(0.9),
+                ..Tuning::default()
             },
         );
         let flash = tuned.connect(0).unwrap();

@@ -81,6 +81,8 @@ ahx 默认读取用户设置：
 # 根级配置必须放在 [providers] / [models] 表之前。
 workspace = "~/Projects"
 max_tool_rounds = 8
+# 默认 thinking 档位：off、minimal、low、medium、high、xhigh、max
+# default_thinking_level = "medium"
 # 只把 write 加进默认工具选择；命令行的 --tools / --no-tools 会取代它
 allow_write = false
 # 对应 Pi 的 defaultTools，见下文
@@ -93,6 +95,11 @@ base_url = "https://api.example.com/v1"
 api_key_env = "HOSTED_API_KEY"
 timeout_seconds = 120
 
+[providers.hosted.compat]
+thinking_format = "openai"
+supports_reasoning_effort = true
+requires_reasoning_content_on_assistant_messages = false
+
 [providers.local]
 api = "openai-completions"
 base_url = "http://127.0.0.1:8000/v1"
@@ -102,6 +109,17 @@ timeout_seconds = 600
 [models.hosted-coder]
 provider = "hosted"
 model = "vendor/coder-model"
+
+[models.hosted-reasoner]
+provider = "hosted"
+model = "vendor/reasoning-model"
+reasoning = true
+# false 隐藏档位；未列出的 off..high 使用同名值，xhigh/max 必须显式映射
+thinking_level_map = { off = "none", minimal = false, xhigh = "xhigh", max = "max" }
+
+[models.hosted-reasoner.compat]
+# 模型级值覆盖 provider 级的对应字段
+requires_reasoning_content_on_assistant_messages = true
 
 [models.local-coder]
 provider = "local"
@@ -117,14 +135,19 @@ model = "qwen3-coder"
 ```sh
 ahx --model local-coder
 ahx --provider hosted --model vendor/coder-model
+ahx --model hosted-reasoner --thinking high
 ahx --api-key-env PROJECT_LLM_KEY
 ```
 
-provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示名，`api` 是协议类型，`baseUrl` 对应 `base_url`，模型的 `id` 对应 `model`；`api` 和 `base_url` 既可以写在 provider 上，也可以写在单个模型上。价格、上下文长度、thinking 映射和 compat 开关 ahx 尚未使用，不必填写。密钥只以 `api_key_env` 引用环境变量：Pi 里写成 `"$NAME"` 的 `apiKey` 对应 `api_key_env = "NAME"`，不要把明文密钥抄进配置文件。
+provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示名，`api` 是协议类型，`baseUrl` 对应 `base_url`，模型的 `id` 对应 `model`；`api` 和 `base_url` 既可以写在 provider 上，也可以写在单个模型上。价格、上下文长度等元数据 ahx 尚未使用；thinking 配置见下文。密钥只以 `api_key_env` 引用环境变量：Pi 里写成 `"$NAME"` 的 `apiKey` 对应 `api_key_env = "NAME"`，不要把明文密钥抄进配置文件。
 
 同一个模型 ID 出现在多个 provider 时，别名带 provider 前缀来区分，例如 `local` 也提供 `vendor/coder-model` 时写成 `[models."local/vendor/coder-model"]`（含 `/` 的键要加引号）。协议决定用哪个 adapter，ahx 目前只有 `openai-completions`：启动模型的协议是 `anthropic-messages`、`openai-responses`、`google-generative-ai` 等其他类型时，启动前即报错，不会把请求发到错误端点；`/model` 里这类模型只列出并标“不可用”。
 
 `model` 既可以是 `[models.<alias>]` 中的别名，也可以直接是 provider 接受的模型 ID。`api_key_env` 只保存环境变量名，不保存密钥本身；优先级为模型、provider、顶层。命令行 `--api-key-env` 和 `AHX_API_KEY_ENV` 可覆盖配置；明文 `--api-key` / `AHX_API_KEY` 优先级最高。
+
+`default_thinking_level` 默认是 `medium`。`--thinking <level>` 为本次运行选择档位，非法值会报错；模型不支持所选档位时，AHX 收敛到最近的受支持档位并提示。交互界面可输入 `/thinking` 打开档位选择，或用 `/thinking high` 直接切换；`Shift+Tab` 在当前模型支持的档位间循环。模型级 `reasoning` 默认 `false`；`thinking_level_map` 接受字符串或 `false`（隐藏档位）。未配置的 `off` 到 `high` 使用同名值，`xhigh`、`max` 只有显式映射字符串后才可选。provider 和模型都可设 `[...compat]`，模型级覆盖 provider 级；目前支持 `thinking_format = "openai"`（默认）与 `"zai"`、`supports_reasoning_effort`（默认 `true`）及 `requires_reasoning_content_on_assistant_messages`（默认 `false`）。其他 thinking 格式的模型仍列在 `/model` 中，但标为不可用。
+
+`openai` 格式在启用 reasoning effort 时发送映射值作为 `reasoning_effort`；`off` 仅在映射了值时发送，例如 `"none"`。`zai` 格式发送 `thinking = {type = "enabled", clear_thinking = false}` 或 `{type = "disabled"}`，并在支持时一并发送 `reasoning_effort`。不支持 reasoning 的模型不会发送推理参数。历史 assistant 的 thinking 块不会回放给 completions；若兼容项要求且推理已启用，回放消息会补空 `reasoning_content`。
 
 `timeout_seconds` 是空闲超时，不是总时限：等响应头的最长时间，以及流式响应相邻两段数据之间的最长间隔。只要数据还在来，长回复和推理模型就不会被切断。默认 300 秒，同 Pi 的 `httpIdleTimeoutMs`；取值 1–3600，优先级为模型、provider、顶层，`--timeout-seconds` / `AHX_TIMEOUT_SECONDS` 可覆盖。连接超时固定 30 秒，地址不通时不必等满空闲超时。超时的报错写明是哪一种、多少秒，例如 `timed out waiting for stream data after 300s (idle timeout)`。
 
@@ -184,8 +207,8 @@ HTTP 429、500、502、503、504、520、524、525、网络错误、流中断和
 
 界面使用 `ratatui` + `ratatui-textarea`，极简深色风格，不依赖 Nerd Font。屏幕只有三段：
 
-- **顶栏**：左边 `ahx`，右边依次是可写标记（仅 `--allow-write` 时）、本轮耗时或累计 tokens、模型、状态点。状态点请求中转动，空闲时为绿色；上一轮被取消为琥珀色，失败为红色。
-- **对话**：每条消息是一张没有标题的卡片，只靠左侧色条区分：蓝色是你，绿色是回复，琥珀色是进行中的工具，紫色是系统消息，红色是错误。回答支持 Markdown、代码块和表格。工具调用压成一行（名称、关键参数、状态与耗时），`Ctrl-T` 展开参数与结果。宽屏上内容居中，最宽 112 列。
+- **顶栏**：左边 `ahx`，右边依次是可写标记（仅 `--allow-write` 时）、本轮耗时或累计 tokens、模型、当前 thinking 档位、状态点。状态点请求中转动，空闲时为绿色；上一轮被取消为琥珀色，失败为红色。
+- **对话**：每条消息是一张没有标题的卡片，只靠左侧色条区分：蓝色是你，绿色是回复，thinking 块为低亮文本，琥珀色是进行中的工具，紫色是系统消息，红色是错误。回答支持 Markdown、代码块和表格。工具调用压成一行（名称、关键参数、状态与耗时），`Ctrl-O` 展开参数与结果；`Ctrl-T` 显示或隐藏 thinking 块。宽屏上内容居中，最宽 112 列。
 - **输入框**：圆角边框，没有标题和占位说明。短暂提示嵌在底边右侧；向上翻看历史时右上角显示 `↓`。
 
 启动页只有 logo、工作区路径和生效的提示词来源。屏幕上不列快捷键：输入 `/` 弹出命令菜单，`F1` 打开按键表。插件列表用 `/plugins` 查看。
@@ -206,7 +229,9 @@ cargo run --release -- --no-motion
 | 帮助 | `F1`；空闲时也可按 `Esc` |
 | 滚动历史 | `PageUp` / `PageDown` / 鼠标滚轮 |
 | 回到最新消息 | `Ctrl-End` |
-| 展开 / 收起工具详情 | `Ctrl-T` |
+| 显示 / 隐藏 thinking 块 | `Ctrl-T` |
+| 展开 / 收起工具详情 | `Ctrl-O` |
+| 切换 thinking 档位 | `Shift+Tab`；或 `/thinking` |
 | 选择模型（同 `/model`） | `Ctrl-L` |
 | 切到下一个 / 上一个模型 | `Ctrl-P` / `Shift+Ctrl-P`（或 `Alt-P`） |
 | 退出并恢复终端 | `Ctrl-C` |

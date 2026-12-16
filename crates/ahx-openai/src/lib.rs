@@ -65,6 +65,7 @@ pub struct OpenAiConfig {
     pub api_key: Option<String>,
     pub model: String,
     pub display_name: Option<String>,
+    pub thinking: ahx_core::ThinkingSettings,
     /// 空闲超时：等响应头的最长时间，以及响应体相邻两次数据之间的最长间隔。
     /// 不限制总时长：只要数据还在来，长回复和推理模型就不会被切断。
     pub idle_timeout: Duration,
@@ -122,11 +123,24 @@ impl OpenAiCompatible {
         let mut body = json!({
             "model": self.config.model,
             "stream": self.config.stream,
-            "messages": wire_messages(request.system_prompt, request.messages),
+            "messages": wire_messages(
+                request.system_prompt,
+                request.messages,
+                &self.config.thinking,
+                request.thinking_level,
+            ),
         });
         if self.config.stream {
             body["stream_options"] = json!({"include_usage":true});
         }
+        if let Some(reasoning) = reasoning_body(&self.config.thinking, request.thinking_level)
+            && let Some(object) = reasoning.as_object()
+        {
+            for (key, value) in object {
+                body[key] = value.clone();
+            }
+        }
+
         if let Some(t) = request.temperature {
             body["temperature"] = json!(t);
         }
@@ -176,7 +190,42 @@ impl OpenAiCompatible {
     }
 }
 
-fn wire_messages(system_prompt: &str, messages: &[Message]) -> Vec<Value> {
+fn reasoning_body(
+    settings: &ahx_core::ThinkingSettings,
+    level: ahx_core::ThinkingLevel,
+) -> Option<Value> {
+    if !settings.reasoning {
+        return None;
+    }
+    let enabled = level != ahx_core::ThinkingLevel::Off;
+    let effort = settings
+        .supports_reasoning_effort
+        .then(|| settings.provider_value(level))
+        .flatten();
+    match settings.format {
+        ahx_core::ThinkingFormat::OpenAi => effort.map(|value| json!({"reasoning_effort": value})),
+        ahx_core::ThinkingFormat::Zai => {
+            let mut body = json!({
+                "thinking": if enabled {
+                    json!({"type":"enabled", "clear_thinking":false})
+                } else {
+                    json!({"type":"disabled"})
+                }
+            });
+            if enabled && let Some(value) = effort {
+                body["reasoning_effort"] = json!(value);
+            }
+            Some(body)
+        }
+    }
+}
+
+fn wire_messages(
+    system_prompt: &str,
+    messages: &[Message],
+    thinking: &ahx_core::ThinkingSettings,
+    thinking_level: ahx_core::ThinkingLevel,
+) -> Vec<Value> {
     let mut wire = vec![json!({"role":"system", "content":system_prompt})];
     wire.extend(messages.iter().map(|message| match message {
         Message::User(UserMessage { content }) => json!({"role":"user", "content":content}),
@@ -184,6 +233,12 @@ fn wire_messages(system_prompt: &str, messages: &[Message]) -> Vec<Value> {
             let text = message.text();
             let calls: Vec<_> = message.tool_calls().collect();
             let mut wire = json!({"role":"assistant", "content":text});
+            if thinking.requires_reasoning_content_on_assistant_messages
+                && thinking.reasoning
+                && thinking_level.is_enabled()
+            {
+                wire["reasoning_content"] = json!("");
+            }
             if !calls.is_empty() {
                 if text.is_empty() {
                     wire["content"] = Value::Null;
@@ -218,10 +273,27 @@ impl Model for OpenAiCompatible {
             .unwrap_or(&self.config.model)
     }
 
+    fn thinking_settings(&self) -> ahx_core::ThinkingSettings {
+        self.config.thinking.clone()
+    }
+
     async fn complete(
         &self,
         request: CompletionRequest<'_>,
         on_text: &mut TextSink<'_>,
+    ) -> Result<AssistantMessage, ModelError> {
+        let mut on_delta = |delta| {
+            if let ahx_core::StreamDelta::Text(text) = delta {
+                on_text(&text);
+            }
+        };
+        self.complete_with_deltas(request, &mut on_delta).await
+    }
+
+    async fn complete_with_deltas(
+        &self,
+        request: CompletionRequest<'_>,
+        on_delta: &mut ahx_core::DeltaSink<'_>,
     ) -> Result<AssistantMessage, ModelError> {
         let mut post = self
             .client
@@ -279,7 +351,7 @@ impl Model for OpenAiCompatible {
                 if event.data.trim() == "[DONE]" {
                     return reply.finish();
                 }
-                reply.push(&event.data, on_text)?;
+                reply.push(&event.data, on_delta)?;
             }
             if !reply.has_finished() {
                 return Err(ModelError::RetryableResponse {
@@ -292,7 +364,7 @@ impl Model for OpenAiCompatible {
                 .text()
                 .await
                 .map_err(|error| self.transport(error, Phase::Body))?;
-            reply.push(&text, on_text)?;
+            reply.push(&text, on_delta)?;
         }
         reply.finish()
     }
@@ -301,7 +373,107 @@ impl Model for OpenAiCompatible {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ahx_core::{ContentBlock, StopReason, ToolCall};
+    use ahx_core::{
+        ContentBlock, StopReason, ThinkingFormat, ThinkingLevel, ThinkingSettings, ToolCall,
+    };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn reasoning_request_fields_match_openai_and_zai_formats() {
+        let openai = ThinkingSettings {
+            reasoning: true,
+            level_map: BTreeMap::from([
+                (ThinkingLevel::Off, Some("none".into())),
+                (ThinkingLevel::Minimal, Some("tiny".into())),
+            ]),
+            ..ThinkingSettings::default()
+        };
+        assert_eq!(
+            reasoning_body(&openai, ThinkingLevel::Off),
+            Some(json!({"reasoning_effort":"none"}))
+        );
+        assert_eq!(
+            reasoning_body(&openai, ThinkingLevel::Minimal),
+            Some(json!({"reasoning_effort":"tiny"}))
+        );
+        assert_eq!(
+            reasoning_body(&openai, ThinkingLevel::High),
+            Some(json!({"reasoning_effort":"high"}))
+        );
+        let no_off_mapping = ThinkingSettings {
+            reasoning: true,
+            ..ThinkingSettings::default()
+        };
+        assert_eq!(reasoning_body(&no_off_mapping, ThinkingLevel::Off), None);
+        assert_eq!(
+            reasoning_body(&ThinkingSettings::default(), ThinkingLevel::High),
+            None
+        );
+        let unsupported_effort = ThinkingSettings {
+            supports_reasoning_effort: false,
+            ..openai.clone()
+        };
+        assert_eq!(
+            reasoning_body(&unsupported_effort, ThinkingLevel::High),
+            None
+        );
+
+        let zai = ThinkingSettings {
+            format: ThinkingFormat::Zai,
+            ..openai
+        };
+        assert_eq!(
+            reasoning_body(&zai, ThinkingLevel::High),
+            Some(
+                json!({"thinking":{"type":"enabled","clear_thinking":false},"reasoning_effort":"high"})
+            )
+        );
+        assert_eq!(
+            reasoning_body(&zai, ThinkingLevel::Off),
+            Some(json!({"thinking":{"type":"disabled"}}))
+        );
+    }
+
+    #[test]
+    fn thinking_is_not_replayed_but_compat_can_add_empty_reasoning_content() {
+        use ahx_core::{ThinkingLevel, ThinkingSettings};
+        let message = Message::Assistant(AssistantMessage {
+            content: vec![
+                ContentBlock::Thinking {
+                    thinking: "private reasoning".into(),
+                },
+                ContentBlock::Text {
+                    text: "answer".into(),
+                },
+            ],
+            usage: Default::default(),
+            stop_reason: StopReason::Stop,
+            error_message: None,
+        });
+        let compatible = ThinkingSettings {
+            reasoning: true,
+            requires_reasoning_content_on_assistant_messages: true,
+            ..ThinkingSettings::default()
+        };
+        let wire = wire_messages("system", &[message], &compatible, ThinkingLevel::High);
+        assert_eq!(wire[1]["content"], "answer");
+        assert_eq!(wire[1]["reasoning_content"], "");
+        assert!(!wire[1].to_string().contains("private reasoning"));
+        let off = wire_messages(
+            "system",
+            &[Message::Assistant(AssistantMessage {
+                content: vec![ContentBlock::Text {
+                    text: "answer".into(),
+                }],
+                usage: Default::default(),
+                stop_reason: StopReason::Stop,
+                error_message: None,
+            })],
+            &compatible,
+            ThinkingLevel::Off,
+        );
+        assert!(off[1].get("reasoning_content").is_none());
+    }
 
     #[test]
     fn retry_after_accepts_seconds_and_http_date() {
@@ -338,6 +510,7 @@ mod tests {
             api_key: None,
             model: "m".into(),
             display_name: None,
+            thinking: ahx_core::ThinkingSettings::default(),
             idle_timeout: Duration::from_secs(10),
             stream: false,
         })
@@ -412,6 +585,7 @@ mod tests {
                 parameters: json!({"type":"object"}),
             }],
             temperature: Some(0.25),
+            thinking_level: ahx_core::ThinkingLevel::Medium,
         });
         assert_eq!(
             serde_json::to_string(&body).unwrap(),
@@ -431,7 +605,13 @@ mod tests {
             stop_reason: StopReason::ToolUse,
             error_message: None,
         };
-        let wire = wire_messages("system", &[Message::Assistant(message)]);
+        let config = ahx_core::ThinkingSettings::default();
+        let wire = wire_messages(
+            "system",
+            &[Message::Assistant(message)],
+            &config,
+            ahx_core::ThinkingLevel::Off,
+        );
         assert_eq!(wire[1]["content"], Value::Null);
     }
 
@@ -442,6 +622,7 @@ mod tests {
             api_key: None,
             model: "vendor/model-id".into(),
             display_name: Some("Friendly Model Name".into()),
+            thinking: ahx_core::ThinkingSettings::default(),
             idle_timeout: Duration::from_secs(10),
             stream: true,
         })
@@ -452,6 +633,7 @@ mod tests {
             messages: &[],
             tools: &[],
             temperature: None,
+            thinking_level: ahx_core::ThinkingLevel::Medium,
         });
         assert_eq!(body["model"], "vendor/model-id");
         assert_eq!(

@@ -1,8 +1,9 @@
 use ahx_core::{
     Agent, AgentConfig, AgentEvent, AssistantMessage, CancellationToken, CompletionRequest,
     ContentBlock, Message, Model, ModelError, Plugin, PluginManifest, RegistryError, RetryConfig,
-    StopReason, TextSink, Tool, ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput,
-    ToolRegistry, TurnEndReason, Usage, async_trait,
+    StopReason, TextSink, ThinkingFormat, ThinkingLevel, ThinkingSettings, Tool, ToolCall,
+    ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnEndReason, Usage,
+    async_trait,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -16,6 +17,7 @@ struct Script {
     system_prompts: Vec<String>,
     /// 每次请求发给模型的工具名。
     offered: Vec<Vec<String>>,
+    thinking_levels: Vec<ThinkingLevel>,
     stream_before_error: Option<String>,
     pending_after_text: Option<(String, Arc<Notify>)>,
 }
@@ -30,6 +32,18 @@ impl Model for MockModel {
         "mock"
     }
 
+    fn thinking_settings(&self) -> ThinkingSettings {
+        ThinkingSettings {
+            reasoning: true,
+            format: ThinkingFormat::OpenAi,
+            level_map: std::collections::BTreeMap::from([
+                (ThinkingLevel::Minimal, None),
+                (ThinkingLevel::XHigh, Some("xhigh-provider".into())),
+            ]),
+            ..ThinkingSettings::default()
+        }
+    }
+
     async fn complete(
         &self,
         request: CompletionRequest<'_>,
@@ -38,6 +52,7 @@ impl Model for MockModel {
         let (response, stream_before_error, pending_after_text) = {
             let mut script = self.script.lock().unwrap();
             script.requests.push(request.messages.to_vec());
+            script.thinking_levels.push(request.thinking_level);
             script.system_prompts.push(request.system_prompt.to_owned());
             script
                 .offered
@@ -182,6 +197,7 @@ fn scripted(replies: Vec<Result<AssistantMessage, ModelError>>) -> Arc<Mutex<Scr
         requests: Vec::new(),
         system_prompts: Vec::new(),
         offered: Vec::new(),
+        thinking_levels: Vec::new(),
         stream_before_error: None,
         pending_after_text: None,
     }))
@@ -425,6 +441,37 @@ async fn system_prompt_is_base_then_plugin_then_append() {
     assert_eq!(agent.history().len(), 2);
     assert!(matches!(&agent.history()[0], Message::User(user) if user.content == "hi"));
     assert!(matches!(&agent.history()[1], Message::Assistant(_)));
+}
+
+#[tokio::test]
+async fn thinking_level_is_clamped_and_passed_to_the_next_model_request() {
+    let script = scripted(vec![Ok(response("done", vec![]))]);
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        ToolRegistry::new(),
+        AgentConfig {
+            thinking_level: ThinkingLevel::Max,
+            ..AgentConfig::default()
+        },
+    );
+    assert_eq!(agent.thinking_level(), ThinkingLevel::XHigh);
+    assert_eq!(
+        agent.set_thinking_level(ThinkingLevel::Minimal),
+        ThinkingLevel::Off
+    );
+    assert_eq!(
+        agent.set_thinking_level(ThinkingLevel::High),
+        ThinkingLevel::High
+    );
+    agent
+        .run_turn("thinking", CancellationToken::new(), |_| {})
+        .await;
+    assert_eq!(
+        script.lock().unwrap().thinking_levels,
+        [ThinkingLevel::High]
+    );
 }
 
 #[tokio::test]

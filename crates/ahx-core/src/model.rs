@@ -1,4 +1,4 @@
-use crate::types::{AssistantMessage, CompletionRequest};
+use crate::types::{AssistantMessage, CompletionRequest, StreamDelta, ThinkingSettings};
 use async_trait::async_trait;
 use thiserror::Error;
 
@@ -47,10 +47,15 @@ impl ModelError {
 }
 
 pub type TextSink<'a> = dyn FnMut(&str) + Send + 'a;
+pub type DeltaSink<'a> = dyn FnMut(StreamDelta) + Send + 'a;
 
 #[async_trait]
 pub trait Model: Send + Sync {
     fn name(&self) -> &str;
+
+    fn thinking_settings(&self) -> ThinkingSettings {
+        ThinkingSettings::default()
+    }
 
     /// 增量只用于显示，最终消息用于提交历史。非流式实现可以忽略回调。
     async fn complete(
@@ -58,4 +63,13 @@ pub trait Model: Send + Sync {
         request: CompletionRequest<'_>,
         on_text: &mut TextSink<'_>,
     ) -> Result<AssistantMessage, ModelError>;
+
+    async fn complete_with_deltas(
+        &self,
+        request: CompletionRequest<'_>,
+        on_delta: &mut DeltaSink<'_>,
+    ) -> Result<AssistantMessage, ModelError> {
+        let mut on_text = |text: &str| on_delta(StreamDelta::Text(text.to_owned()));
+        self.complete(request, &mut on_text).await
+    }
 }
