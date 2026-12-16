@@ -1,13 +1,15 @@
-use crate::driver::{EditResult, ListResult, ReadResult, SearchResult, Workspace, WriteResult};
+use crate::driver::{EditResult, ListResult, ReadResult, Workspace, WriteResult};
 use crate::edit_diff::EditBlock;
+use crate::search::{self, FindRequest, GrepRequest, Output as SearchOutput};
 use ahx_core::{Tool, ToolContext, ToolDefinition, ToolError, ToolOutput, async_trait};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{io, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Edit,
+    Find,
     List,
     Read,
     Search,
@@ -29,6 +31,8 @@ impl FileTool {
 #[serde(deny_unknown_fields)]
 struct List {
     path: Option<PathBuf>,
+    #[serde(default)]
+    limit: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -52,11 +56,29 @@ struct EditEntry {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Search {
-    path: Option<PathBuf>,
-    query: String,
+    pattern: String,
     #[serde(default)]
-    case_sensitive: bool,
-    max_results: Option<usize>,
+    path: Option<PathBuf>,
+    #[serde(default)]
+    glob: Option<String>,
+    #[serde(default, rename = "ignoreCase")]
+    ignore_case: bool,
+    #[serde(default)]
+    literal: bool,
+    #[serde(default)]
+    context: Option<f64>,
+    #[serde(default)]
+    limit: Option<f64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Find {
+    pattern: String,
+    #[serde(default)]
+    path: Option<PathBuf>,
+    #[serde(default)]
+    limit: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -157,8 +179,6 @@ fn invalid_edits() -> ToolError {
 #[async_trait]
 impl Tool for FileTool {
     fn definition(&self) -> ToolDefinition {
-        let path =
-            json!({"type":"string", "description":"Workspace-relative, absolute, or ~/ path"});
         let (name, description, properties, required, parameters_extra) = match self.action {
             Action::Edit => (
                 "edit",
@@ -181,12 +201,26 @@ impl Tool for FileTool {
                 json!(["path", "edits"]),
                 false,
             ),
+            Action::Find => (
+                "find",
+                "Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to 1000 results or 50KB (whichever is hit first).",
+                json!({
+                    "pattern": {"type":"string", "description":"Glob pattern relative to the search directory, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"},
+                    "path": {"type":"string", "description":"Directory to search in (default: current directory)"},
+                    "limit": {"type":"number", "description":"Maximum number of results (default: 1000)"}
+                }),
+                json!(["pattern"]),
+                false,
+            ),
             Action::List => (
                 "ls",
-                "List up to 256 entries. Default: workspace root.",
-                json!({"path":path}),
+                "List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to 500 entries or 50KB (whichever is hit first).",
+                json!({
+                    "path": {"type":"string", "description":"Directory to list (default: current directory)"},
+                    "limit": {"type":"number", "description":"Maximum number of entries to return (default: 500)"}
+                }),
                 json!([]),
-                true,
+                false,
             ),
             Action::Read => (
                 "read",
@@ -197,12 +231,18 @@ impl Tool for FileTool {
             ),
             Action::Search => (
                 "grep",
-                "Recursively search UTF-8 files for literal text. Returns line numbers and previews.",
-                json!({"path":path, "query":{"type":"string","minLength":1},
-                    "case_sensitive":{"type":"boolean"},
-                    "max_results":{"type":"integer","minimum":1,"maximum":100}}),
-                json!(["query"]),
-                true,
+                "Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to 100 matches or 50KB (whichever is hit first). Long lines are truncated to 500 chars.",
+                json!({
+                    "pattern": {"type":"string", "description":"Search pattern (regex or literal string)"},
+                    "path": {"type":"string", "description":"Directory or file to search (default: current directory)"},
+                    "glob": {"type":"string", "description":"Filter files by glob pattern relative to path, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"},
+                    "ignoreCase": {"type":"boolean", "description":"Case-insensitive search (default: false)"},
+                    "literal": {"type":"boolean", "description":"Treat pattern as literal string instead of regex (default: false)"},
+                    "context": {"type":"number", "description":"Number of lines to show before and after each match (default: 0)"},
+                    "limit": {"type":"number", "description":"Maximum number of matches to return (default: 100)"}
+                }),
+                json!(["pattern"]),
+                false,
             ),
             Action::Write => (
                 "write",
@@ -212,7 +252,10 @@ impl Tool for FileTool {
                 false,
             ),
         };
-        let mut parameters = json!({"type":"object", "properties":properties, "required":required});
+        let mut parameters = json!({"type":"object", "properties":properties});
+        if !required.as_array().is_some_and(Vec::is_empty) {
+            parameters["required"] = required;
+        }
         if parameters_extra {
             parameters["additionalProperties"] = json!(false);
         }
@@ -235,12 +278,31 @@ impl Tool for FileTool {
                     .map(edit_output)
                     .map_err(|error| ToolError::Direct(error.to_string()))
             }
+            Action::Find => {
+                let Find {
+                    pattern,
+                    path,
+                    limit,
+                } = parse(input)?;
+                let resolved = workspace
+                    .resolve(&path.unwrap_or_else(|| ".".into()))
+                    .map_err(|error| ToolError::Direct(error.to_string()))?;
+                search::find(
+                    &resolved,
+                    FindRequest {
+                        pattern: &pattern,
+                        limit,
+                    },
+                )
+                .map(search_output)
+                .map_err(|error| ToolError::Direct(error.to_string()))
+            }
             Action::List => {
-                let List { path } = parse(input)?;
+                let List { path, limit } = parse(input)?;
                 workspace
-                    .list(&path.unwrap_or_else(|| ".".into()))
+                    .list(&path.unwrap_or_else(|| ".".into()), limit)
                     .map(list_output)
-                    .map_err(tool_error)
+                    .map_err(|error| ToolError::Direct(error.to_string()))
             }
             Action::Read => {
                 let Read {
@@ -255,26 +317,30 @@ impl Tool for FileTool {
             }
             Action::Search => {
                 let Search {
+                    pattern,
                     path,
-                    query,
-                    case_sensitive,
-                    max_results,
+                    glob,
+                    ignore_case,
+                    literal,
+                    context,
+                    limit,
                 } = parse(input)?;
-                let max = max_results.unwrap_or(40);
-                if query.is_empty() || !(1..=100).contains(&max) {
-                    return Err(ToolError::InvalidInput(
-                        "expected a query and max_results in 1..=100".into(),
-                    ));
-                }
-                workspace
-                    .search(
-                        &path.unwrap_or_else(|| ".".into()),
-                        &query,
-                        case_sensitive,
-                        max,
-                    )
-                    .map(search_output)
-                    .map_err(tool_error)
+                let resolved = workspace
+                    .resolve(&path.unwrap_or_else(|| ".".into()))
+                    .map_err(|error| ToolError::Direct(error.to_string()))?;
+                search::grep(
+                    &resolved,
+                    GrepRequest {
+                        pattern: &pattern,
+                        glob: glob.as_deref(),
+                        ignore_case,
+                        literal,
+                        context,
+                        limit,
+                    },
+                )
+                .map(search_output)
+                .map_err(|error| ToolError::Direct(error.to_string()))
             }
             Action::Write => {
                 let Write { path, content } = parse(input)?;
@@ -289,28 +355,10 @@ impl Tool for FileTool {
     }
 }
 
-fn tool_error(error: io::Error) -> ToolError {
-    match error.kind() {
-        io::ErrorKind::PermissionDenied => ToolError::PermissionDenied(error.to_string()),
-        io::ErrorKind::InvalidInput => ToolError::InvalidInput(error.to_string()),
-        _ => ToolError::Failed(error.to_string()),
-    }
-}
-
 fn list_output(result: ListResult) -> ToolOutput {
-    let mut content = result.entries.join("\n");
-    if content.is_empty() {
-        content.push_str("(directory is empty)");
-    }
-    if result.truncated {
-        content.push_str("\n\n[Listing truncated after 256 entries.]");
-    }
     ToolOutput {
-        content,
-        details: Some(json!({
-            "path": result.path,
-            "truncated": result.truncated,
-        })),
+        content: result.content,
+        details: result.details,
     }
 }
 
@@ -321,33 +369,17 @@ fn read_output(result: ReadResult) -> ToolOutput {
     }
 }
 
+fn search_output(result: SearchOutput) -> ToolOutput {
+    ToolOutput {
+        content: result.content,
+        details: result.details,
+    }
+}
+
 fn edit_output(result: EditResult) -> ToolOutput {
     ToolOutput {
         content: result.content,
         details: Some(result.details),
-    }
-}
-
-fn search_output(result: SearchResult) -> ToolOutput {
-    let mut content = result
-        .matches
-        .iter()
-        .map(|item| format!("{}:{}: {}", item.path, item.line, item.text))
-        .collect::<Vec<_>>()
-        .join("\n");
-    if content.is_empty() {
-        content.push_str(if result.truncated {
-            "No matches found before search was truncated."
-        } else {
-            "No matches found."
-        });
-    } else if result.truncated {
-        content
-            .push_str("\n\n[Search results truncated; narrow the search or increase max_results.]");
-    }
-    ToolOutput {
-        content,
-        details: Some(json!({"truncated": result.truncated})),
     }
 }
 

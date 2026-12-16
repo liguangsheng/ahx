@@ -26,13 +26,13 @@ fn default_registry_declares_read_ls_grep_only() {
     assert_eq!(declared(&Choice::default()), ["grep", "ls", "read"]);
     let dir = tempfile::tempdir().unwrap();
     let (read_only, _) = registry(&config(dir.path()), &Choice::default()).unwrap();
-    // edit 与 bash 已注册但不进默认选择：写类和进程类工具只由工具选择决定。
+    // edit、find 与 bash 已注册但不进默认选择：只由工具选择决定。
     assert!(read_only.get("write").is_none());
     assert!(read_only.get("edit").is_none());
     assert!(read_only.get("bash").is_none());
     assert_eq!(
         read_only.names(),
-        ["ls", "read", "grep", "write", "edit", "bash"]
+        ["ls", "read", "grep", "write", "edit", "find", "bash"]
     );
 }
 

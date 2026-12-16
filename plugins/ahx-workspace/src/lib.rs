@@ -1,14 +1,16 @@
 mod driver;
 mod edit_diff;
 mod jsdiff;
+mod search;
 mod tools;
+mod truncate;
 
 use ahx_core::{Plugin, PluginManifest, Tool};
 use driver::Workspace;
 use std::{io, path::Path, sync::Arc};
 use tools::{Action, FileTool};
 
-/// 提供 ls、read、grep、write、edit 五个工具，名字同 Pi。工具选择由宿主决定。
+/// 提供 ls、read、grep、find、write、edit 六个工具，名字同 Pi。工具选择由宿主决定。
 pub struct WorkspacePlugin {
     workspace: Arc<Workspace>,
 }
@@ -41,6 +43,7 @@ impl Plugin for WorkspacePlugin {
             Action::Search,
             Action::Write,
             Action::Edit,
+            Action::Find,
         ]
         .into_iter()
         .map(|action| Box::new(FileTool::new(action, Arc::clone(&self.workspace))) as Box<dyn Tool>)

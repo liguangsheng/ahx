@@ -17,11 +17,11 @@ cargo run --release -- \
 cargo run -- --base-url http://127.0.0.1:8000/v1 --model local-model
 ```
 
-工作区文件插件提供 `ls`、`read`、`grep`、`write`、`edit`。默认只声明 `read`、`ls`、`grep`；要启用 `write` 或 `edit`，通过工具选择指定它：
+工作区文件插件提供 `ls`、`read`、`grep`、`find`、`write`、`edit`。默认只声明 `read`、`ls`、`grep`；要启用 `find`、`write` 或 `edit`，通过工具选择指定它：
 
 ```sh
 ahx --tools '+write'       # 在默认选择上加入 write
-ahx --tools read,write,edit # 白名单选择
+ahx --tools read,find,write,edit # 白名单选择
 ```
 
 工具选择规则同 Pi：
@@ -301,6 +301,8 @@ plugins/ahx-shell      bash 工具
 `edit` 同 Pi：`edits` 里每段 `oldText` 在原文中恰好出现一次且互不重叠，精确匹配失败时按 Pi 的规则宽松匹配；保留 BOM 与未触碰行的换行风格，成功文本为 `Successfully replaced N block(s) in <path>.`，`details` 带 `diff`、`patch` 与 `firstChangedLine`，`Ctrl-O` 展开卡片时按行上色。
 
 `write` 同 Pi：自动建父目录，存在则覆盖，成功文本为 `Successfully wrote to <path>`，不限制内容大小，错误带系统调用与绝对路径。
+
+`ls`、`grep`、`find` 的参数、默认上限、输出格式与提示文本同 Pi，但全部用 Rust 原生 crate（`ignore`、`globset`、`regex`）实现，不调用也不下载 rg、fd：`ls` 默认 500 条、`grep` 默认 100 个匹配且每行截到 500 字符、`find` 默认 1000 个结果，三者都受 50KB 上限约束；`grep`、`find` 遵循 `.gitignore`，`grep` 跳过含 NUL 的二进制文件。与 Pi 仍有几处语义差异：结果顺序（rg/fd 并行遍历，非确定；ahx 按路径排序）、`ls` 排序（Pi 用随 locale 变化的 `localeCompare`，ahx 用 Unicode 小写码点序；C locale 下一致）、`grep` 二进制判定只看前 8KB、非 UTF-8 输入按替换字符解码。
 
 `bash` 在 `plugins/ahx-shell`，默认不声明；`--tools +bash` 或 `default_tools = ["+bash"]` 启用。参数、描述与文本同 Pi：stdout 与 stderr 合并；输出经进度回调流式上报；保留最后 2000 行或 50KB（先到者为准），截断时把全文写入临时文件并在结果里给出路径；非 0 退出、超时和取消都以错误结果交回模型，文本分别带 `Command exited with code N`、`Command timed out after N seconds`、`Command aborted`。每个命令单独一个进程组，超时和 Esc 都结束整个组。`shell_path` 与 `shell_command_prefix` 同 Pi 的 `shellPath`、`shellCommandPrefix`。ahx 不注入 Pi 的 `PI_*` 会话变量。
 

@@ -12,16 +12,19 @@ fn registry(root: &std::path::Path) -> ToolRegistry {
 }
 
 #[test]
-fn plugin_offers_five_tools_named_like_pi() {
+fn plugin_offers_six_tools_named_like_pi() {
     let root = tempdir().unwrap();
     let registry = registry(root.path());
-    assert_eq!(registry.names(), ["ls", "read", "grep", "write", "edit"]);
+    assert_eq!(
+        registry.names(),
+        ["ls", "read", "grep", "write", "edit", "find"]
+    );
     let offered: Vec<_> = registry
         .definitions()
         .iter()
         .map(|def| def.name.as_str())
         .collect();
-    assert_eq!(offered, ["ls", "read", "grep", "write", "edit"]);
+    assert_eq!(offered, ["ls", "read", "grep", "write", "edit", "find"]);
 }
 
 /// 期望值来自 Pi 1.9.0 的 edit 工具（`tests/fixtures/pi_edit.json`，由 Node 生成）。
@@ -516,57 +519,223 @@ async fn read_returns_file_text_and_a_continuation_hint() {
     assert!(second.details.is_none());
 }
 
-#[tokio::test]
-async fn ls_returns_entries_and_marks_truncation_in_text() {
-    let root = tempdir().unwrap();
-    for index in 0..257 {
-        std::fs::write(root.path().join(format!("entry-{index:03}")), "").unwrap();
+/// 夹具树：隐藏文件、被 .gitignore 忽略的文件、二进制文件、长行、中文与 .git 目录。
+fn search_tree(root: &std::path::Path) {
+    let files: &[(&str, &str)] = &[
+        (".gitignore", "ignored.txt\n"),
+        ("a.txt", "needle here\nsecond needle line\n"),
+        ("src/b.ts", "NEEDLE upper\nneedle lower\n"),
+        (".hidden/c.txt", "needle in hidden\n"),
+        ("ignored.txt", "ignored needle\n"),
+        ("中文.txt", "needle中文行\n中文needle\n"),
+        ("sub/deep/d.md", "no match\n"),
+        (".git/x/g.txt", "needle in git dir\n"),
+        ("empty.txt", ""),
+    ];
+    for (name, text) in files {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
     }
+    std::fs::write(
+        root.join("long.txt"),
+        format!("needle {}\n", "x".repeat(600)),
+    )
+    .unwrap();
+    std::fs::write(root.join("bin.dat"), b"bin\0needle\n").unwrap();
+    std::fs::create_dir_all(root.join("emptydir")).unwrap();
+}
+
+fn search_checksum(text: &str) -> u64 {
+    text.bytes()
+        .fold(0u32, |sum, byte| sum.wrapping_add(u32::from(byte))) as u64
+}
+
+fn search_digest(text: &str) -> serde_json::Value {
+    let chars: Vec<char> = text.chars().collect();
+    let head: String = chars.iter().take(160).collect();
+    let tail: String = chars
+        .iter()
+        .rev()
+        .take(160)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    json!({
+        "length": text.len(),
+        "checksum": search_checksum(text),
+        "head": head,
+        "tail": tail,
+    })
+}
+
+/// 拆出正文与末尾提示；grep/find 的正文行排序后再比（rg/fd 顺序不稳定）。
+fn split_search_output(text: &str, sort_lines: bool) -> (serde_json::Value, String) {
+    let mut body = text;
+    let mut notices = String::new();
+    if text.ends_with(']')
+        && let Some(marker) = text.rfind("\n\n[")
+    {
+        body = &text[..marker];
+        notices = text[marker + 2..].to_owned();
+    }
+    let owned;
+    if sort_lines {
+        let mut lines: Vec<&str> = body.split('\n').collect();
+        lines.sort_unstable();
+        owned = lines.join("\n");
+        body = &owned;
+    }
+    (search_digest(body), notices)
+}
+
+fn normalize_search_details(details: &serde_json::Value) -> serde_json::Value {
+    let mut details = details.clone();
+    if let Some(truncation) = details.get_mut("truncation")
+        && let Some(content) = truncation
+            .get("content")
+            .and_then(serde_json::Value::as_str)
+    {
+        truncation["content"] = search_digest(content);
+    }
+    details
+}
+
+/// 期望值来自 Pi 1.9.0 的 ls/grep/find（`tests/fixtures/pi_search.json`，由 Node 生成）。
+#[tokio::test]
+async fn search_tools_match_pi_fixture() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/pi_search.json")).unwrap();
+    let root = tempdir().unwrap();
+    search_tree(root.path());
     let registry = registry(root.path());
 
-    let result = registry
+    for tool in ["ls", "grep", "find"] {
+        let definition = registry
+            .definitions()
+            .iter()
+            .find(|definition| definition.name == tool)
+            .unwrap();
+        assert_eq!(
+            json!({
+                "name": definition.name,
+                "description": definition.description,
+                "parameters": definition.parameters,
+            }),
+            fixture["schema"][tool],
+            "{tool} 的 schema 与 Pi 不一致"
+        );
+    }
+
+    let mut failures = Vec::new();
+    for case in fixture["cases"].as_array().unwrap() {
+        let tool = case["tool"].as_str().unwrap();
+        let name = format!("{tool}/{}", case["name"].as_str().unwrap());
+        let result = registry
+            .get(tool)
+            .unwrap()
+            .execute(case["input"].clone(), context())
+            .await;
+        match (&result, case.get("error")) {
+            (Err(error), Some(expected)) => {
+                let expected = expected
+                    .as_str()
+                    .unwrap()
+                    .replace("<ROOT>", &root.path().display().to_string());
+                if error.to_string() != expected {
+                    failures.push(format!(
+                        "{name}: 报错不符\n  Pi:  {expected}\n  ahx: {error}"
+                    ));
+                }
+            }
+            (Ok(output), None) => {
+                let (body, notices) = split_search_output(&output.content, tool != "ls");
+                if body != case["output"]["body"] {
+                    failures.push(format!(
+                        "{name}: 正文不符\n  Pi:  {}\n  ahx: {body}",
+                        case["output"]["body"]
+                    ));
+                }
+                if notices != case["output"]["notices"].as_str().unwrap() {
+                    failures.push(format!(
+                        "{name}: 提示不符\n  Pi:  {}\n  ahx: {notices}",
+                        case["output"]["notices"]
+                    ));
+                }
+                let actual = output.details.as_ref().map(normalize_search_details);
+                let expected = match case["details"] {
+                    serde_json::Value::Null => None,
+                    ref value => Some(value.clone()),
+                };
+                if actual != expected {
+                    failures.push(format!(
+                        "{name}: details 不符\n  Pi:  {}\n  ahx: {}",
+                        case["details"],
+                        serde_json::to_string(&actual).unwrap_or_default()
+                    ));
+                }
+            }
+            _ => failures.push(format!("{name}: 成功与失败不一致：{result:?}")),
+        }
+    }
+
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+#[tokio::test]
+async fn ls_marks_entry_limit_in_text_and_details() {
+    let root = tempdir().unwrap();
+    for name in ["a", "b", "c", "d"] {
+        std::fs::write(root.path().join(name), "").unwrap();
+    }
+    let result = registry(root.path())
+        .get("ls")
+        .unwrap()
+        .execute(json!({"limit":2}), context())
+        .await
+        .unwrap();
+    assert_eq!(
+        result.content,
+        "a\nb\n\n[2 entries limit reached. Use limit=4 for more]"
+    );
+    assert_eq!(result.details.as_ref().unwrap()["entryLimitReached"], 2);
+
+    let all = registry(root.path())
         .get("ls")
         .unwrap()
         .execute(json!({}), context())
         .await
         .unwrap();
-    assert_eq!(result.details.as_ref().unwrap()["truncated"], true);
-    assert!(result.details.as_ref().unwrap().get("entries").is_none());
-    assert!(
-        result
-            .content
-            .ends_with("[Listing truncated after 256 entries.]")
-    );
+    assert_eq!(all.content, "a\nb\nc\nd");
+    assert!(all.details.is_none());
 }
 
 #[tokio::test]
-async fn grep_formats_matches_and_reports_empty_or_truncated_results() {
+async fn find_reports_result_limit_with_sorted_results() {
     let root = tempdir().unwrap();
-    std::fs::create_dir(root.path().join("src")).unwrap();
-    std::fs::write(root.path().join("src/lib.rs"), "hit one\nmiss\nhit two\n").unwrap();
-    let registry = registry(root.path());
-
-    let result = registry
-        .get("grep")
+    for name in ["a.ts", "b.ts", "c.ts"] {
+        std::fs::write(root.path().join(name), "").unwrap();
+    }
+    let result = registry(root.path())
+        .get("find")
         .unwrap()
-        .execute(
-            json!({"path":"src", "query":"hit", "max_results":1}),
-            context(),
-        )
+        .execute(json!({"pattern":"*.ts", "limit":2}), context())
         .await
         .unwrap();
-    assert!(result.content.starts_with("src/lib.rs:1: hit one"));
-    assert!(result.content.contains("[Search results truncated;"));
-    assert_eq!(result.details.as_ref().unwrap()["truncated"], true);
-    assert!(result.details.as_ref().unwrap().get("matches").is_none());
+    assert_eq!(
+        result.content,
+        "a.ts\nb.ts\n\n[2 results limit reached. Use limit=4 for more, or refine pattern]"
+    );
+    assert_eq!(result.details.as_ref().unwrap()["resultLimitReached"], 2);
 
-    let empty = registry
-        .get("grep")
+    let none = registry(root.path())
+        .get("find")
         .unwrap()
-        .execute(json!({"path":"src", "query":"absent"}), context())
+        .execute(json!({"pattern":"*.zzz"}), context())
         .await
         .unwrap();
-    assert_eq!(empty.content, "No matches found.");
+    assert_eq!(none.content, "No files found matching pattern");
 }
 
 #[tokio::test]

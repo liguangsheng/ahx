@@ -1,62 +1,25 @@
-use serde::Serialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
-    fs::{self, File},
-    io::{self, Error, ErrorKind, Read},
+    fs,
+    io::{self, Error, ErrorKind},
     path::{Component, Path, PathBuf},
 };
 use url::Url;
 
 use crate::edit_diff::{self, EditBlock};
+use crate::truncate;
 
-const MAX_FILE: u64 = 1024 * 1024;
-const READ_MAX_LINES: usize = 2_000;
-const READ_MAX_BYTES: usize = 50 * 1024;
+const READ_MAX_LINES: usize = truncate::MAX_LINES;
+const READ_MAX_BYTES: usize = truncate::MAX_BYTES;
 
 pub(super) struct ListResult {
-    pub(super) path: String,
-    pub(super) entries: Vec<String>,
-    pub(super) truncated: bool,
+    pub(super) content: String,
+    pub(super) details: Option<Value>,
 }
 
 pub(super) struct ReadResult {
     pub(super) content: String,
     pub(super) truncation: Option<serde_json::Value>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-pub(super) struct Truncation {
-    pub(super) content: String,
-    pub(super) truncated: bool,
-    #[serde(rename = "truncatedBy")]
-    pub(super) truncated_by: Option<&'static str>,
-    #[serde(rename = "totalLines")]
-    pub(super) total_lines: usize,
-    #[serde(rename = "totalBytes")]
-    pub(super) total_bytes: usize,
-    #[serde(rename = "outputLines")]
-    pub(super) output_lines: usize,
-    #[serde(rename = "outputBytes")]
-    pub(super) output_bytes: usize,
-    #[serde(rename = "lastLinePartial")]
-    pub(super) last_line_partial: bool,
-    #[serde(rename = "firstLineExceedsLimit")]
-    pub(super) first_line_exceeds_limit: bool,
-    #[serde(rename = "maxLines")]
-    pub(super) max_lines: usize,
-    #[serde(rename = "maxBytes")]
-    pub(super) max_bytes: usize,
-}
-
-pub(super) struct SearchResult {
-    pub(super) matches: Vec<SearchMatch>,
-    pub(super) truncated: bool,
-}
-
-pub(super) struct SearchMatch {
-    pub(super) path: String,
-    pub(super) line: usize,
-    pub(super) text: String,
 }
 
 pub(super) struct WriteResult {
@@ -86,55 +49,79 @@ impl Workspace {
         &self.root
     }
 
-    fn resolve(&self, path: &Path) -> io::Result<PathBuf> {
+    pub(super) fn resolve(&self, path: &Path) -> io::Result<PathBuf> {
         resolve_path(path, &self.root, self.home.as_deref())
     }
 
-    pub(super) fn list(&self, path: &Path) -> io::Result<ListResult> {
+    /// 同 Pi 的 ls：按小写名排序，目录加 `/`；条目数和字节数各自封顶。
+    pub(super) fn list(&self, path: &Path, limit: Option<f64>) -> io::Result<ListResult> {
         let resolved = self.resolve(path)?;
-        let mut entries = Vec::new();
-        let mut truncated = false;
-        for entry in fs::read_dir(resolved)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let kind = entry.file_type()?;
-            if !(kind.is_dir() || kind.is_file()) {
-                continue;
-            }
-            if entries.len() == 256 {
-                truncated = true;
-                break;
-            }
-            let suffix = if kind.is_dir() { "/" } else { "" };
-            entries.push(format!("{}{suffix}", name.to_string_lossy()));
+        if !resolved.exists() {
+            return Err(Error::new(
+                ErrorKind::NotFound,
+                format!("Path not found: {}", resolved.display()),
+            ));
         }
-        entries.sort();
-        Ok(ListResult {
-            path: path.to_string_lossy().into_owned(),
-            entries,
-            truncated,
-        })
-    }
-
-    fn text(&self, path: &Path) -> io::Result<String> {
-        let meta = fs::metadata(path)?;
-        if !meta.is_file() || meta.len() > MAX_FILE {
+        if !resolved.is_dir() {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
-                "expected a regular file up to 1 MiB",
+                format!("Not a directory: {}", resolved.display()),
             ));
         }
-        let mut text = String::new();
-        File::open(path)?
-            .take(MAX_FILE + 1)
-            .read_to_string(&mut text)?;
-        if text.len() as u64 > MAX_FILE || text.contains('\0') {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                "oversized or binary file",
-            ));
+        let limit = limit.map_or(500usize, |value| {
+            (value.floor().max(1.0).min(usize::MAX as f64)) as usize
+        });
+        let mut names = fs::read_dir(&resolved)
+            .map_err(|error| Error::new(error.kind(), format!("Cannot read directory: {error}")))?
+            .filter_map(|entry| entry.ok().map(|entry| entry.file_name()))
+            .collect::<Vec<_>>();
+        names.sort_by_key(|name| name.to_string_lossy().to_lowercase());
+
+        let mut entries = Vec::new();
+        let mut entry_limit_reached = false;
+        for name in names {
+            if entries.len() >= limit {
+                entry_limit_reached = true;
+                break;
+            }
+            let Ok(metadata) = fs::metadata(resolved.join(&name)) else {
+                continue;
+            };
+            let suffix = if metadata.is_dir() { "/" } else { "" };
+            entries.push(format!("{}{suffix}", name.to_string_lossy()));
         }
-        Ok(text)
+        if entries.is_empty() {
+            return Ok(ListResult {
+                content: "(empty directory)".into(),
+                details: None,
+            });
+        }
+
+        let truncation = truncate::truncate_head(&entries.join("\n"), usize::MAX);
+        let mut content = truncation.content.clone();
+        let mut details = serde_json::Map::new();
+        let mut notices = Vec::new();
+        if entry_limit_reached {
+            notices.push(format!(
+                "{limit} entries limit reached. Use limit={} for more",
+                limit * 2
+            ));
+            details.insert("entryLimitReached".into(), json!(limit));
+        }
+        if truncation.truncated {
+            notices.push(format!(
+                "{} limit reached",
+                truncate::format_size(truncate::MAX_BYTES)
+            ));
+            details.insert("truncation".into(), json!(truncation));
+        }
+        if !notices.is_empty() {
+            content.push_str(&format!("\n\n[{}]", notices.join(". ")));
+        }
+        Ok(ListResult {
+            content,
+            details: (!details.is_empty()).then_some(Value::Object(details)),
+        })
     }
 
     pub(super) fn read(
@@ -166,7 +153,7 @@ impl Workspace {
         }
         let end = selection_end(start, limit, lines.len());
         let selected = lines[start..end].join("\n");
-        let truncation = truncate_head(&selected);
+        let truncation = truncate::truncate_head(&selected, READ_MAX_LINES);
         let start_display = start + 1;
         let user_limited_lines = limit.map(|value| {
             let raw_end = start as f64 + value;
@@ -175,8 +162,8 @@ impl Workspace {
         let content = if truncation.first_line_exceeds_limit {
             format!(
                 "[Line {start_display} is {}, exceeds {} limit. Use bash: sed -n '{start_display}p' {} | head -c {}]",
-                format_size(first_line_bytes(&selected)),
-                format_size(READ_MAX_BYTES),
+                truncate::format_size(first_line_bytes(&selected)),
+                truncate::format_size(READ_MAX_BYTES),
                 path.to_string_lossy(),
                 READ_MAX_BYTES
             )
@@ -191,7 +178,7 @@ impl Workspace {
                 _ => format!(
                     "[Showing lines {start_display}-{end_display} of {} ({} limit). Use offset={next_offset} to continue.]",
                     lines.len(),
-                    format_size(READ_MAX_BYTES)
+                    truncate::format_size(READ_MAX_BYTES)
                 ),
             };
             format!("{}\n\n{notice}", truncation.content)
@@ -260,61 +247,6 @@ impl Workspace {
         Ok(WriteResult {
             path: path.to_string_lossy().into_owned(),
         })
-    }
-
-    pub(super) fn search(
-        &self,
-        root: &Path,
-        query: &str,
-        sensitive: bool,
-        max: usize,
-    ) -> io::Result<SearchResult> {
-        let root = self.resolve(root)?;
-        let lower = query.to_lowercase();
-        let mut stack = vec![root];
-        let mut matches = Vec::new();
-        let mut visited = 0;
-        let mut bytes = 0;
-        let mut truncated = false;
-        'scan: while let Some(dir) = stack.pop() {
-            for entry in fs::read_dir(&dir)? {
-                visited += 1;
-                if visited > 10_000 || bytes >= 32 * 1024 * 1024 {
-                    truncated = true;
-                    break 'scan;
-                }
-                let entry = entry?;
-                let name = entry.file_name();
-                if matches!(name.to_str(), Some("target" | "node_modules")) {
-                    continue;
-                }
-                let path = dir.join(name);
-                let kind = entry.file_type()?;
-                if kind.is_dir() {
-                    stack.push(path);
-                } else if kind.is_file() {
-                    bytes += entry.metadata()?.len().min(MAX_FILE);
-                    let Ok(text) = self.text(&path) else { continue };
-                    for (line, value) in text.lines().enumerate() {
-                        if value.contains(query)
-                            || (!sensitive && value.to_lowercase().contains(&lower))
-                        {
-                            if matches.len() == max {
-                                truncated = true;
-                                break 'scan;
-                            }
-                            let display_path = path.strip_prefix(&self.root).unwrap_or(&path);
-                            matches.push(SearchMatch {
-                                path: display_path.to_string_lossy().into_owned(),
-                                line: line + 1,
-                                text: value.chars().take(240).collect(),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        Ok(SearchResult { matches, truncated })
     }
 }
 
@@ -421,91 +353,6 @@ fn selection_end(start: usize, limit: Option<f64>, total: usize) -> usize {
 
 fn first_line_bytes(content: &str) -> usize {
     content.split('\n').next().map_or(0, str::len)
-}
-
-fn truncate_head(content: &str) -> Truncation {
-    let mut lines: Vec<&str> = if content.is_empty() {
-        Vec::new()
-    } else {
-        content.split('\n').collect()
-    };
-    if content.ends_with('\n') {
-        lines.pop();
-    }
-    let total_lines = lines.len();
-    let total_bytes = content.len();
-    if total_lines <= READ_MAX_LINES && total_bytes <= READ_MAX_BYTES {
-        return Truncation {
-            content: content.into(),
-            truncated: false,
-            truncated_by: None,
-            total_lines,
-            total_bytes,
-            output_lines: total_lines,
-            output_bytes: total_bytes,
-            last_line_partial: false,
-            first_line_exceeds_limit: false,
-            max_lines: READ_MAX_LINES,
-            max_bytes: READ_MAX_BYTES,
-        };
-    }
-
-    let first_bytes = lines.first().map_or(0, |line| line.len());
-    if first_bytes > READ_MAX_BYTES {
-        return Truncation {
-            content: String::new(),
-            truncated: true,
-            truncated_by: Some("bytes"),
-            total_lines,
-            total_bytes,
-            output_lines: 0,
-            output_bytes: 0,
-            last_line_partial: false,
-            first_line_exceeds_limit: true,
-            max_lines: READ_MAX_LINES,
-            max_bytes: READ_MAX_BYTES,
-        };
-    }
-
-    let mut output = Vec::new();
-    let mut bytes = 0;
-    let mut truncated_by = "lines";
-    for (index, line) in lines.iter().enumerate().take(READ_MAX_LINES) {
-        let line_bytes = line.len() + usize::from(index > 0);
-        if bytes + line_bytes > READ_MAX_BYTES {
-            truncated_by = "bytes";
-            break;
-        }
-        output.push(*line);
-        bytes += line_bytes;
-    }
-    if output.len() == READ_MAX_LINES && bytes <= READ_MAX_BYTES {
-        truncated_by = "lines";
-    }
-    let output = output.join("\n");
-    Truncation {
-        content: output.clone(),
-        truncated: true,
-        truncated_by: Some(truncated_by),
-        total_lines,
-        total_bytes,
-        output_lines: output.split('\n').count(),
-        output_bytes: output.len(),
-        last_line_partial: false,
-        first_line_exceeds_limit: false,
-        max_lines: READ_MAX_LINES,
-        max_bytes: READ_MAX_BYTES,
-    }
-}
-
-fn format_size(bytes: usize) -> String {
-    if bytes < 1024 {
-        format!("{bytes}B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1}KB", bytes as f64 / 1024.0)
-    } else {
-        format!("{:.1}MB", bytes as f64 / (1024.0 * 1024.0))
-    }
 }
 
 fn format_number(value: f64) -> String {

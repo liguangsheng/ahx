@@ -1,0 +1,600 @@
+{
+  "tree": {
+    ".gitignore": "ignored.txt\n",
+    "a.txt": "needle here\nsecond needle line\n",
+    "src/b.ts": "NEEDLE upper\nneedle lower\n",
+    ".hidden/c.txt": "needle in hidden\n",
+    "ignored.txt": "ignored needle\n",
+    "中文.txt": "needle中文行\n中文needle\n",
+    "long.txt": "needle xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+    "empty.txt": "",
+    "sub/deep/d.md": "no match\n",
+    ".git/x/g.txt": "needle in git dir\n",
+    "bin.dat": "bin\u0000needle\n"
+  },
+  "dirs": [
+    "emptydir"
+  ],
+  "cases": [
+    {
+      "tool": "ls",
+      "name": "root",
+      "input": {},
+      "output": {
+        "body": {
+          "length": 101,
+          "checksum": 9525,
+          "head": ".git/\n.gitignore\n.hidden/\na.txt\nbin.dat\nempty.txt\nemptydir/\nignored.txt\nlong.txt\nsrc/\nsub/\n中文.txt",
+          "tail": ".git/\n.gitignore\n.hidden/\na.txt\nbin.dat\nempty.txt\nemptydir/\nignored.txt\nlong.txt\nsrc/\nsub/\n中文.txt"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "ls",
+      "name": "limit",
+      "input": {
+        "limit": 3
+      },
+      "output": {
+        "body": {
+          "length": 25,
+          "checksum": 2164,
+          "head": ".git/\n.gitignore\n.hidden/",
+          "tail": ".git/\n.gitignore\n.hidden/"
+        },
+        "notices": "[3 entries limit reached. Use limit=6 for more]"
+      },
+      "details": {
+        "entryLimitReached": 3
+      }
+    },
+    {
+      "tool": "ls",
+      "name": "sub",
+      "input": {
+        "path": "sub"
+      },
+      "output": {
+        "body": {
+          "length": 5,
+          "checksum": 461,
+          "head": "deep/",
+          "tail": "deep/"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "ls",
+      "name": "hidden",
+      "input": {
+        "path": ".hidden"
+      },
+      "output": {
+        "body": {
+          "length": 5,
+          "checksum": 497,
+          "head": "c.txt",
+          "tail": "c.txt"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "ls",
+      "name": "empty",
+      "input": {
+        "path": "emptydir"
+      },
+      "output": {
+        "body": {
+          "length": 17,
+          "checksum": 1653,
+          "head": "(empty directory)",
+          "tail": "(empty directory)"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "ls",
+      "name": "missing",
+      "input": {
+        "path": "nope"
+      },
+      "error": "Path not found: <ROOT>/nope"
+    },
+    {
+      "tool": "ls",
+      "name": "file",
+      "input": {
+        "path": "a.txt"
+      },
+      "error": "Not a directory: <ROOT>/a.txt"
+    },
+    {
+      "tool": "grep",
+      "name": "basic",
+      "input": {
+        "pattern": "needle"
+      },
+      "output": {
+        "body": {
+          "length": 726,
+          "checksum": 81741,
+          "head": ".git/x/g.txt:1: needle in git dir\n.hidden/c.txt:1: needle in hidden\na.txt:1: needle here\na.txt:2: second needle line\nlong.txt:1: needle xxxxxxxxxxxxxxxxxxxxxxxx",
+          "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... [truncated]\nsrc/b.ts:2: needle lower\n中文.txt:1: needle中文行\n中文.txt:2: 中文needle"
+        },
+        "notices": "[Some lines truncated to 500 chars. Use read tool to see full lines]"
+      },
+      "details": {
+        "linesTruncated": true
+      }
+    },
+    {
+      "tool": "grep",
+      "name": "ignore_case",
+      "input": {
+        "pattern": "needle",
+        "ignoreCase": true
+      },
+      "output": {
+        "body": {
+          "length": 751,
+          "checksum": 83715,
+          "head": ".git/x/g.txt:1: needle in git dir\n.hidden/c.txt:1: needle in hidden\na.txt:1: needle here\na.txt:2: second needle line\nlong.txt:1: needle xxxxxxxxxxxxxxxxxxxxxxxx",
+          "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... [truncated]\nsrc/b.ts:1: NEEDLE upper\nsrc/b.ts:2: needle lower\n中文.txt:1: needle中文行\n中文.txt:2: 中文needle"
+        },
+        "notices": "[Some lines truncated to 500 chars. Use read tool to see full lines]"
+      },
+      "details": {
+        "linesTruncated": true
+      }
+    },
+    {
+      "tool": "grep",
+      "name": "regex",
+      "input": {
+        "pattern": "n.edle"
+      },
+      "output": {
+        "body": {
+          "length": 726,
+          "checksum": 81741,
+          "head": ".git/x/g.txt:1: needle in git dir\n.hidden/c.txt:1: needle in hidden\na.txt:1: needle here\na.txt:2: second needle line\nlong.txt:1: needle xxxxxxxxxxxxxxxxxxxxxxxx",
+          "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... [truncated]\nsrc/b.ts:2: needle lower\n中文.txt:1: needle中文行\n中文.txt:2: 中文needle"
+        },
+        "notices": "[Some lines truncated to 500 chars. Use read tool to see full lines]"
+      },
+      "details": {
+        "linesTruncated": true
+      }
+    },
+    {
+      "tool": "grep",
+      "name": "literal_no_match",
+      "input": {
+        "pattern": "n.edle",
+        "literal": true
+      },
+      "output": {
+        "body": {
+          "length": 16,
+          "checksum": 1534,
+          "head": "No matches found",
+          "tail": "No matches found"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "grep",
+      "name": "glob_ts",
+      "input": {
+        "pattern": "needle",
+        "glob": "*.ts",
+        "ignoreCase": true
+      },
+      "output": {
+        "body": {
+          "length": 49,
+          "checksum": 4128,
+          "head": "src/b.ts:1: NEEDLE upper\nsrc/b.ts:2: needle lower",
+          "tail": "src/b.ts:1: NEEDLE upper\nsrc/b.ts:2: needle lower"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "grep",
+      "name": "glob_path",
+      "input": {
+        "pattern": "needle",
+        "glob": "src/**/*.ts",
+        "ignoreCase": true
+      },
+      "output": {
+        "body": {
+          "length": 49,
+          "checksum": 4128,
+          "head": "src/b.ts:1: NEEDLE upper\nsrc/b.ts:2: needle lower",
+          "tail": "src/b.ts:1: NEEDLE upper\nsrc/b.ts:2: needle lower"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "grep",
+      "name": "context",
+      "input": {
+        "pattern": "needle",
+        "path": "a.txt",
+        "context": 1
+      },
+      "output": {
+        "body": {
+          "length": 48,
+          "checksum": 4213,
+          "head": "a.txt:1: needle here\na.txt:2: second needle line",
+          "tail": "a.txt:1: needle here\na.txt:2: second needle line"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "grep",
+      "name": "file_target",
+      "input": {
+        "pattern": "needle",
+        "path": "a.txt"
+      },
+      "output": {
+        "body": {
+          "length": 48,
+          "checksum": 4213,
+          "head": "a.txt:1: needle here\na.txt:2: second needle line",
+          "tail": "a.txt:1: needle here\na.txt:2: second needle line"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "grep",
+      "name": "limit",
+      "input": {
+        "pattern": "needle",
+        "path": "a.txt",
+        "limit": 1
+      },
+      "output": {
+        "body": {
+          "length": 20,
+          "checksum": 1765,
+          "head": "a.txt:1: needle here",
+          "tail": "a.txt:1: needle here"
+        },
+        "notices": "[1 matches limit reached. Use limit=2 for more, or refine pattern]"
+      },
+      "details": {
+        "matchLimitReached": 1
+      }
+    },
+    {
+      "tool": "grep",
+      "name": "long_line",
+      "input": {
+        "pattern": "needle x"
+      },
+      "output": {
+        "body": {
+          "length": 527,
+          "checksum": 62164,
+          "head": "long.txt:1: needle xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx... [truncated]"
+        },
+        "notices": "[Some lines truncated to 500 chars. Use read tool to see full lines]"
+      },
+      "details": {
+        "linesTruncated": true
+      }
+    },
+    {
+      "tool": "grep",
+      "name": "chinese",
+      "input": {
+        "pattern": "中文"
+      },
+      "output": {
+        "body": {
+          "length": 56,
+          "checksum": 7376,
+          "head": "中文.txt:1: needle中文行\n中文.txt:2: 中文needle",
+          "tail": "中文.txt:1: needle中文行\n中文.txt:2: 中文needle"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "grep",
+      "name": "gitignored",
+      "input": {
+        "pattern": "ignored"
+      },
+      "output": {
+        "body": {
+          "length": 25,
+          "checksum": 2353,
+          "head": ".gitignore:1: ignored.txt",
+          "tail": ".gitignore:1: ignored.txt"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "grep",
+      "name": "binary",
+      "input": {
+        "pattern": "bin"
+      },
+      "output": {
+        "body": {
+          "length": 16,
+          "checksum": 1534,
+          "head": "No matches found",
+          "tail": "No matches found"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "grep",
+      "name": "no_match",
+      "input": {
+        "pattern": "zzz"
+      },
+      "output": {
+        "body": {
+          "length": 16,
+          "checksum": 1534,
+          "head": "No matches found",
+          "tail": "No matches found"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "grep",
+      "name": "missing",
+      "input": {
+        "pattern": "needle",
+        "path": "nope"
+      },
+      "error": "Path not found: <ROOT>/nope"
+    },
+    {
+      "tool": "find",
+      "name": "glob_ts",
+      "input": {
+        "pattern": "*.ts"
+      },
+      "output": {
+        "body": {
+          "length": 8,
+          "checksum": 750,
+          "head": "src/b.ts",
+          "tail": "src/b.ts"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "find",
+      "name": "glob_src",
+      "input": {
+        "pattern": "src/*.ts"
+      },
+      "output": {
+        "body": {
+          "length": 8,
+          "checksum": 750,
+          "head": "src/b.ts",
+          "tail": "src/b.ts"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "find",
+      "name": "glob_any",
+      "input": {
+        "pattern": "**/*.ts"
+      },
+      "output": {
+        "body": {
+          "length": 8,
+          "checksum": 750,
+          "head": "src/b.ts",
+          "tail": "src/b.ts"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "find",
+      "name": "case_sensitive",
+      "input": {
+        "pattern": "*.TS"
+      },
+      "output": {
+        "body": {
+          "length": 31,
+          "checksum": 2997,
+          "head": "No files found matching pattern",
+          "tail": "No files found matching pattern"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "find",
+      "name": "txt_respects_gitignore",
+      "input": {
+        "pattern": "*.txt"
+      },
+      "output": {
+        "body": {
+          "length": 62,
+          "checksum": 6125,
+          "head": ".git/x/g.txt\n.hidden/c.txt\na.txt\nempty.txt\nlong.txt\n中文.txt",
+          "tail": ".git/x/g.txt\n.hidden/c.txt\na.txt\nempty.txt\nlong.txt\n中文.txt"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "find",
+      "name": "dir",
+      "input": {
+        "pattern": "sub"
+      },
+      "output": {
+        "body": {
+          "length": 4,
+          "checksum": 377,
+          "head": "sub/",
+          "tail": "sub/"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "find",
+      "name": "no_match",
+      "input": {
+        "pattern": "*.zzz"
+      },
+      "output": {
+        "body": {
+          "length": 31,
+          "checksum": 2997,
+          "head": "No files found matching pattern",
+          "tail": "No files found matching pattern"
+        },
+        "notices": ""
+      },
+      "details": null
+    },
+    {
+      "tool": "find",
+      "name": "missing",
+      "input": {
+        "pattern": "*.ts",
+        "path": "nope"
+      },
+      "error": "[fd error]: Search path '<ROOT>/nope' is not a directory.\n[fd error]: No valid search paths given."
+    }
+  ],
+  "schema": {
+    "ls": {
+      "name": "ls",
+      "description": "List directory contents. Returns entries sorted alphabetically, with '/' suffix for directories. Includes dotfiles. Output is truncated to 500 entries or 50KB (whichever is hit first).",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "Directory to list (default: current directory)"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of entries to return (default: 500)"
+          }
+        }
+      }
+    },
+    "grep": {
+      "name": "grep",
+      "description": "Search file contents for a pattern. Returns matching lines with file paths and line numbers. Respects .gitignore. Output is truncated to 100 matches or 50KB (whichever is hit first). Long lines are truncated to 500 chars.",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "pattern"
+        ],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "Search pattern (regex or literal string)"
+          },
+          "path": {
+            "type": "string",
+            "description": "Directory or file to search (default: current directory)"
+          },
+          "glob": {
+            "type": "string",
+            "description": "Filter files by glob pattern relative to path, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"
+          },
+          "ignoreCase": {
+            "type": "boolean",
+            "description": "Case-insensitive search (default: false)"
+          },
+          "literal": {
+            "type": "boolean",
+            "description": "Treat pattern as literal string instead of regex (default: false)"
+          },
+          "context": {
+            "type": "number",
+            "description": "Number of lines to show before and after each match (default: 0)"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of matches to return (default: 100)"
+          }
+        }
+      }
+    },
+    "find": {
+      "name": "find",
+      "description": "Search for files by glob pattern. Returns matching file paths relative to the search directory. Respects .gitignore. Output is truncated to 1000 results or 50KB (whichever is hit first).",
+      "parameters": {
+        "type": "object",
+        "required": [
+          "pattern"
+        ],
+        "properties": {
+          "pattern": {
+            "type": "string",
+            "description": "Glob pattern relative to the search directory, e.g. 'src/**/*.ts'. Without '/', e.g. '*.ts', it matches file names at any depth"
+          },
+          "path": {
+            "type": "string",
+            "description": "Directory to search in (default: current directory)"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of results (default: 1000)"
+          }
+        }
+      }
+    }
+  }
+}
