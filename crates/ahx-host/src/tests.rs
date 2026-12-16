@@ -16,8 +16,10 @@ fn default_registry_declares_read_ls_grep_only() {
     assert_eq!(declared(&Choice::default()), ["grep", "ls", "read"]);
     let dir = tempfile::tempdir().unwrap();
     let (read_only, _) = registry(dir.path(), &Choice::default()).unwrap();
+    // edit 已注册但不进默认选择：写类工具只由工具选择决定。
     assert!(read_only.get("write").is_none());
-    assert_eq!(read_only.names(), ["ls", "read", "grep", "write"]);
+    assert!(read_only.get("edit").is_none());
+    assert_eq!(read_only.names(), ["ls", "read", "grep", "write", "edit"]);
 }
 
 #[test]

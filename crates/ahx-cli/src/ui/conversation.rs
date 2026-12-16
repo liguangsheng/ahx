@@ -222,11 +222,20 @@ fn prepare(message: &UiLine, width: u16, expanded: bool, progress: Option<&str>)
             .map(|text| Text::styled(tail_lines(text, 3), style(DIM)))
             .unwrap_or_default(),
         LineKind::Tool => {
-            let source = match progress.filter(|text| !text.is_empty()) {
-                Some(text) => format!("{source}\n\n{}", tail_lines(text, 3)),
-                None => source,
-            };
-            Text::styled(source, style(MUTED))
+            let mut lines = vec![Line::styled(source, style(MUTED))];
+            if let Some(diff) = message
+                .details
+                .as_ref()
+                .and_then(|details| details.get("diff"))
+                .and_then(serde_json::Value::as_str)
+            {
+                lines.push(Line::default());
+                lines.extend(diff_lines(diff));
+            }
+            if let Some(text) = progress.filter(|text| !text.is_empty()) {
+                lines.push(Line::styled(tail_lines(text, 3), style(DIM)));
+            }
+            Text::from(lines)
         }
         LineKind::System => Text::styled(source, style(MUTED)),
         LineKind::Error => Text::styled(source, style(RED)),
@@ -250,6 +259,18 @@ fn prepare(message: &UiLine, width: u16, expanded: bool, progress: Option<&str>)
 fn tail_lines(text: &str, count: usize) -> String {
     let lines: Vec<_> = text.lines().collect();
     lines[lines.len().saturating_sub(count)..].join("\n")
+}
+
+/// diff 展开：新增绿、删除红、上下文暗，同 Pi 的 renderDiff（不做词内反色）。
+fn diff_lines(diff: &str) -> impl Iterator<Item = Line<'static>> + '_ {
+    diff.split('\n').map(|line| {
+        let color = match line.chars().next() {
+            Some('+') => MINT,
+            Some('-') => RED,
+            _ => DIM,
+        };
+        Line::styled(line.replace('\t', "   "), style(color))
+    })
 }
 
 fn own(text: Text<'_>) -> Text<'static> {

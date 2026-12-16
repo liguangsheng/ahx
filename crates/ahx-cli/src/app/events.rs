@@ -139,6 +139,7 @@ impl App {
                         .find(|line| line.tool_id.as_ref() == Some(&result.tool_call_id))
                     {
                         line.text = result.content;
+                        line.details = result.details;
                         line.rendered = None;
                     }
                 }

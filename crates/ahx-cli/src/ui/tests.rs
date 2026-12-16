@@ -260,6 +260,7 @@ fn long_multiline_response_can_scroll_to_both_ends() {
         text,
         arrived: app.motion.now,
         tool_id: None,
+        details: None,
         rendered: None,
     });
     let bottom = render(&mut app, 80, 24);
@@ -329,6 +330,66 @@ fn running_tool_card_shows_only_the_latest_progress_tail() {
     let expanded = render(&mut app, 80, 24);
     assert!(expanded.contains("latest output"));
     assert!(expanded.contains("task"));
+}
+
+#[test]
+fn edit_card_shows_colored_diff_when_expanded() {
+    let mut app = test_support::app();
+    app.apply_event(AgentEvent::ToolCallStarted {
+        call_id: "edit-call".into(),
+        name: "edit".into(),
+        arguments: json!({"path":"f.txt"}),
+    });
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::ToolResult(ToolResultMessage {
+            tool_call_id: "edit-call".into(),
+            tool_name: "edit".into(),
+            content: "Successfully replaced 1 block(s) in f.txt.".into(),
+            details: Some(json!({
+                "diff": " 1 alpha\n-2 beta\n+2 BETA\n 3 gamma",
+                "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n",
+                "firstChangedLine": 2,
+            })),
+            is_error: false,
+        }),
+    });
+    app.apply_event(AgentEvent::ToolCallFinished {
+        call_id: "edit-call".into(),
+        duration_ms: 3,
+        cancelled: false,
+    });
+
+    // 未展开时只有标题行，不提前占掉对话空间。
+    let collapsed = render(&mut app, 100, 30);
+    assert!(!collapsed.contains("BETA"), "{collapsed}");
+
+    app.expand_tools = true;
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+    let text = screen(&terminal);
+    assert!(
+        text.contains("Successfully replaced 1 block(s) in f.txt."),
+        "{text}"
+    );
+    assert!(text.contains("-2 beta"), "{text}");
+    assert!(text.contains("+2 BETA"), "{text}");
+
+    let buffer = terminal.backend().buffer();
+    let (mut removed, mut added) = (false, false);
+    for y in 0..30 {
+        let row: String = (0..100)
+            .map(|x| buffer.cell((x, y)).unwrap().symbol().to_string())
+            .collect();
+        if let Some(index) = row.find("beta") {
+            assert_eq!(buffer.cell((index as u16, y)).unwrap().fg, RED, "{row}");
+            removed = true;
+        }
+        if let Some(index) = row.find("BETA") {
+            assert_eq!(buffer.cell((index as u16, y)).unwrap().fg, MINT, "{row}");
+            added = true;
+        }
+    }
+    assert!(removed && added, "diff 未显示出两种颜色\n{text}");
 }
 
 #[test]

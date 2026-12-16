@@ -7,6 +7,8 @@ use std::{
 };
 use url::Url;
 
+use crate::edit_diff::{self, EditBlock};
+
 const MAX_FILE: u64 = 1024 * 1024;
 const READ_MAX_LINES: usize = 2_000;
 const READ_MAX_BYTES: usize = 50 * 1024;
@@ -60,6 +62,11 @@ pub(super) struct SearchMatch {
 pub(super) struct WriteResult {
     pub(super) path: String,
     pub(super) bytes: usize,
+}
+
+pub(super) struct EditResult {
+    pub(super) content: String,
+    pub(super) details: serde_json::Value,
 }
 
 pub(super) struct Workspace {
@@ -210,6 +217,40 @@ impl Workspace {
         })
     }
 
+    /// 编辑单个文件的多段替换。匹配一律针对原文，全部成功才写盘；BOM 与未触碰行的换行风格保留。
+    pub(super) fn edit(&self, path: &Path, edits: &[EditBlock]) -> io::Result<EditResult> {
+        let resolved = self.resolve(path)?;
+        let display = path.to_string_lossy();
+        access_for_edit(&resolved).map_err(|error| edit_access_error(&display, error))?;
+        let raw = read_file(&resolved)?;
+        let raw_text = String::from_utf8_lossy(&raw).into_owned();
+        // 模型不会在 oldText 里带上不可见的 BOM，先拆掉再比对。
+        let (bom, content) = edit_diff::split_bom(&raw_text);
+        let normalized = edit_diff::normalize_to_lf(content);
+        let applied = edit_diff::apply_edits_to_normalized(&normalized, edits, &display)?;
+        // 先算 diff 再写盘：写完之后再算失败就改不回去了。
+        let details = edit_diff::generate_edit_diff(
+            &display,
+            &applied.base_content,
+            &applied.new_content,
+            &applied.replacements,
+        );
+        // 没有 CR 时原文等于归一化文本，直接写归一化结果。
+        let final_content = if content == normalized {
+            applied.new_content
+        } else {
+            edit_diff::apply_replacements_to_original(content, &applied.replacements)
+        };
+        fs::write(&resolved, format!("{bom}{final_content}"))?;
+        Ok(EditResult {
+            content: format!(
+                "Successfully replaced {} block(s) in {display}.",
+                edits.len()
+            ),
+            details,
+        })
+    }
+
     pub(super) fn write(&self, path: &Path, content: &str) -> io::Result<WriteResult> {
         let resolved = self.resolve(path)?;
         if content.len() as u64 > MAX_FILE || content.contains('\0') {
@@ -282,6 +323,42 @@ impl Workspace {
         }
         Ok(SearchResult { matches, truncated })
     }
+}
+
+/// 读权限加写权限，语义同 `access(2)`：可写的目录也算通过，到读取时才报 EISDIR。
+#[cfg(unix)]
+fn access_for_edit(path: &Path) -> io::Result<()> {
+    rustix::fs::access(
+        path,
+        rustix::fs::Access::READ_OK | rustix::fs::Access::WRITE_OK,
+    )
+    .map_err(|error| io::Error::from_raw_os_error(error.raw_os_error()))
+}
+
+#[cfg(not(unix))]
+fn access_for_edit(path: &Path) -> io::Result<()> {
+    let meta = fs::metadata(path)?;
+    if meta.permissions().readonly() {
+        return Err(Error::new(ErrorKind::PermissionDenied, "read-only"));
+    }
+    Ok(())
+}
+
+fn edit_access_error(path: &str, error: io::Error) -> Error {
+    let code = match error.kind() {
+        ErrorKind::NotFound => "ENOENT",
+        ErrorKind::PermissionDenied => "EACCES",
+        _ => {
+            return Error::new(
+                error.kind(),
+                format!("Could not edit file: {path}. {error}."),
+            );
+        }
+    };
+    Error::new(
+        error.kind(),
+        format!("Could not edit file: {path}. Error code: {code}."),
+    )
 }
 
 fn read_file(path: &Path) -> io::Result<Vec<u8>> {

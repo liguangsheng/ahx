@@ -12,16 +12,98 @@ fn registry(root: &std::path::Path) -> ToolRegistry {
 }
 
 #[test]
-fn plugin_offers_four_tools_named_like_pi() {
+fn plugin_offers_five_tools_named_like_pi() {
     let root = tempdir().unwrap();
     let registry = registry(root.path());
-    assert_eq!(registry.names(), ["ls", "read", "grep", "write"]);
+    assert_eq!(registry.names(), ["ls", "read", "grep", "write", "edit"]);
     let offered: Vec<_> = registry
         .definitions()
         .iter()
         .map(|def| def.name.as_str())
         .collect();
-    assert_eq!(offered, ["ls", "read", "grep", "write"]);
+    assert_eq!(offered, ["ls", "read", "grep", "write", "edit"]);
+}
+
+/// 期望值来自 Pi 1.9.0 的 edit 工具（`tests/fixtures/pi_edit.json`，由 Node 生成）。
+#[tokio::test]
+async fn edit_matches_pi_fixture() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/pi_edit.json")).unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    assert!(cases.len() > 40);
+
+    let definition = fixture["schema"].clone();
+    let schema_root = tempdir().unwrap();
+    let schema_registry = registry(schema_root.path());
+    let actual = schema_registry
+        .definitions()
+        .iter()
+        .find(|def| def.name == "edit")
+        .unwrap();
+    assert_eq!(
+        serde_json::json!({
+            "name": actual.name,
+            "description": actual.description,
+            "parameters": actual.parameters,
+        }),
+        definition,
+        "edit 的 schema 与 Pi 不一致"
+    );
+
+    let mut failures = Vec::new();
+
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let root = tempdir().unwrap();
+        for (file, text) in case["files"].as_object().unwrap() {
+            let path = root.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text.as_str().unwrap()).unwrap();
+        }
+        let result = registry(root.path())
+            .get("edit")
+            .unwrap()
+            .execute(case["input"].clone(), context())
+            .await;
+
+        match (&result, case.get("error")) {
+            (Err(error), Some(expected)) => {
+                if error.to_string() != expected.as_str().unwrap() {
+                    failures.push(format!(
+                        "{name}: 报错不符\n  Pi:  {expected}\n  ahx: {error}"
+                    ));
+                }
+            }
+            (Ok(output), None) => {
+                if output.content != case["content"].as_str().unwrap() {
+                    failures.push(format!(
+                        "{name}: 结果文本不符\n  Pi:  {}\n  ahx: {}",
+                        case["content"], output.content
+                    ));
+                }
+                if output.details.as_ref() != case.get("details") {
+                    failures.push(format!(
+                        "{name}: details 不符\n  Pi:  {}\n  ahx: {}",
+                        case["details"],
+                        output.details.clone().unwrap_or_default()
+                    ));
+                }
+            }
+            _ => failures.push(format!("{name}: 成功与失败不一致：{result:?}")),
+        }
+
+        for (file, expected) in case["after"].as_object().unwrap() {
+            let actual = std::fs::read(root.path().join(file)).unwrap();
+            let expected = expected.as_str().unwrap().as_bytes();
+            if actual != expected {
+                failures.push(format!(
+                    "{name}: {file} 字节不符\n  Pi:  {expected:?}\n  ahx: {actual:?}"
+                ));
+            }
+        }
+    }
+
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 #[tokio::test]

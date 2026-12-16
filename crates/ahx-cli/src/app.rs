@@ -53,6 +53,8 @@ pub(crate) struct UiLine {
     pub(crate) text: String,
     pub(crate) arrived: Duration,
     pub(crate) tool_id: Option<String>,
+    /// 工具结果的结构化数据；expand 时用它显示带颜色的 diff。
+    pub(crate) details: Option<serde_json::Value>,
     pub(crate) rendered: Option<RenderCache>,
 }
 
@@ -292,6 +294,7 @@ impl App {
             text,
             arrived: self.motion.now,
             tool_id: None,
+            details: None,
             rendered: None,
         });
         index

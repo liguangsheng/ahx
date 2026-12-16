@@ -70,6 +70,8 @@ version = "0.1.0"
 dependencies = [
  "ahx-core",
  "dirs",
+ "icu_normalizer",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

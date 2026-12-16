@@ -17,11 +17,11 @@ cargo run --release -- \
 cargo run -- --base-url http://127.0.0.1:8000/v1 --model local-model
 ```
 
-工作区文件插件提供 `ls`、`read`、`grep`、`write`。默认只声明 `read`、`ls`、`grep`；要启用 `write`，通过工具选择指定它：
+工作区文件插件提供 `ls`、`read`、`grep`、`write`、`edit`。默认只声明 `read`、`ls`、`grep`；要启用 `write` 或 `edit`，通过工具选择指定它：
 
 ```sh
 ahx --tools '+write'       # 在默认选择上加入 write
-ahx --tools read,write     # 白名单选择
+ahx --tools read,write,edit # 白名单选择
 ```
 
 工具选择规则同 Pi：
@@ -37,7 +37,7 @@ ahx --no-tools --tools +read  # 默认选择变为空，--tools 照常生效
 - `--tools` 里的名字不能和 `+名字` / `-名字` 混用；`+` / `-` 条目只接受确切名字，不接受模式。
 - `--exclude-tools` 没有增删语义，带 `+` / `-` 前缀的条目直接报错。
 - 求值顺序：默认选择（`default_tools` 或内置默认）→ `--tools` → `--exclude-tools`。`--no-tools` 只清空默认选择，之后的 `--tools` 仍生效。
-- `write` 是否可用只由最终工具选择决定。未选择的工具不会声明给模型；即使模型直接调用，也按未知工具拒绝。
+- `write` 与 `edit` 是否可用只由最终工具选择决定。未选择的工具不会声明给模型；即使模型直接调用，也按未知工具拒绝。
 - 旧设置键 `allow_write` 与环境变量 `AHX_ALLOW_WRITE` 会启动时报错，并提示改用 `default_tools` 或 `--tools`。
 - 未知的确切名字在启动时报错并指出名字，`--tools`、`--exclude-tools`、`default_tools` 都检查；Pi 是静默忽略。模式不匹配任何工具不算错。
 - 不提供 Pi 的 `--no-builtin-tools` 和短参数 `-xt`、`-nt`。
@@ -292,6 +292,8 @@ plugins/ahx-workspace 工作区文件插件
 工作区路径仅作为相对路径的解析基准；文件工具使用普通文件系统，绝对路径和 `~/` 路径也可用。它不构成访问隔离边界。
 
 `read` 的参数和输出与 Pi 对齐：`offset` 从 1 起，`limit` 按行选择；默认最多 2000 行或 50KB，超限时只返回完整行并在文本末尾给出续读 offset，截断信息放在 `details.truncation`。图片文件返回明确的不支持错误。
+
+`edit` 同 Pi：`edits` 里每段 `oldText` 在原文中恰好出现一次且互不重叠，精确匹配失败时按 Pi 的规则宽松匹配；保留 BOM 与未触碰行的换行风格，成功文本为 `Successfully replaced N block(s) in <path>.`，`details` 带 `diff`、`patch` 与 `firstChangedLine`，`Ctrl-O` 展开卡片时按行上色。
 
 依赖单向流动：`ahx-cli` 通过 `ahx-host` 获取组装好的 Agent、模型目录和结构化提示词来源；`ahx-host` 依赖 `ahx-core` 并显式注册 adapter 与插件，不依赖终端或界面库。新增打印 / JSON 前端可复用宿主入口，不需要引入 ratatui 或 crossterm。
 

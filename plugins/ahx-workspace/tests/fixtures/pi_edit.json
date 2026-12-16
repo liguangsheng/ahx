@@ -1,0 +1,1097 @@
+{
+  "source": "pi 1.9.0 dist/core/tools/edit.js",
+  "schema": {
+    "name": "edit",
+    "description": "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "path",
+        "edits"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Path to the file to edit (relative or absolute)"
+        },
+        "edits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "oldText",
+              "newText"
+            ],
+            "properties": {
+              "oldText": {
+                "type": "string",
+                "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+              },
+              "newText": {
+                "type": "string",
+                "description": "Replacement text for this targeted edit."
+              }
+            }
+          },
+          "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "basic",
+      "files": {
+        "f.txt": "alpha\nbeta\ngamma\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "beta",
+            "newText": "BETA"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": " 1 alpha\n-2 beta\n+2 BETA\n 3 gamma",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n alpha\n-beta\n+BETA\n gamma\n",
+        "firstChangedLine": 2
+      },
+      "after": {
+        "f.txt": "alpha\nBETA\ngamma\n"
+      }
+    },
+    {
+      "name": "not_found_single",
+      "files": {
+        "f.txt": "alpha\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "x",
+            "newText": "y"
+          }
+        ]
+      },
+      "error": "Could not find the exact text in f.txt. The old text must match exactly including all whitespace and newlines.",
+      "after": {
+        "f.txt": "alpha\n"
+      }
+    },
+    {
+      "name": "not_found_multi",
+      "files": {
+        "f.txt": "alpha\nbeta\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "alpha",
+            "newText": "A"
+          },
+          {
+            "oldText": "zzz",
+            "newText": "Z"
+          }
+        ]
+      },
+      "error": "Could not find edits[1] in f.txt. The oldText must match exactly including all whitespace and newlines.",
+      "after": {
+        "f.txt": "alpha\nbeta\n"
+      }
+    },
+    {
+      "name": "duplicate_single",
+      "files": {
+        "f.txt": "x x\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "x",
+            "newText": "y"
+          }
+        ]
+      },
+      "error": "Found 2 occurrences of the text in f.txt. The text must be unique. Please provide more context to make it unique.",
+      "after": {
+        "f.txt": "x x\n"
+      }
+    },
+    {
+      "name": "duplicate_multi",
+      "files": {
+        "f.txt": "a\nb b\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "a",
+            "newText": "A"
+          },
+          {
+            "oldText": "b",
+            "newText": "B"
+          }
+        ]
+      },
+      "error": "Found 2 occurrences of edits[1] in f.txt. Each oldText must be unique. Please provide more context to make it unique.",
+      "after": {
+        "f.txt": "a\nb b\n"
+      }
+    },
+    {
+      "name": "duplicate_after_normalization",
+      "files": {
+        "f.txt": "foo \nfoo\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "foo \n",
+            "newText": "bar\n"
+          }
+        ]
+      },
+      "error": "Found 2 occurrences of the text in f.txt. The text must be unique. Please provide more context to make it unique.",
+      "after": {
+        "f.txt": "foo \nfoo\n"
+      }
+    },
+    {
+      "name": "whitespace_only_old_text",
+      "files": {
+        "f.txt": "😀  x\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "  ",
+            "newText": "_"
+          }
+        ]
+      },
+      "error": "Found 5 occurrences of the text in f.txt. The text must be unique. Please provide more context to make it unique.",
+      "after": {
+        "f.txt": "😀  x\n"
+      }
+    },
+    {
+      "name": "overlap",
+      "files": {
+        "f.txt": "abcdef\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "abc",
+            "newText": "A"
+          },
+          {
+            "oldText": "cde",
+            "newText": "E"
+          }
+        ]
+      },
+      "error": "edits[0] and edits[1] overlap in f.txt. Merge them into one edit or target disjoint regions.",
+      "after": {
+        "f.txt": "abcdef\n"
+      }
+    },
+    {
+      "name": "overlap_reversed",
+      "files": {
+        "f.txt": "abcdef\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "cde",
+            "newText": "E"
+          },
+          {
+            "oldText": "abc",
+            "newText": "A"
+          }
+        ]
+      },
+      "error": "edits[1] and edits[0] overlap in f.txt. Merge them into one edit or target disjoint regions.",
+      "after": {
+        "f.txt": "abcdef\n"
+      }
+    },
+    {
+      "name": "empty_old_single",
+      "files": {
+        "f.txt": "abc\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "",
+            "newText": "x"
+          }
+        ]
+      },
+      "error": "oldText must not be empty in f.txt.",
+      "after": {
+        "f.txt": "abc\n"
+      }
+    },
+    {
+      "name": "empty_old_multi",
+      "files": {
+        "f.txt": "abc\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "a",
+            "newText": "b"
+          },
+          {
+            "oldText": "",
+            "newText": "x"
+          }
+        ]
+      },
+      "error": "edits[1].oldText must not be empty in f.txt.",
+      "after": {
+        "f.txt": "abc\n"
+      }
+    },
+    {
+      "name": "no_change_single",
+      "files": {
+        "f.txt": "abc\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "abc",
+            "newText": "abc"
+          }
+        ]
+      },
+      "error": "No changes made to f.txt. The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected.",
+      "after": {
+        "f.txt": "abc\n"
+      }
+    },
+    {
+      "name": "no_change_multi",
+      "files": {
+        "f.txt": "a\nb\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "a",
+            "newText": "a"
+          },
+          {
+            "oldText": "b",
+            "newText": "b"
+          }
+        ]
+      },
+      "error": "No changes made to f.txt. The replacements produced identical content.",
+      "after": {
+        "f.txt": "a\nb\n"
+      }
+    },
+    {
+      "name": "fuzzy_trailing_space_and_dash",
+      "files": {
+        "f.txt": "hello—world  \nnext\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "hello-world\n",
+            "newText": "hi\n"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": "-1 hello—world  \n+1 hi\n 2 next",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n-hello—world  \n+hi\n next\n",
+        "firstChangedLine": 1
+      },
+      "after": {
+        "f.txt": "hi\nnext\n"
+      }
+    },
+    {
+      "name": "fuzzy_smart_quotes",
+      "files": {
+        "f.txt": "say “hi” and ‘bye’\nnext line\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "say \"hi\" and 'bye'",
+            "newText": "said hi"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": "-1 say “hi” and ‘bye’\n+1 said hi\n 2 next line",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n-say “hi” and ‘bye’\n+said hi\n next line\n",
+        "firstChangedLine": 1
+      },
+      "after": {
+        "f.txt": "said hi\nnext line\n"
+      }
+    },
+    {
+      "name": "fuzzy_keeps_untouched_lines",
+      "files": {
+        "f.txt": "keep  \nfix it—now\t\nalso keep \t\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "fix it-now",
+            "newText": "fixed"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": " 1 keep  \n-2 fix it—now\t\n+2 fixed\n 3 also keep \t",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n keep  \n-fix it—now\t\n+fixed\n also keep \t\n",
+        "firstChangedLine": 2
+      },
+      "after": {
+        "f.txt": "keep  \nfixed\nalso keep \t\n"
+      }
+    },
+    {
+      "name": "fuzzy_nfkc",
+      "files": {
+        "f.txt": "ｆｕｌｌ width\nrest\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "full width",
+            "newText": "half width"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": "-1 ｆｕｌｌ width\n+1 half width\n 2 rest",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n-ｆｕｌｌ width\n+half width\n rest\n",
+        "firstChangedLine": 1
+      },
+      "after": {
+        "f.txt": "half width\nrest\n"
+      }
+    },
+    {
+      "name": "fuzzy_mixed_with_exact",
+      "files": {
+        "f.txt": "alpha  \nbeta–gamma\ndelta\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "delta",
+            "newText": "DELTA"
+          },
+          {
+            "oldText": "beta-gamma",
+            "newText": "BG"
+          }
+        ]
+      },
+      "content": "Successfully replaced 2 block(s) in f.txt.",
+      "details": {
+        "diff": " 1 alpha  \n-2 beta–gamma\n-3 delta\n+2 BG\n+3 DELTA",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n alpha  \n-beta–gamma\n-delta\n+BG\n+DELTA\n",
+        "firstChangedLine": 2
+      },
+      "after": {
+        "f.txt": "alpha  \nBG\nDELTA\n"
+      }
+    },
+    {
+      "name": "crlf",
+      "files": {
+        "f.txt": "a\r\nb\r\nc\r\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "b\nc",
+            "newText": "B\nC"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": " 1 a\n-2 b\n-3 c\n+2 B\n+3 C",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n a\n-b\n-c\n+B\n+C\n",
+        "firstChangedLine": 2
+      },
+      "after": {
+        "f.txt": "a\r\nB\r\nC\r\n"
+      }
+    },
+    {
+      "name": "crlf_old_text",
+      "files": {
+        "f.txt": "a\r\nb\r\nc\r\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "b\r\nc",
+            "newText": "B\r\nC\r\nD"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": " 1 a\n-2 b\n-3 c\n+2 B\n+3 C\n+4 D",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,4 @@\n a\n-b\n-c\n+B\n+C\n+D\n",
+        "firstChangedLine": 2
+      },
+      "after": {
+        "f.txt": "a\r\nB\r\nC\r\nD\r\n"
+      }
+    },
+    {
+      "name": "mixed_line_endings",
+      "files": {
+        "f.txt": "one\r\ntwo\nthree\r\nfour\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "two",
+            "newText": "2\nII"
+          },
+          {
+            "oldText": "three",
+            "newText": "3\nIII"
+          }
+        ]
+      },
+      "content": "Successfully replaced 2 block(s) in f.txt.",
+      "details": {
+        "diff": " 1 one\n-2 two\n-3 three\n+2 2\n+3 II\n+4 3\n+5 III\n 4 four",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,4 +1,6 @@\n one\n-two\n-three\n+2\n+II\n+3\n+III\n four\n",
+        "firstChangedLine": 2
+      },
+      "after": {
+        "f.txt": "one\r\n2\nII\n3\r\nIII\r\nfour\n"
+      }
+    },
+    {
+      "name": "lone_cr",
+      "files": {
+        "f.txt": "a\rb\rc"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "b",
+            "newText": "B\nB"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": " 1 a\n-2 b\n+2 B\n+3 B\n 3 c",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,4 @@\n a\n-b\n+B\n+B\n c\n\\ No newline at end of file\n",
+        "firstChangedLine": 2
+      },
+      "after": {
+        "f.txt": "a\rB\rB\rc"
+      }
+    },
+    {
+      "name": "crlf_fuzzy",
+      "files": {
+        "f.txt": "x  \r\ny—z\r\nw\r\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "y-z",
+            "newText": "YZ"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": " 1 x  \n-2 y—z\n+2 YZ\n 3 w",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n x  \n-y—z\n+YZ\n w\n",
+        "firstChangedLine": 2
+      },
+      "after": {
+        "f.txt": "x  \r\nYZ\r\nw\r\n"
+      }
+    },
+    {
+      "name": "bom_crlf",
+      "files": {
+        "f.txt": "﻿a\r\nb\r\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "a\nb",
+            "newText": "A\nB"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": "-1 a\n-2 b\n+1 A\n+2 B",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n-a\n-b\n+A\n+B\n",
+        "firstChangedLine": 1
+      },
+      "after": {
+        "f.txt": "﻿A\r\nB\r\n"
+      }
+    },
+    {
+      "name": "bom_lf",
+      "files": {
+        "f.txt": "﻿first\nsecond\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "first",
+            "newText": "FIRST"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": "-1 first\n+1 FIRST\n 2 second",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n-first\n+FIRST\n second\n",
+        "firstChangedLine": 1
+      },
+      "after": {
+        "f.txt": "﻿FIRST\nsecond\n"
+      }
+    },
+    {
+      "name": "multi",
+      "files": {
+        "f.txt": "one\ntwo\nthree\nfour\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "one",
+            "newText": "ONE"
+          },
+          {
+            "oldText": "four",
+            "newText": "FOUR"
+          }
+        ]
+      },
+      "content": "Successfully replaced 2 block(s) in f.txt.",
+      "details": {
+        "diff": "-1 one\n+1 ONE\n 2 two\n 3 three\n-4 four\n+4 FOUR",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,4 +1,4 @@\n-one\n+ONE\n two\n three\n-four\n+FOUR\n",
+        "firstChangedLine": 1
+      },
+      "after": {
+        "f.txt": "ONE\ntwo\nthree\nFOUR\n"
+      }
+    },
+    {
+      "name": "same_line_edits",
+      "files": {
+        "f.txt": "foo bar baz\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "baz",
+            "newText": "Z"
+          },
+          {
+            "oldText": "foo",
+            "newText": "F"
+          }
+        ]
+      },
+      "content": "Successfully replaced 2 block(s) in f.txt.",
+      "details": {
+        "diff": "-1 foo bar baz\n+1 F bar Z",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-foo bar baz\n+F bar Z\n",
+        "firstChangedLine": 1
+      },
+      "after": {
+        "f.txt": "F bar Z\n"
+      }
+    },
+    {
+      "name": "far_apart",
+      "files": {
+        "f.txt": "line 001\nline 002\nline 003\nline 004\nline 005\nline 006\nline 007\nline 008\nline 009\nline 010\nline 011\nline 012\nline 013\nline 014\nline 015\nline 016\nline 017\nline 018\nline 019\nline 020\nline 021\nline 022\nline 023\nline 024\nline 025\nline 026\nline 027\nline 028\nline 029\nline 030\nline 031\nline 032\nline 033\nline 034\nline 035\nline 036\nline 037\nline 038\nline 039\nline 040\nline 041\nline 042\nline 043\nline 044\nline 045\nline 046\nline 047\nline 048\nline 049\nline 050\nline 051\nline 052\nline 053\nline 054\nline 055\nline 056\nline 057\nline 058\nline 059\nline 060\nline 061\nline 062\nline 063\nline 064\nline 065\nline 066\nline 067\nline 068\nline 069\nline 070\nline 071\nline 072\nline 073\nline 074\nline 075\nline 076\nline 077\nline 078\nline 079\nline 080\nline 081\nline 082\nline 083\nline 084\nline 085\nline 086\nline 087\nline 088\nline 089\nline 090\nline 091\nline 092\nline 093\nline 094\nline 095\nline 096\nline 097\nline 098\nline 099\nline 100\nline 101\nline 102\nline 103\nline 104\nline 105\nline 106\nline 107\nline 108\nline 109\nline 110\nline 111\nline 112\nline 113\nline 114\nline 115\nline 116\nline 117\nline 118\nline 119\nline 120\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "line 005",
+            "newText": "LINE 5"
+          },
+          {
+            "oldText": "line 110",
+            "newText": "LINE 110\nextra"
+          }
+        ]
+      },
+      "content": "Successfully replaced 2 block(s) in f.txt.",
+      "details": {
+        "diff": "   1 line 001\n   2 line 002\n   3 line 003\n   4 line 004\n-  5 line 005\n+  5 LINE 5\n   6 line 006\n   7 line 007\n   8 line 008\n   9 line 009\n     ...\n 106 line 106\n 107 line 107\n 108 line 108\n 109 line 109\n-110 line 110\n+110 LINE 110\n+111 extra\n 111 line 111\n 112 line 112\n 113 line 113\n 114 line 114\n     ...",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,9 +1,9 @@\n line 001\n line 002\n line 003\n line 004\n-line 005\n+LINE 5\n line 006\n line 007\n line 008\n line 009\n@@ -106,9 +106,10 @@\n line 106\n line 107\n line 108\n line 109\n-line 110\n+LINE 110\n+extra\n line 111\n line 112\n line 113\n line 114\n",
+        "firstChangedLine": 5
+      },
+      "after": {
+        "f.txt": "line 001\nline 002\nline 003\nline 004\nLINE 5\nline 006\nline 007\nline 008\nline 009\nline 010\nline 011\nline 012\nline 013\nline 014\nline 015\nline 016\nline 017\nline 018\nline 019\nline 020\nline 021\nline 022\nline 023\nline 024\nline 025\nline 026\nline 027\nline 028\nline 029\nline 030\nline 031\nline 032\nline 033\nline 034\nline 035\nline 036\nline 037\nline 038\nline 039\nline 040\nline 041\nline 042\nline 043\nline 044\nline 045\nline 046\nline 047\nline 048\nline 049\nline 050\nline 051\nline 052\nline 053\nline 054\nline 055\nline 056\nline 057\nline 058\nline 059\nline 060\nline 061\nline 062\nline 063\nline 064\nline 065\nline 066\nline 067\nline 068\nline 069\nline 070\nline 071\nline 072\nline 073\nline 074\nline 075\nline 076\nline 077\nline 078\nline 079\nline 080\nline 081\nline 082\nline 083\nline 084\nline 085\nline 086\nline 087\nline 088\nline 089\nline 090\nline 091\nline 092\nline 093\nline 094\nline 095\nline 096\nline 097\nline 098\nline 099\nline 100\nline 101\nline 102\nline 103\nline 104\nline 105\nline 106\nline 107\nline 108\nline 109\nLINE 110\nextra\nline 111\nline 112\nline 113\nline 114\nline 115\nline 116\nline 117\nline 118\nline 119\nline 120\n"
+      }
+    },
+    {
+      "name": "middle_of_long_file",
+      "files": {
+        "f.txt": "line 001\nline 002\nline 003\nline 004\nline 005\nline 006\nline 007\nline 008\nline 009\nline 010\nline 011\nline 012\nline 013\nline 014\nline 015\nline 016\nline 017\nline 018\nline 019\nline 020\nline 021\nline 022\nline 023\nline 024\nline 025\nline 026\nline 027\nline 028\nline 029\nline 030\nline 031\nline 032\nline 033\nline 034\nline 035\nline 036\nline 037\nline 038\nline 039\nline 040\nline 041\nline 042\nline 043\nline 044\nline 045\nline 046\nline 047\nline 048\nline 049\nline 050\nline 051\nline 052\nline 053\nline 054\nline 055\nline 056\nline 057\nline 058\nline 059\nline 060\nline 061\nline 062\nline 063\nline 064\nline 065\nline 066\nline 067\nline 068\nline 069\nline 070\nline 071\nline 072\nline 073\nline 074\nline 075\nline 076\nline 077\nline 078\nline 079\nline 080\nline 081\nline 082\nline 083\nline 084\nline 085\nline 086\nline 087\nline 088\nline 089\nline 090\nline 091\nline 092\nline 093\nline 094\nline 095\nline 096\nline 097\nline 098\nline 099\nline 100\nline 101\nline 102\nline 103\nline 104\nline 105\nline 106\nline 107\nline 108\nline 109\nline 110\nline 111\nline 112\nline 113\nline 114\nline 115\nline 116\nline 117\nline 118\nline 119\nline 120\nline 121\nline 122\nline 123\nline 124\nline 125\nline 126\nline 127\nline 128\nline 129\nline 130\nline 131\nline 132\nline 133\nline 134\nline 135\nline 136\nline 137\nline 138\nline 139\nline 140\nline 141\nline 142\nline 143\nline 144\nline 145\nline 146\nline 147\nline 148\nline 149\nline 150\nline 151\nline 152\nline 153\nline 154\nline 155\nline 156\nline 157\nline 158\nline 159\nline 160\nline 161\nline 162\nline 163\nline 164\nline 165\nline 166\nline 167\nline 168\nline 169\nline 170\nline 171\nline 172\nline 173\nline 174\nline 175\nline 176\nline 177\nline 178\nline 179\nline 180\nline 181\nline 182\nline 183\nline 184\nline 185\nline 186\nline 187\nline 188\nline 189\nline 190\nline 191\nline 192\nline 193\nline 194\nline 195\nline 196\nline 197\nline 198\nline 199\nline 200\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "line 100\n",
+            "newText": ""
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": "     ...\n  96 line 096\n  97 line 097\n  98 line 098\n  99 line 099\n-100 line 100\n 101 line 101\n 102 line 102\n 103 line 103\n 104 line 104\n     ...",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -96,9 +96,8 @@\n line 096\n line 097\n line 098\n line 099\n-line 100\n line 101\n line 102\n line 103\n line 104\n",
+        "firstChangedLine": 100
+      },
+      "after": {
+        "f.txt": "line 001\nline 002\nline 003\nline 004\nline 005\nline 006\nline 007\nline 008\nline 009\nline 010\nline 011\nline 012\nline 013\nline 014\nline 015\nline 016\nline 017\nline 018\nline 019\nline 020\nline 021\nline 022\nline 023\nline 024\nline 025\nline 026\nline 027\nline 028\nline 029\nline 030\nline 031\nline 032\nline 033\nline 034\nline 035\nline 036\nline 037\nline 038\nline 039\nline 040\nline 041\nline 042\nline 043\nline 044\nline 045\nline 046\nline 047\nline 048\nline 049\nline 050\nline 051\nline 052\nline 053\nline 054\nline 055\nline 056\nline 057\nline 058\nline 059\nline 060\nline 061\nline 062\nline 063\nline 064\nline 065\nline 066\nline 067\nline 068\nline 069\nline 070\nline 071\nline 072\nline 073\nline 074\nline 075\nline 076\nline 077\nline 078\nline 079\nline 080\nline 081\nline 082\nline 083\nline 084\nline 085\nline 086\nline 087\nline 088\nline 089\nline 090\nline 091\nline 092\nline 093\nline 094\nline 095\nline 096\nline 097\nline 098\nline 099\nline 101\nline 102\nline 103\nline 104\nline 105\nline 106\nline 107\nline 108\nline 109\nline 110\nline 111\nline 112\nline 113\nline 114\nline 115\nline 116\nline 117\nline 118\nline 119\nline 120\nline 121\nline 122\nline 123\nline 124\nline 125\nline 126\nline 127\nline 128\nline 129\nline 130\nline 131\nline 132\nline 133\nline 134\nline 135\nline 136\nline 137\nline 138\nline 139\nline 140\nline 141\nline 142\nline 143\nline 144\nline 145\nline 146\nline 147\nline 148\nline 149\nline 150\nline 151\nline 152\nline 153\nline 154\nline 155\nline 156\nline 157\nline 158\nline 159\nline 160\nline 161\nline 162\nline 163\nline 164\nline 165\nline 166\nline 167\nline 168\nline 169\nline 170\nline 171\nline 172\nline 173\nline 174\nline 175\nline 176\nline 177\nline 178\nline 179\nline 180\nline 181\nline 182\nline 183\nline 184\nline 185\nline 186\nline 187\nline 188\nline 189\nline 190\nline 191\nline 192\nline 193\nline 194\nline 195\nline 196\nline 197\nline 198\nline 199\nline 200\n"
+      }
+    },
+    {
+      "name": "near_windows_merge",
+      "files": {
+        "f.txt": "line 001\nline 002\nline 003\nline 004\nline 005\nline 006\nline 007\nline 008\nline 009\nline 010\nline 011\nline 012\nline 013\nline 014\nline 015\nline 016\nline 017\nline 018\nline 019\nline 020\nline 021\nline 022\nline 023\nline 024\nline 025\nline 026\nline 027\nline 028\nline 029\nline 030\nline 031\nline 032\nline 033\nline 034\nline 035\nline 036\nline 037\nline 038\nline 039\nline 040\nline 041\nline 042\nline 043\nline 044\nline 045\nline 046\nline 047\nline 048\nline 049\nline 050\nline 051\nline 052\nline 053\nline 054\nline 055\nline 056\nline 057\nline 058\nline 059\nline 060\nline 061\nline 062\nline 063\nline 064\nline 065\nline 066\nline 067\nline 068\nline 069\nline 070\nline 071\nline 072\nline 073\nline 074\nline 075\nline 076\nline 077\nline 078\nline 079\nline 080\nline 081\nline 082\nline 083\nline 084\nline 085\nline 086\nline 087\nline 088\nline 089\nline 090\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "line 010",
+            "newText": "TEN"
+          },
+          {
+            "oldText": "line 060",
+            "newText": "SIXTY"
+          }
+        ]
+      },
+      "content": "Successfully replaced 2 block(s) in f.txt.",
+      "details": {
+        "diff": "    ...\n  6 line 006\n  7 line 007\n  8 line 008\n  9 line 009\n-10 line 010\n+10 TEN\n 11 line 011\n 12 line 012\n 13 line 013\n 14 line 014\n    ...\n 56 line 056\n 57 line 057\n 58 line 058\n 59 line 059\n-60 line 060\n+60 SIXTY\n 61 line 061\n 62 line 062\n 63 line 063\n 64 line 064\n    ...",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -6,9 +6,9 @@\n line 006\n line 007\n line 008\n line 009\n-line 010\n+TEN\n line 011\n line 012\n line 013\n line 014\n@@ -56,9 +56,9 @@\n line 056\n line 057\n line 058\n line 059\n-line 060\n+SIXTY\n line 061\n line 062\n line 063\n line 064\n",
+        "firstChangedLine": 10
+      },
+      "after": {
+        "f.txt": "line 001\nline 002\nline 003\nline 004\nline 005\nline 006\nline 007\nline 008\nline 009\nTEN\nline 011\nline 012\nline 013\nline 014\nline 015\nline 016\nline 017\nline 018\nline 019\nline 020\nline 021\nline 022\nline 023\nline 024\nline 025\nline 026\nline 027\nline 028\nline 029\nline 030\nline 031\nline 032\nline 033\nline 034\nline 035\nline 036\nline 037\nline 038\nline 039\nline 040\nline 041\nline 042\nline 043\nline 044\nline 045\nline 046\nline 047\nline 048\nline 049\nline 050\nline 051\nline 052\nline 053\nline 054\nline 055\nline 056\nline 057\nline 058\nline 059\nSIXTY\nline 061\nline 062\nline 063\nline 064\nline 065\nline 066\nline 067\nline 068\nline 069\nline 070\nline 071\nline 072\nline 073\nline 074\nline 075\nline 076\nline 077\nline 078\nline 079\nline 080\nline 081\nline 082\nline 083\nline 084\nline 085\nline 086\nline 087\nline 088\nline 089\nline 090\n"
+      }
+    },
+    {
+      "name": "delete_lines",
+      "files": {
+        "f.txt": "a\nb\nc\nd\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "b\nc\n",
+            "newText": ""
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": " 1 a\n-2 b\n-3 c\n 4 d",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,4 +1,2 @@\n a\n-b\n-c\n d\n",
+        "firstChangedLine": 2
+      },
+      "after": {
+        "f.txt": "a\nd\n"
+      }
+    },
+    {
+      "name": "delete_everything",
+      "files": {
+        "f.txt": "only\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "only\n",
+            "newText": ""
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": "-1 only",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +0,0 @@\n-only\n",
+        "firstChangedLine": 1
+      },
+      "after": {
+        "f.txt": ""
+      }
+    },
+    {
+      "name": "append_without_trailing_newline",
+      "files": {
+        "f.txt": "a\nb"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "b",
+            "newText": "b\nc"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": " 1 a\n-2 b\n+2 b\n+3 c",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,3 @@\n a\n-b\n\\ No newline at end of file\n+b\n+c\n\\ No newline at end of file\n",
+        "firstChangedLine": 2
+      },
+      "after": {
+        "f.txt": "a\nb\nc"
+      }
+    },
+    {
+      "name": "add_trailing_newline",
+      "files": {
+        "f.txt": "a\nb"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "b",
+            "newText": "b\n"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": " 1 a\n-2 b\n+2 b",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+b\n",
+        "firstChangedLine": 2
+      },
+      "after": {
+        "f.txt": "a\nb\n"
+      }
+    },
+    {
+      "name": "unicode",
+      "files": {
+        "f.txt": "中文\n第二行\n尾\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "第二行",
+            "newText": "第2行"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": " 1 中文\n-2 第二行\n+2 第2行\n 3 尾",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n 中文\n-第二行\n+第2行\n 尾\n",
+        "firstChangedLine": 2
+      },
+      "after": {
+        "f.txt": "中文\n第2行\n尾\n"
+      }
+    },
+    {
+      "name": "emoji",
+      "files": {
+        "f.txt": "a😀b\nz\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "😀",
+            "newText": "😃😃"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": "-1 a😀b\n+1 a😃😃b\n 2 z",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n-a😀b\n+a😃😃b\n z\n",
+        "firstChangedLine": 1
+      },
+      "after": {
+        "f.txt": "a😃😃b\nz\n"
+      }
+    },
+    {
+      "name": "new_text_crlf_in_lf_file",
+      "files": {
+        "f.txt": "x\ny\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "x",
+            "newText": "X\r\nX2"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": "-1 x\n+1 X\n+2 X2\n 2 y",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,3 @@\n-x\n+X\n+X2\n y\n",
+        "firstChangedLine": 1
+      },
+      "after": {
+        "f.txt": "X\nX2\ny\n"
+      }
+    },
+    {
+      "name": "nested_path",
+      "files": {
+        "dir/sub/f.txt": "deep\n"
+      },
+      "input": {
+        "path": "dir/sub/f.txt",
+        "edits": [
+          {
+            "oldText": "deep",
+            "newText": "DEEP"
+          }
+        ]
+      },
+      "content": "Successfully replaced 1 block(s) in dir/sub/f.txt.",
+      "details": {
+        "diff": "-1 deep\n+1 DEEP",
+        "patch": "--- dir/sub/f.txt\n+++ dir/sub/f.txt\n@@ -1,1 +1,1 @@\n-deep\n+DEEP\n",
+        "firstChangedLine": 1
+      },
+      "after": {
+        "dir/sub/f.txt": "DEEP\n"
+      }
+    },
+    {
+      "name": "prepare_edits_json_string",
+      "files": {
+        "f.txt": "a\nb\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": "[{\"oldText\":\"a\",\"newText\":\"A\"}]"
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": "-1 a\n+1 A\n 2 b",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n-a\n+A\n b\n",
+        "firstChangedLine": 1
+      },
+      "after": {
+        "f.txt": "A\nb\n"
+      }
+    },
+    {
+      "name": "prepare_edits_json_object_string",
+      "files": {
+        "f.txt": "a\nb\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": "{\"oldText\":\"b\",\"newText\":\"B\"}"
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": " 1 a\n-2 b\n+2 B",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n",
+        "firstChangedLine": 2
+      },
+      "after": {
+        "f.txt": "a\nB\n"
+      }
+    },
+    {
+      "name": "prepare_single_edit_object",
+      "files": {
+        "f.txt": "a\nb\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": {
+          "oldText": "a",
+          "newText": "A"
+        }
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": "-1 a\n+1 A\n 2 b",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n-a\n+A\n b\n",
+        "firstChangedLine": 1
+      },
+      "after": {
+        "f.txt": "A\nb\n"
+      }
+    },
+    {
+      "name": "prepare_legacy_fields",
+      "files": {
+        "f.txt": "a\nb\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "oldText": "b",
+        "newText": "B"
+      },
+      "content": "Successfully replaced 1 block(s) in f.txt.",
+      "details": {
+        "diff": " 1 a\n-2 b\n+2 B",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n a\n-b\n+B\n",
+        "firstChangedLine": 2
+      },
+      "after": {
+        "f.txt": "a\nB\n"
+      }
+    },
+    {
+      "name": "prepare_legacy_with_edits",
+      "files": {
+        "f.txt": "a\nb\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": [
+          {
+            "oldText": "a",
+            "newText": "A"
+          }
+        ],
+        "oldText": "b",
+        "newText": "B"
+      },
+      "content": "Successfully replaced 2 block(s) in f.txt.",
+      "details": {
+        "diff": "-1 a\n-2 b\n+1 A\n+2 B",
+        "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n-a\n-b\n+A\n+B\n",
+        "firstChangedLine": 1
+      },
+      "after": {
+        "f.txt": "A\nB\n"
+      }
+    },
+    {
+      "name": "empty_edits",
+      "files": {
+        "f.txt": "a\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "edits": []
+      },
+      "error": "Edit tool input is invalid. edits must contain at least one replacement.",
+      "after": {
+        "f.txt": "a\n"
+      }
+    },
+    {
+      "name": "missing_file",
+      "files": {},
+      "input": {
+        "path": "nope.txt",
+        "edits": [
+          {
+            "oldText": "a",
+            "newText": "b"
+          }
+        ]
+      },
+      "error": "Could not edit file: nope.txt. Error code: ENOENT.",
+      "after": {}
+    },
+    {
+      "name": "directory",
+      "files": {
+        "folder/keep.txt": "x\n"
+      },
+      "input": {
+        "path": "folder",
+        "edits": [
+          {
+            "oldText": "a",
+            "newText": "b"
+          }
+        ]
+      },
+      "error": "EISDIR: illegal operation on a directory, read",
+      "after": {
+        "folder/keep.txt": "x\n"
+      }
+    }
+  ]
+}
