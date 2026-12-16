@@ -21,19 +21,35 @@ fn default_registry_declares_read_ls_grep_only() {
 }
 
 #[test]
-fn allow_write_and_tools_flags_reach_the_registry() {
-    let writable = Choice {
-        allow_write: true,
-        ..Choice::default()
-    };
-    assert_eq!(declared(&writable), ["grep", "ls", "read", "write"]);
+fn tool_selection_alone_controls_write() {
+    assert_eq!(declared(&Choice::default()), ["grep", "ls", "read"]);
 
     let only = vec!["read".to_owned()];
-    let read = Choice {
-        tools: Some(&only),
-        ..Choice::default()
-    };
-    assert_eq!(declared(&read), ["read"]);
+    assert_eq!(
+        declared(&Choice {
+            tools: Some(&only),
+            ..Choice::default()
+        }),
+        ["read"]
+    );
+
+    let writable = vec!["read".to_owned(), "write".to_owned()];
+    assert_eq!(
+        declared(&Choice {
+            tools: Some(&writable),
+            ..Choice::default()
+        }),
+        ["read", "write"]
+    );
+
+    let defaults = vec!["+write".to_owned()];
+    assert_eq!(
+        declared(&Choice {
+            default_tools: Some(&defaults),
+            ..Choice::default()
+        }),
+        ["grep", "ls", "read", "write"]
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let typo = vec!["nope".to_owned()];
@@ -47,11 +63,4 @@ fn allow_write_and_tools_flags_reach_the_registry() {
     .err()
     .unwrap();
     assert!(error.to_string().contains("'nope'"), "{error}");
-
-    let persistent = Choice {
-        tools: Some(&only),
-        write_by_default: true,
-        ..Choice::default()
-    };
-    assert_eq!(declared(&persistent), ["read"]);
 }

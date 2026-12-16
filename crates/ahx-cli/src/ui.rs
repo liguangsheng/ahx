@@ -65,7 +65,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
 fn top_bar(frame: &mut Frame, area: Rect, app: &App) {
     let fade = app.motion.reveal(std::time::Duration::ZERO, 0.6);
     let mut right = Vec::new();
-    if app.allow_write {
+    if app.write_enabled {
         right.extend([Span::styled("可写", bold(AMBER)), Span::raw("   ")]);
     }
     let (meter, meter_color) = if app.busy {

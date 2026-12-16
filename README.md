@@ -17,10 +17,11 @@ cargo run --release -- \
 cargo run -- --base-url http://127.0.0.1:8000/v1 --model local-model
 ```
 
-工作区工具与 Pi 同名：`ls`、`read`、`grep`、`write`。默认只声明 `read`、`ls`、`grep`，保持只读；Pi 默认全开，这里故意不同。明确需要写文件时才启用 `write`：
+工作区文件插件提供 `ls`、`read`、`grep`、`write`。默认只声明 `read`、`ls`、`grep`；要启用 `write`，通过工具选择指定它：
 
 ```sh
-cargo run -- --workspace ./sandbox --allow-write
+ahx --tools '+write'       # 在默认选择上加入 write
+ahx --tools read,write     # 白名单选择
 ```
 
 工具选择规则同 Pi：
@@ -35,12 +36,9 @@ ahx --no-tools --tools +read  # 默认选择变为空，--tools 照常生效
 
 - `--tools` 里的名字不能和 `+名字` / `-名字` 混用；`+` / `-` 条目只接受确切名字，不接受模式。
 - `--exclude-tools` 没有增删语义，带 `+` / `-` 前缀的条目直接报错。
-- 求值顺序：
-  1. 默认选择 = `default_tools` 的解析结果，没配则是内置默认；设置里的 `allow_write = true` 或环境变量 `AHX_ALLOW_WRITE` 再加上 `write`；给了 `--no-tools` 则整个清空。
-  2. `--tools`：增删条目改默认选择，白名单取代它，没给则沿用。
-  3. 命令行上显式的 `--allow-write` 加上 `write`。
-  4. 剔除 `--exclude-tools` 命中的，对两种写权限都生效。
-- 写权限按来源分层，与“命令行 > 环境变量 > settings”一致：常驻配置只是默认值，所以开了 `allow_write = true` 的人用 `ahx --tools read,ls,grep` 或 `ahx --no-tools` 仍然得到不含 `write` 的选择，`--tools -write` 也能去掉它；命令行上的 `--allow-write` 在 `--tools` 之后生效，`--allow-write --tools read` 得到 `read`、`write`。
+- 求值顺序：默认选择（`default_tools` 或内置默认）→ `--tools` → `--exclude-tools`。`--no-tools` 只清空默认选择，之后的 `--tools` 仍生效。
+- `write` 是否可用只由最终工具选择决定。未选择的工具不会声明给模型；即使模型直接调用，也按未知工具拒绝。
+- 旧设置键 `allow_write` 与环境变量 `AHX_ALLOW_WRITE` 会启动时报错，并提示改用 `default_tools` 或 `--tools`。
 - 未知的确切名字在启动时报错并指出名字，`--tools`、`--exclude-tools`、`default_tools` 都检查；Pi 是静默忽略。模式不匹配任何工具不算错。
 - 不提供 Pi 的 `--no-builtin-tools` 和短参数 `-xt`、`-nt`。
 
@@ -83,10 +81,8 @@ workspace = "~/Projects"
 max_tool_rounds = 8
 # 默认 thinking 档位：off、minimal、low、medium、high、xhigh、max
 # default_thinking_level = "medium"
-# 只把 write 加进默认工具选择；命令行的 --tools / --no-tools 会取代它
-allow_write = false
-# 对应 Pi 的 defaultTools，见下文
-# default_tools = ["-grep", "+write"]
+# 默认工具通过 default_tools 配置；例如只在默认选择上加入 write：
+# default_tools = ["+write"]
 no_motion = false
 
 [providers.hosted]
@@ -168,11 +164,11 @@ HTTP 429、500、502、503、504、520、524、525、网络错误、流中断和
 
 `default_tools` 对应 Pi 的 `defaultTools`，决定启动时的默认工具选择：
 
-- 普通名字（也可以是 `*` 模式）组成选择，取代内置默认 `read`、`ls`、`grep`；随后 `+名字` / `-名字` 按顺序增删，例如 `["ls", "+write"]` 得到 `ls`、`write`。
+- `default_tools` 的普通名字（也可以是 `*` 模式）组成选择，取代内置默认 `read`、`ls`、`grep`；随后 `+名字` / `-名字` 按顺序增删，例如 `["ls", "+write"]` 得到 `ls`、`write`。
 - 只有增删条目时在内置默认上修改，例如 `["-grep", "+write"]` 得到 `read`、`ls`、`write`。
 - 空列表 `[]` 表示全部禁用。
 - 未知的确切名字启动即报错；`+` / `-` 条目不接受模式。
-- `allow_write = true`（或 `AHX_ALLOW_WRITE`）在 `default_tools` 的结果上再加 `write`。命令行的 `--no-tools`、`--tools` 在这之后生效，可以清空、取代或增删这个默认选择。
+- 命令行的 `--no-tools` 清空默认选择；之后的 `--tools` 可以重新选择工具。
 
 配置优先级：
 
@@ -210,7 +206,7 @@ HTTP 429、500、502、503、504、520、524、525、网络错误、流中断和
 
 界面使用 `ratatui` + `ratatui-textarea`，极简深色风格，不依赖 Nerd Font。屏幕只有三段：
 
-- **顶栏**：左边 `ahx`，右边依次是可写标记（仅 `--allow-write` 时）、本轮耗时或累计 tokens、模型、当前 thinking 档位、状态点。状态点请求中转动，空闲时为绿色；上一轮被取消为琥珀色，失败为红色。
+- **顶栏**：左边 `ahx`，右边依次是可写标记（仅最终工具选择包含 `write` 时）、本轮耗时或累计 tokens、模型、当前 thinking 档位、状态点。状态点请求中转动，空闲时为绿色；上一轮被取消为琥珀色，失败为红色。
 - **对话**：每条消息是一张没有标题的卡片，只靠左侧色条区分：蓝色是你，绿色是回复，thinking 块为低亮文本，琥珀色是进行中的工具，紫色是系统消息，红色是错误。回答支持 Markdown、代码块和表格。工具调用压成一行（名称、关键参数、状态与耗时），`Ctrl-O` 展开参数与结果；`Ctrl-T` 显示或隐藏 thinking 块。宽屏上内容居中，最宽 112 列。
 - **输入框**：圆角边框，没有标题和占位说明。短暂提示嵌在底边右侧；向上翻看历史时右上角显示 `↓`。
 
@@ -293,6 +289,8 @@ crates/ahx-cli        命令行入口与 fullscreen ratatui 前端
 plugins/ahx-workspace 工作区文件插件
 ```
 
+工作区路径仅作为相对路径的解析基准；文件工具使用普通文件系统，绝对路径和 `~/` 路径也可用。它不构成访问隔离边界。
+
 依赖单向流动：`ahx-cli` 通过 `ahx-host` 获取组装好的 Agent、模型目录和结构化提示词来源；`ahx-host` 依赖 `ahx-core` 并显式注册 adapter 与插件，不依赖终端或界面库。新增打印 / JSON 前端可复用宿主入口，不需要引入 ratatui 或 crossterm。
 
 插件总是注册全部工具，宿主再用 `ToolRegistry::retain` 按名字保留子集；`names()` 列出注册过的全部工具名，供匹配和校验。未保留的工具不出现在 `definitions()` 里，`get()` 也取不到，模型调用时按未知工具处理。
@@ -324,10 +322,11 @@ registry.register_plugin(MyPlugin)?;
 
 ## 安全边界
 
-- 工作区路径通过 `cap-std::fs::Dir` 访问；工具不使用进程当前目录做 I/O。
-- 绝对路径、`..`、符号链接、`.git`、`.pi`、`.ahx` 和 `.env*` 被拒绝或隐藏。`.ahx` 里是项目提示词，模型不能读写它，避免改写下一次会话的指令。
-- 读取、搜索、写入都有大小和数量上限；写入通过目录内临时文件完整写入后替换。
-- 内置默认只选 `read`、`ls`、`grep`。`write` 只有被明确选中才声明：设置里的 `allow_write = true` / `AHX_ALLOW_WRITE`（只改默认选择，显式的 `--tools`、`--no-tools` 会取代它）、`default_tools`、`--tools` 里的 `+write` 或含 `write` 的白名单、命令行上的 `--allow-write`；`--exclude-tools write` 优先于上述所有方式。未选中的工具模型根本看不到；即使模型直接调用，也按未知工具拒绝。顶栏的“可写”按最终选择里有没有 `write` 显示。
+ahx 与 Pi 一样没有内置沙箱或逐次操作审批。工具以当前操作系统用户的权限运行；工作区只决定相对路径的解析基准，不限制文件工具能访问的路径。绝对路径、`~/` 路径和符号链接均可访问。项目文件信任只控制提示词资源是否加载，不构成文件访问边界。
+
+- `--tools`、`default_tools` 与 `--exclude-tools` 只决定模型能调用哪些工具，不限制已启用工具的文件系统访问能力，也不会回滚外部副作用。需要隔离时使用操作系统权限、容器或其他沙箱。
+- `write` 只有在最终工具选择中才可用；未选择的工具不会声明给模型，直接调用会作为未知工具拒绝。
+- 文件工具仍有各自的输入、输出和搜索数量限制；它们不是安全边界。
 - 工具名写错在启动时报错退出，不会静默地少开或多开工具。
 - 模型返回的工具参数必须是对象；未知工具、失败和非法参数都会作为 tool 消息交回模型。工具结果是面向模型的纯文本；可选结构化 `details` 保存在工具结果日志并交给界面，不进入模型上下文，失败时模型收到错误文本。
 - 会话消息和工具结果通过只追加事件写入日志；按 Esc 会请求取消，已写入的消息不回滚。下一轮上下文投影跳过出错或中断的 assistant，并为悬空工具调用补一条错误结果。已开始的阻塞操作无法中途打断；已经发生的写入等外部副作用不回滚。`/clear` 清空日志。

@@ -42,8 +42,6 @@ pub struct StartupOptions {
     pub trust_project_files: Option<bool>,
     pub temperature: Option<f32>,
     pub thinking_level: Option<ahx_core::ThinkingLevel>,
-    pub allow_write_by_default: Option<bool>,
-    pub allow_write: bool,
     pub tools: Option<String>,
     pub exclude_tools: Option<String>,
     pub no_tools: bool,
@@ -101,7 +99,6 @@ pub async fn prepare(
         timeout_seconds: options.timeout_seconds,
         temperature: options.temperature,
         thinking_level: options.thinking_level,
-        allow_write: options.allow_write_by_default,
         no_motion: options.no_motion,
     })?;
     let tuning = Tuning {
@@ -124,8 +121,6 @@ pub async fn prepare(
         tools: selected_tools.as_deref(),
         exclude: &excluded_tools,
         no_tools: options.no_tools,
-        write_by_default: config.allow_write,
-        allow_write: options.allow_write,
     };
     let (registry, workspace) = registry(&config.workspace, &choice)?;
 

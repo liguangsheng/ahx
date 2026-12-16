@@ -164,7 +164,7 @@ pub(crate) struct App {
     pub(crate) current_model: Option<usize>,
     pub(crate) picker: Option<Picker>,
     pub(crate) completion: Option<Completion>,
-    pub(crate) allow_write: bool,
+    pub(crate) write_enabled: bool,
     pub(crate) motion: Motion,
     pub(crate) help_opened: Duration,
     pub(crate) turn_started: Option<Duration>,
@@ -186,7 +186,7 @@ impl App {
             .iter()
             .map(|p| format!("{} · {}", p.name, p.version))
             .collect();
-        let allow_write = agent.tools().get("write").is_some();
+        let write_enabled = agent.tools().get("write").is_some();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         Self {
             agent: Arc::new(Mutex::new(agent)),
@@ -215,7 +215,7 @@ impl App {
             current_model: None,
             picker: None,
             completion: None,
-            allow_write,
+            write_enabled,
             motion: Motion::new(reduced_motion),
             help_opened: Duration::ZERO,
             turn_started: None,

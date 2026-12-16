@@ -1,7 +1,9 @@
-use cap_std::{ambient_authority, fs::Dir};
-use cap_tempfile::TempFile;
-use std::io::{self, Error, ErrorKind, Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::{
+    fs::{self, File},
+    io::{self, Error, ErrorKind, Read},
+    path::{Component, Path, PathBuf},
+};
+use url::Url;
 
 const MAX_FILE: u64 = 1024 * 1024;
 const PAGE: usize = 16_384;
@@ -37,61 +39,36 @@ pub(super) struct WriteResult {
 }
 
 pub(super) struct Workspace {
-    dir: Dir,
     root: PathBuf,
+    home: Option<PathBuf>,
 }
 
 impl Workspace {
     pub(super) fn open(root: &Path) -> io::Result<Self> {
         let root = root.canonicalize()?;
-        let dir = Dir::open_ambient_dir(&root, ambient_authority())?;
-        Ok(Self { dir, root })
+        Ok(Self {
+            root,
+            home: dirs::home_dir(),
+        })
     }
 
     pub(super) fn root(&self) -> &Path {
         &self.root
     }
 
-    // 路径策略与目录句柄配合：不跟随链接，实际 I/O 也不依赖进程当前目录。
-    fn check(&self, path: &Path) -> io::Result<()> {
-        if path.as_os_str().is_empty() {
-            return Err(Error::new(ErrorKind::InvalidInput, "empty path"));
-        }
-        let mut current = PathBuf::new();
-        for component in path.components() {
-            match component {
-                Component::CurDir => continue,
-                Component::Normal(name) if !excluded(Path::new(name)) => current.push(name),
-                _ => {
-                    return Err(Error::new(
-                        ErrorKind::PermissionDenied,
-                        "restricted workspace path",
-                    ));
-                }
-            }
-            match self.dir.symlink_metadata(&current) {
-                Ok(meta) if meta.is_symlink() => {
-                    return Err(Error::new(
-                        ErrorKind::PermissionDenied,
-                        "symlink not allowed",
-                    ));
-                }
-                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-                _ => {}
-            }
-        }
-        Ok(())
+    fn resolve(&self, path: &Path) -> io::Result<PathBuf> {
+        resolve_path(path, &self.root, self.home.as_deref())
     }
 
     pub(super) fn list(&self, path: &Path) -> io::Result<ListResult> {
-        self.check(path)?;
+        let resolved = self.resolve(path)?;
         let mut entries = Vec::new();
         let mut truncated = false;
-        for entry in self.dir.read_dir(path)? {
+        for entry in fs::read_dir(resolved)? {
             let entry = entry?;
             let name = entry.file_name();
             let kind = entry.file_type()?;
-            if excluded(Path::new(&name)) || !(kind.is_dir() || kind.is_file()) {
+            if !(kind.is_dir() || kind.is_file()) {
                 continue;
             }
             if entries.len() == 256 {
@@ -110,7 +87,7 @@ impl Workspace {
     }
 
     fn text(&self, path: &Path) -> io::Result<String> {
-        let meta = self.dir.symlink_metadata(path)?;
+        let meta = fs::metadata(path)?;
         if !meta.is_file() || meta.len() > MAX_FILE {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
@@ -118,8 +95,7 @@ impl Workspace {
             ));
         }
         let mut text = String::new();
-        self.dir
-            .open(path)?
+        File::open(path)?
             .take(MAX_FILE + 1)
             .read_to_string(&mut text)?;
         if text.len() as u64 > MAX_FILE || text.contains('\0') {
@@ -132,8 +108,8 @@ impl Workspace {
     }
 
     pub(super) fn read(&self, path: &Path, offset: usize) -> io::Result<ReadResult> {
-        self.check(path)?;
-        let text = self.text(path)?;
+        let resolved = self.resolve(path)?;
+        let text = self.text(&resolved)?;
         let total_chars = text.chars().count();
         let mut chars = text.chars().skip(offset);
         let content: String = chars.by_ref().take(PAGE).collect();
@@ -148,40 +124,17 @@ impl Workspace {
     }
 
     pub(super) fn write(&self, path: &Path, content: &str) -> io::Result<WriteResult> {
-        self.check(path)?;
-        let name = path.file_name().ok_or(ErrorKind::InvalidInput)?;
+        let resolved = self.resolve(path)?;
         if content.len() as u64 > MAX_FILE || content.contains('\0') {
             return Err(Error::new(
                 ErrorKind::InvalidInput,
                 "expected text up to 1 MiB",
             ));
         }
-        let parent = match path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            Some(parent) => {
-                self.dir.create_dir_all(parent)?;
-                self.dir.open_dir(parent)?
-            }
-            None => self.dir.try_clone()?,
-        };
-        let mut file = TempFile::new(&parent)?;
-        match parent.symlink_metadata(name) {
-            Ok(meta) if meta.is_file() && !meta.permissions().readonly() => {
-                file.as_file().set_permissions(meta.permissions())?;
-            }
-            Ok(_) => {
-                return Err(Error::new(
-                    ErrorKind::PermissionDenied,
-                    "expected a writable file",
-                ));
-            }
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-            Err(_) => {}
+        if let Some(parent) = resolved.parent() {
+            fs::create_dir_all(parent)?;
         }
-        file.write_all(content.as_bytes())?;
-        file.replace(name)?;
+        fs::write(&resolved, content)?;
         Ok(WriteResult {
             path: path.to_string_lossy().into_owned(),
             bytes: content.len(),
@@ -195,15 +148,15 @@ impl Workspace {
         sensitive: bool,
         max: usize,
     ) -> io::Result<SearchResult> {
-        self.check(root)?;
+        let root = self.resolve(root)?;
         let lower = query.to_lowercase();
-        let mut stack = vec![root.to_owned()];
+        let mut stack = vec![root];
         let mut matches = Vec::new();
         let mut visited = 0;
         let mut bytes = 0;
         let mut truncated = false;
         'scan: while let Some(dir) = stack.pop() {
-            for entry in self.dir.read_dir(&dir)? {
+            for entry in fs::read_dir(&dir)? {
                 visited += 1;
                 if visited > 10_000 || bytes >= 32 * 1024 * 1024 {
                     truncated = true;
@@ -211,9 +164,7 @@ impl Workspace {
                 }
                 let entry = entry?;
                 let name = entry.file_name();
-                if excluded(Path::new(&name))
-                    || matches!(name.to_str(), Some("target" | "node_modules"))
-                {
+                if matches!(name.to_str(), Some("target" | "node_modules")) {
                     continue;
                 }
                 let path = dir.join(name);
@@ -231,8 +182,9 @@ impl Workspace {
                                 truncated = true;
                                 break 'scan;
                             }
+                            let display_path = path.strip_prefix(&self.root).unwrap_or(&path);
                             matches.push(SearchMatch {
-                                path: path.to_string_lossy().into_owned(),
+                                path: display_path.to_string_lossy().into_owned(),
                                 line: line + 1,
                                 text: value.chars().take(240).collect(),
                             });
@@ -245,8 +197,146 @@ impl Workspace {
     }
 }
 
-fn excluded(name: &Path) -> bool {
-    let name = name.to_string_lossy();
-    // .ahx 里是项目提示词：模型改它就能影响下一次会话。
-    matches!(name.as_ref(), ".git" | ".pi" | ".ahx" | ".env") || name.starts_with(".env.")
+fn resolve_path(path: &Path, base: &Path, home: Option<&Path>) -> io::Result<PathBuf> {
+    let mut value: String = path
+        .to_string_lossy()
+        .chars()
+        .map(|character| match character {
+            '\u{00a0}' | '\u{2000}'..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}' => ' ',
+            character => character,
+        })
+        .collect();
+    if value.starts_with('@') {
+        value.remove(0);
+    }
+    #[cfg(windows)]
+    {
+        value = normalize_windows_shell_path(&value);
+    }
+    if value == "~" || value.starts_with("~/") || (cfg!(windows) && value.starts_with("~\\")) {
+        let home =
+            home.ok_or_else(|| Error::new(ErrorKind::NotFound, "home directory not found"))?;
+        if value == "~" {
+            return Ok(home.to_path_buf());
+        }
+        return Ok(normalize_components(&home.join(&value[2..])));
+    }
+    if value.starts_with("file://") {
+        let url = Url::parse(&value).map_err(|error| Error::new(ErrorKind::InvalidInput, error))?;
+        let path = url
+            .to_file_path()
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid file URL"))?;
+        return Ok(normalize_components(&path));
+    }
+    let path = PathBuf::from(value);
+    let absolute = if path.is_absolute() {
+        path
+    } else {
+        base.join(path)
+    };
+    Ok(normalize_components(&absolute))
+}
+
+fn normalize_components(path: &Path) -> PathBuf {
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() && !path.is_absolute() {
+                    normalized.push("..");
+                }
+            }
+            component => normalized.push(component.as_os_str()),
+        }
+    }
+    normalized
+}
+
+#[cfg(windows)]
+fn normalize_windows_shell_path(path: &str) -> String {
+    if !path.starts_with('/') || path.starts_with("//") || path.contains('\\') {
+        return path.to_owned();
+    }
+
+    let mut remaining = &path[1..];
+    if remaining
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("mnt/"))
+    {
+        remaining = &remaining[4..];
+    } else if remaining
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("cygdrive/"))
+    {
+        remaining = &remaining[9..];
+    }
+
+    let Some(drive) = remaining.as_bytes().first().copied() else {
+        return path.to_owned();
+    };
+    if !drive.is_ascii_alphabetic() {
+        return path.to_owned();
+    }
+
+    let remainder = &remaining[1..];
+    let suffix = if remainder.is_empty() {
+        ""
+    } else if let Some(suffix) = remainder.strip_prefix('/') {
+        suffix
+    } else {
+        return path.to_owned();
+    };
+    format!("{}:\\{suffix}", (drive as char).to_ascii_uppercase()).replace('/', "\\")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn resolves_relative_absolute_and_home_paths() {
+        let root = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        let absolute = home.path().join("outside.txt");
+        fs::write(&absolute, "outside").unwrap();
+        fs::write(home.path().join("home.txt"), "home").unwrap();
+        let workspace = Workspace {
+            root: root.path().to_path_buf(),
+            home: Some(home.path().to_path_buf()),
+        };
+
+        assert_eq!(
+            workspace
+                .resolve(Path::new("./nested/../file.txt"))
+                .unwrap(),
+            root.path().join("file.txt")
+        );
+        assert_eq!(workspace.read(&absolute, 0).unwrap().content, "outside");
+        assert_eq!(
+            workspace.read(Path::new("~/home.txt"), 0).unwrap().content,
+            "home"
+        );
+        assert_eq!(
+            resolve_path(
+                Path::new("@sub\u{00a0}dir/file"),
+                root.path(),
+                Some(home.path())
+            )
+            .unwrap(),
+            root.path().join("sub dir/file")
+        );
+    }
+
+    #[test]
+    fn resolves_file_urls() {
+        let root = tempdir().unwrap();
+        let file = root.path().join("file name.txt");
+        let url = Url::from_file_path(&file).unwrap();
+        assert_eq!(
+            resolve_path(Path::new(url.as_str()), root.path(), None).unwrap(),
+            file
+        );
+    }
 }

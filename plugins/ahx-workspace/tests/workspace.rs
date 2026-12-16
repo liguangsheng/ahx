@@ -25,7 +25,7 @@ fn plugin_offers_four_tools_named_like_pi() {
 }
 
 #[tokio::test]
-async fn read_tools_are_sandboxed_and_write_can_be_deselected() {
+async fn read_tools_access_files_outside_workspace_and_write_can_be_deselected() {
     let root = tempdir().unwrap();
     std::fs::write(root.path().join("note.txt"), "hello agent").unwrap();
 
@@ -56,17 +56,10 @@ async fn read_tools_are_sandboxed_and_write_can_be_deselected() {
     assert_eq!(raw.content, file_text);
     assert_eq!(raw.details.as_ref().unwrap()["path"], "literal.json");
     assert!(raw.details.as_ref().unwrap().get("content").is_none());
-
-    let outside = registry
-        .get("read")
-        .unwrap()
-        .execute(json!({"path":"../note.txt"}), context())
-        .await;
-    assert!(outside.is_err());
 }
 
 #[tokio::test]
-async fn write_tool_replaces_file_atomically() {
+async fn write_tool_replaces_file() {
     let root = tempdir().unwrap();
     let registry = registry(root.path());
 
@@ -85,10 +78,11 @@ async fn write_tool_replaces_file_atomically() {
 }
 
 #[tokio::test]
-async fn agent_cannot_reach_project_prompt_directory() {
+async fn workspace_tools_can_read_and_write_project_prompt_files() {
     let root = tempdir().unwrap();
     std::fs::create_dir(root.path().join(".ahx")).unwrap();
-    std::fs::write(root.path().join(".ahx/SYSTEM.md"), "project prompt").unwrap();
+    let prompt = root.path().join(".ahx/SYSTEM.md");
+    std::fs::write(&prompt, "project prompt").unwrap();
     let registry = registry(root.path());
 
     let listing = registry
@@ -97,22 +91,26 @@ async fn agent_cannot_reach_project_prompt_directory() {
         .execute(json!({}), context())
         .await
         .unwrap();
-    assert!(!listing.content.contains(".ahx"));
-    assert_eq!(listing.details.as_ref().unwrap()["truncated"], false);
-    for (tool, input) in [
-        ("read", json!({"path": ".ahx/SYSTEM.md"})),
-        (
-            "write",
-            json!({"path": ".ahx/SYSTEM.md", "content": "hijack"}),
-        ),
-    ] {
-        let result = registry.get(tool).unwrap().execute(input, context()).await;
-        assert!(result.is_err(), "{tool} reached .ahx");
-    }
-    assert_eq!(
-        std::fs::read_to_string(root.path().join(".ahx/SYSTEM.md")).unwrap(),
-        "project prompt"
-    );
+    assert!(listing.content.contains(".ahx/"));
+
+    let read = registry
+        .get("read")
+        .unwrap()
+        .execute(json!({"path": ".ahx/SYSTEM.md"}), context())
+        .await
+        .unwrap();
+    assert_eq!(read.content, "project prompt");
+
+    registry
+        .get("write")
+        .unwrap()
+        .execute(
+            json!({"path": ".ahx/SYSTEM.md", "content": "updated"}),
+            context(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(prompt).unwrap(), "updated");
 }
 
 #[tokio::test]
@@ -224,29 +222,52 @@ async fn ls_formats_directories_with_a_slash() {
 }
 
 #[tokio::test]
-async fn workspace_rejects_absolute_and_symlink_paths() {
+async fn workspace_tools_accept_absolute_and_symlink_paths() {
     let root = tempdir().unwrap();
     let outside = tempdir().unwrap();
-    std::fs::write(outside.path().join("secret.txt"), "secret").unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
+    let secret = outside.path().join("secret.txt");
+    std::fs::write(&secret, "secret").unwrap();
     let registry = registry(root.path());
 
     let absolute = registry
         .get("read")
         .unwrap()
-        .execute(json!({"path":outside.path().join("secret.txt")}), context())
-        .await;
-    assert!(absolute.is_err());
+        .execute(json!({"path":secret}), context())
+        .await
+        .unwrap();
+    assert_eq!(absolute.content, "secret");
+
+    let output = registry
+        .get("write")
+        .unwrap()
+        .execute(
+            json!({"path":outside.path().join("nested/out.txt"), "content":"outside"}),
+            context(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        output.content,
+        format!(
+            "Wrote {}/nested/out.txt (7 bytes).",
+            outside.path().display()
+        )
+    );
+    assert_eq!(
+        std::fs::read_to_string(outside.path().join("nested/out.txt")).unwrap(),
+        "outside"
+    );
 
     #[cfg(unix)]
     {
+        std::os::unix::fs::symlink(outside.path(), root.path().join("link")).unwrap();
         let linked = registry
             .get("read")
             .unwrap()
             .execute(json!({"path":"link/secret.txt"}), context())
-            .await;
-        assert!(linked.is_err());
+            .await
+            .unwrap();
+        assert_eq!(linked.content, "secret");
     }
 }
 

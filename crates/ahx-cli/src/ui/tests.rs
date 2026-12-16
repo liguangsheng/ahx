@@ -368,7 +368,7 @@ fn conversation_cards_have_no_labels_or_hints() {
 fn top_bar_shows_write_mode_and_outcome_only_when_notable() {
     let mut app = test_support::app();
     assert!(!render(&mut app, 100, 24).contains("可写"));
-    app.allow_write = true;
+    app.write_enabled = true;
     app.outcome = crate::app::Outcome::Failed;
     let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
     terminal.draw(|frame| draw(frame, &mut app)).unwrap();

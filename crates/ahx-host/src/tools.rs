@@ -17,10 +17,6 @@ pub(crate) struct Choice<'a> {
     pub(crate) exclude: &'a [String],
     /// `--no-tools`：默认选择变为空集。
     pub(crate) no_tools: bool,
-    /// 设置里的 `allow_write = true` 或 `AHX_ALLOW_WRITE`：常驻配置，只把 write 加进默认选择。
-    pub(crate) write_by_default: bool,
-    /// 命令行上显式的 `--allow-write`：在 `--tools` 之后加上 write。
-    pub(crate) allow_write: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -77,8 +73,7 @@ pub(crate) fn split(list: &str) -> Vec<String> {
         .collect()
 }
 
-/// 求值顺序同 Pi 的 sdk.js，写权限按来源分层：
-/// 默认选择（含常驻写权限）→ `--tools` → 命令行 `--allow-write` → `--exclude-tools`。
+/// 求值顺序同 Pi 的 sdk.js：默认选择 → `--tools` → `--exclude-tools`。
 pub(crate) fn select(
     registered: &[String],
     defaults: &[&str],
@@ -99,42 +94,29 @@ pub(crate) fn select(
         check(registered, "default_tools", entries)?;
     }
 
-    // 1. 默认选择：--no-tools 整个清空，包括常驻配置加上的 write。
     let base = if choice.no_tools {
         Vec::new()
-    } else {
-        let mut base = if let Some(entries) = choice.default_tools {
-            // 普通名字取代内置默认，再按顺序增删；只有增删条目时改内置默认。空列表就是空集。
-            let plain: Vec<&String> = entries.iter().filter(|entry| !is_modifier(entry)).collect();
-            let base = if plain.is_empty() && !entries.is_empty() {
-                defaults.iter().map(|name| (*name).to_owned()).collect()
-            } else {
-                expand(registered, plain)
-            };
-            apply(base, entries)
-        } else {
+    } else if let Some(entries) = choice.default_tools {
+        // 普通名字取代内置默认，再按顺序增删；只有增删条目时改内置默认。空列表就是空集。
+        let plain: Vec<&String> = entries.iter().filter(|entry| !is_modifier(entry)).collect();
+        let base = if plain.is_empty() && !entries.is_empty() {
             defaults.iter().map(|name| (*name).to_owned()).collect()
+        } else {
+            expand(registered, plain)
         };
-        // 常驻的写权限只是默认值：白名单式的 --tools 会取代它，--tools -write 能去掉它。
-        if choice.write_by_default {
-            add(&mut base, "write");
-        }
-        base
+        apply(base, entries)
+    } else {
+        defaults.iter().map(|name| (*name).to_owned()).collect()
     };
 
-    // 2. 全是增删条目时改默认选择，否则是白名单，取代它。
+    // 全是增删条目时改默认选择，否则是白名单，取代它。
     let mut selected = match choice.tools {
         Some(entries) if entries.iter().any(|entry| is_modifier(entry)) => apply(base, entries),
         Some(entries) => expand(registered, entries),
         None => base,
     };
 
-    // 3. 命令行上显式的 --allow-write 在 --tools 之后加上 write。
-    if choice.allow_write {
-        add(&mut selected, "write");
-    }
-
-    // 4. 剔除最后执行，对两种写权限都生效。
+    // 剔除最后执行。
     selected.retain(|name| !choice.exclude.iter().any(|entry| matches(entry, name)));
     Ok(selected)
 }
@@ -297,12 +279,8 @@ mod tests {
                 ..Choice::default()
             })
         };
-        let writable = run(Choice {
-            allow_write: true,
-            ..Choice::default()
-        });
-        assert_eq!(writable, set(&["read", "ls", "grep", "write"]));
-        assert_eq!(edit(&["+write"]), writable);
+        assert_eq!(run(Choice::default()), set(&["read", "ls", "grep"]));
+        assert_eq!(edit(&["+write"]), set(&["read", "ls", "grep", "write"]));
         assert_eq!(edit(&["-grep", "+write"]), set(&["read", "ls", "write"]));
         assert_eq!(edit(&["+write", "-write"]), set(&["read", "ls", "grep"]));
     }
@@ -413,18 +391,17 @@ mod tests {
     }
 
     #[test]
-    fn exclusion_runs_after_everything_including_allow_write() {
-        let exclude = |entries: &[&str], allow_write: bool| {
+    fn exclusion_runs_after_tool_selection() {
+        let exclude = |entries: &[&str]| {
             let entries = list(entries);
             run(Choice {
                 exclude: &entries,
-                allow_write,
                 ..Choice::default()
             })
         };
-        assert_eq!(exclude(&["write"], true), set(&["read", "ls", "grep"]));
-        assert_eq!(exclude(&["re*"], false), set(&["ls", "grep"]));
-        assert_eq!(exclude(&["*"], true), set(&[]));
+        assert_eq!(exclude(&["write"]), set(&["read", "ls", "grep"]));
+        assert_eq!(exclude(&["re*"]), set(&["ls", "grep"]));
+        assert_eq!(exclude(&["*"]), set(&[]));
 
         let (tools, excluded) = (list(&["+write"]), list(&["write"]));
         let added_then_removed = Choice {
@@ -433,14 +410,6 @@ mod tests {
             ..Choice::default()
         };
         assert_eq!(run(added_then_removed), set(&["read", "ls", "grep"]));
-
-        // 常驻写权限也一样被剔除。
-        let persistent = Choice {
-            exclude: &excluded,
-            write_by_default: true,
-            ..Choice::default()
-        };
-        assert_eq!(run(persistent), set(&["read", "ls", "grep"]));
     }
 
     #[test]
@@ -449,7 +418,6 @@ mod tests {
             let entries = list(&[entry]);
             let error = run(Choice {
                 exclude: &entries,
-                allow_write: true,
                 ..Choice::default()
             })
             .unwrap_err();
@@ -459,48 +427,25 @@ mod tests {
     }
 
     #[test]
-    fn persistent_write_only_changes_the_default_selection() {
-        // 设置里的 allow_write = true 与 AHX_ALLOW_WRITE 都是这一层。
-        let with = |tools: Option<&[&str]>, no_tools: bool| {
-            let tools = tools.map(list);
-            run(Choice {
-                tools: tools.as_deref(),
-                no_tools,
-                write_by_default: true,
-                ..Choice::default()
-            })
-        };
-        assert_eq!(with(None, false), set(&["read", "ls", "grep", "write"]));
-        assert_eq!(with(Some(&["read"]), false), set(&["read"]));
-        assert_eq!(with(None, true), set(&[]));
-        assert_eq!(with(Some(&["-write"]), false), set(&["read", "ls", "grep"]));
+    fn write_is_selected_only_by_tool_lists() {
+        assert_eq!(run(Choice::default()), set(&["read", "ls", "grep"]));
 
-        // 有 default_tools 时加在它的结果上。
-        let defaults = list(&["ls"]);
-        let layered = Choice {
-            default_tools: Some(&defaults),
-            write_by_default: true,
-            ..Choice::default()
-        };
-        assert_eq!(run(layered), set(&["ls", "write"]));
-    }
-
-    #[test]
-    fn command_line_allow_write_applies_after_tools() {
-        let with = |tools: Option<&[&str]>, no_tools: bool| {
-            let tools = tools.map(list);
-            run(Choice {
-                tools: tools.as_deref(),
-                no_tools,
-                allow_write: true,
-                ..Choice::default()
-            })
-        };
-        assert_eq!(with(Some(&["read"]), false), set(&["read", "write"]));
-        assert_eq!(with(None, true), set(&["write"]));
+        let defaults = list(&["+write"]);
         assert_eq!(
-            with(Some(&["-write"]), false),
+            run(Choice {
+                default_tools: Some(&defaults),
+                ..Choice::default()
+            }),
             set(&["read", "ls", "grep", "write"])
+        );
+
+        let tools = list(&["read", "write"]);
+        assert_eq!(
+            run(Choice {
+                tools: Some(&tools),
+                ..Choice::default()
+            }),
+            set(&["read", "write"])
         );
     }
 

@@ -38,7 +38,6 @@ pub(crate) struct Settings {
     /// 对应 Pi 的 defaultProjectTrust：ask、always 或 never。
     pub(crate) default_project_trust: Option<DefaultTrust>,
     pub(crate) temperature: Option<f32>,
-    pub(crate) allow_write: Option<bool>,
     /// 对应 Pi 的 defaultTools：普通名字取代内置默认，+名字 / -名字 按顺序增删；空列表全部禁用。
     pub(crate) default_tools: Option<Vec<String>>,
     pub(crate) no_motion: Option<bool>,
@@ -138,7 +137,6 @@ pub(crate) struct Overrides {
     pub(crate) timeout_seconds: Option<u64>,
     pub(crate) temperature: Option<f32>,
     pub(crate) thinking_level: Option<ThinkingLevel>,
-    pub(crate) allow_write: Option<bool>,
     pub(crate) no_motion: Option<bool>,
 }
 
@@ -161,7 +159,6 @@ pub(crate) struct Config {
     pub(crate) thinking_level: ThinkingLevel,
     pub(crate) thinking: ThinkingSettings,
     pub(crate) thinking_problem: Option<String>,
-    pub(crate) allow_write: bool,
     pub(crate) default_tools: Option<Vec<String>>,
     pub(crate) no_motion: bool,
     pub(crate) retry: RetryConfig,
@@ -180,6 +177,7 @@ impl Settings {
     }
 
     pub(crate) fn load(path: Option<&Path>, required: bool) -> Result<Self> {
+        reject_removed_write_env(env::var_os("AHX_ALLOW_WRITE"))?;
         let Some(path) = path else {
             return Ok(Self::default());
         };
@@ -192,7 +190,16 @@ impl Settings {
                 return Err(error).with_context(|| format!("读取设置文件 {} 失败", path.display()));
             }
         };
-        toml::from_str(&contents).with_context(|| format!("解析设置文件 {} 失败", path.display()))
+        let value: toml::Value = toml::from_str(&contents)
+            .with_context(|| format!("解析设置文件 {} 失败", path.display()))?;
+        if value.get("allow_write").is_some() {
+            bail!(
+                "settings: allow_write 已移除；请使用 default_tools = [\"+write\"]，或命令行 --tools read,write"
+            );
+        }
+        value
+            .try_into()
+            .with_context(|| format!("解析设置文件 {} 失败", path.display()))
     }
 
     pub(crate) fn resolve(&self, overrides: Overrides) -> Result<Config> {
@@ -285,7 +292,6 @@ impl Settings {
             .or(configured_thinking_level)
             .unwrap_or_default();
         let (thinking, thinking_problem) = resolve_thinking(&provider_settings, &model_settings)?;
-        let allow_write = overrides.allow_write.or(self.allow_write).unwrap_or(false);
         let no_motion = overrides.no_motion.or(self.no_motion).unwrap_or(false);
         let retry = self.retry.resolve()?;
 
@@ -334,7 +340,6 @@ impl Settings {
             thinking_level,
             thinking,
             thinking_problem,
-            allow_write,
             default_tools: self.default_tools.clone(),
             no_motion,
             retry,
@@ -422,6 +427,15 @@ fn resolve_thinking(
         problem,
     ))
 }
+fn reject_removed_write_env(value: Option<std::ffi::OsString>) -> Result<()> {
+    if value.is_some() {
+        bail!(
+            "环境变量 AHX_ALLOW_WRITE 已移除；请在 settings.toml 使用 default_tools = [\"+write\"]，或用 --tools read,write"
+        );
+    }
+    Ok(())
+}
+
 fn expand_tilde(path: PathBuf) -> PathBuf {
     let value = path.to_string_lossy();
     let Some(home) = dirs::home_dir() else {
@@ -461,19 +475,42 @@ mod tests {
     fn toml_values_are_overridden_by_explicit_values() {
         let directory = tempdir().unwrap();
         let path = directory.path().join("settings.toml");
-        fs::write(&path, "model = 'from-file'\nmax_tool_rounds = 3\nallow_write = true\nworkspace = '~/project'\n").unwrap();
+        fs::write(
+            &path,
+            "model = 'from-file'\nmax_tool_rounds = 3\nworkspace = '~/project'\n",
+        )
+        .unwrap();
         let settings = Settings::load(Some(&path), true).unwrap();
         let config = settings
             .resolve(Overrides {
                 model: Some("from-cli".into()),
-                allow_write: Some(false),
                 ..Overrides::default()
             })
             .unwrap();
         assert_eq!(config.model, "from-cli");
         assert_eq!(config.max_tool_rounds, 3);
-        assert!(!config.allow_write);
         assert!(config.workspace.ends_with("project"));
+    }
+
+    #[test]
+    fn removed_allow_write_setting_explains_tool_selection() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("settings.toml");
+        fs::write(&path, "allow_write = true\n").unwrap();
+        let error = Settings::load(Some(&path), true).unwrap_err().to_string();
+        assert!(error.contains("allow_write 已移除"), "{error}");
+        assert!(error.contains("default_tools"), "{error}");
+        assert!(error.contains("--tools"), "{error}");
+    }
+
+    #[test]
+    fn removed_allow_write_environment_explains_tool_selection() {
+        let error = reject_removed_write_env(Some("true".into()))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("AHX_ALLOW_WRITE 已移除"), "{error}");
+        assert!(error.contains("default_tools"), "{error}");
+        assert!(error.contains("--tools"), "{error}");
     }
 
     #[test]

@@ -422,8 +422,22 @@ def startup_errors(binary, env, workspace):
     fails(["--tools", "+wr*"], "+wr*")
     # 剔除没有增删语义：带 + / - 的条目报错，不能静默地什么也没剔掉。
     for entry in ("-write", "+write", "-wr*"):
-        fails([f"--exclude-tools={entry}", "--allow-write"], f"不能带 + / - 前缀：{entry}")
+        fails([f"--exclude-tools={entry}"], f"不能带 + / - 前缀：{entry}")
     fails(["--exclude-tools", "-write"], "不能带 + / - 前缀：-write")
+    removed_flag = subprocess.run(base + ["--allow-write", "probe"], env=env,
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    assert removed_flag.returncode == 2 and "unexpected argument" in removed_flag.stderr, (
+        removed_flag.returncode, removed_flag.stderr
+    )
+    removed_env = dict(env, AHX_ALLOW_WRITE="true")
+    removed_setting = subprocess.run(base + ["probe"], env=removed_env,
+                                     stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
+    assert removed_setting.returncode == 1 and "AHX_ALLOW_WRITE 已移除" in removed_setting.stderr, (
+        removed_setting.returncode, removed_setting.stderr
+    )
+    with tempfile.TemporaryDirectory(prefix="ahx-home-") as home:
+        Path(home, "settings.toml").write_text('allow_write = true\n')
+        fails([], "allow_write 已移除", home)
     with tempfile.TemporaryDirectory(prefix="ahx-home-") as home:
         Path(home, "settings.toml").write_text('default_tools = ["nope"]\n')
         fails([], "default_tools：未知工具 'nope'", home)
@@ -581,7 +595,7 @@ def main():
             prompt = system["content"]
             assert system["role"] == "system", system
             assert "GLOBAL" not in prompt, prompt
-            order = [prompt.find(s) for s in ("PROJECT-SYSTEM-MARKER", "Use relative paths", "PROJECT-APPEND-MARKER")]
+            order = [prompt.find(s) for s in ("PROJECT-SYSTEM-MARKER", "Use paths relative", "PROJECT-APPEND-MARKER")]
             assert -1 not in order and order == sorted(order), prompt
 
             send(b"/motion\r")

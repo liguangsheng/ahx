@@ -13,7 +13,7 @@ use ahx_host::{
 };
 use anyhow::{Context, Result, bail};
 use app::App;
-use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum, parser::ValueSource};
+use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use crossterm::event::EventStream;
 use futures::StreamExt;
 use serde_json::Value;
@@ -86,8 +86,6 @@ struct Args {
     temperature: Option<f32>,
     #[arg(long, value_parser = parse_thinking_level)]
     thinking: Option<ahx_host::ThinkingLevel>,
-    #[arg(long, env = "AHX_ALLOW_WRITE", action = clap::ArgAction::SetTrue, help = "Enable the workspace write tool")]
-    allow_write: bool,
     #[arg(
         short = 't',
         long,
@@ -140,8 +138,6 @@ fn main() -> ExitCode {
 async fn run() -> Result<ExitCode> {
     let matches = Args::command().get_matches();
     let args = Args::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
-    let (allow_write, allow_write_by_default) =
-        write_layers(args.allow_write, matches.value_source("allow_write"));
     let stdin = io::stdin();
     let stdin_is_terminal = stdin.is_terminal();
     let mode = choose_mode(
@@ -182,8 +178,6 @@ async fn run() -> Result<ExitCode> {
         },
         temperature: args.temperature,
         thinking_level: args.thinking,
-        allow_write_by_default,
-        allow_write,
         tools: args.tools,
         exclude_tools: args.exclude_tools,
         no_tools: args.no_tools,
@@ -464,14 +458,6 @@ fn prompt_source_label(source: &PromptSource) -> String {
     }
 }
 
-/// `--allow-write` 的层次取决于来源，返回（命令行显式给出，常驻覆盖）。
-/// 写在命令行上时在 `--tools` 之后生效；来自 `AHX_ALLOW_WRITE` 时与设置里的 `allow_write`
-/// 同层，只改默认选择，并按“环境变量 > settings”覆盖设置。
-fn write_layers(flag: bool, source: Option<ValueSource>) -> (bool, Option<bool>) {
-    let explicit = flag && source == Some(ValueSource::CommandLine);
-    (explicit, (flag && !explicit).then_some(true))
-}
-
 async fn run_loop(session: &mut Session, app: &mut App, input: &mut EventStream) -> Result<()> {
     let mut next_frame = Instant::now();
     let mut dirty = true;
@@ -511,30 +497,13 @@ async fn run_loop(session: &mut Session, app: &mut App, input: &mut EventStream)
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, write_layers};
-    use clap::{CommandFactory, parser::ValueSource};
+    use super::Args;
+    use clap::Parser;
 
     #[test]
-    fn allow_write_layer_follows_its_source() {
-        assert_eq!(
-            write_layers(true, Some(ValueSource::CommandLine)),
-            (true, None)
-        );
-        assert_eq!(
-            write_layers(true, Some(ValueSource::EnvVariable)),
-            (false, Some(true))
-        );
-        assert_eq!(
-            write_layers(false, Some(ValueSource::DefaultValue)),
-            (false, None)
-        );
-        // 命令行上的 --allow-write 解析出来的来源是 CommandLine，与环境变量是否设置无关。
-        let matches = Args::command()
-            .try_get_matches_from(["ahx", "--allow-write"])
-            .unwrap();
-        assert_eq!(
-            matches.value_source("allow_write"),
-            Some(ValueSource::CommandLine)
-        );
+    fn removed_allow_write_flag_is_rejected() {
+        let error = Args::try_parse_from(["ahx", "--allow-write"])
+            .expect_err("removed flag is not accepted");
+        assert!(error.to_string().contains("unexpected argument"));
     }
 }

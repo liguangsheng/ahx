@@ -61,7 +61,8 @@ fn parse<T: DeserializeOwned>(input: Value) -> Result<T, ToolError> {
 #[async_trait]
 impl Tool for FileTool {
     fn definition(&self) -> ToolDefinition {
-        let path = json!({"type":"string", "description":"Workspace-relative path"});
+        let path =
+            json!({"type":"string", "description":"Workspace-relative, absolute, or ~/ path"});
         let (name, description, properties, required) = match self.action {
             Action::List => (
                 "ls",
