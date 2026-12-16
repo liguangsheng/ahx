@@ -1,4 +1,6 @@
-use crate::types::{AssistantMessage, CompletionRequest, StreamDelta, ThinkingSettings};
+use crate::types::{
+    AssistantMessage, CompletionRequest, DEFAULT_CONTEXT_WINDOW, StreamDelta, ThinkingSettings,
+};
 use async_trait::async_trait;
 use thiserror::Error;
 
@@ -52,6 +54,10 @@ pub type DeltaSink<'a> = dyn FnMut(StreamDelta) + Send + 'a;
 #[async_trait]
 pub trait Model: Send + Sync {
     fn name(&self) -> &str;
+
+    fn context_window(&self) -> u64 {
+        DEFAULT_CONTEXT_WINDOW
+    }
 
     fn thinking_settings(&self) -> ThinkingSettings {
         ThinkingSettings::default()

@@ -87,6 +87,10 @@ impl Model for ConnectedModel {
         self.0.thinking_settings()
     }
 
+    fn context_window(&self) -> u64 {
+        self.0.context_window()
+    }
+
     async fn complete_with_deltas(
         &self,
         request: CompletionRequest<'_>,
@@ -105,6 +109,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
         model: config.model.clone(),
         display_name: Some(config.model_name.clone()),
         thinking: config.thinking.clone(),
+        context_window: config.context_window,
         idle_timeout: Duration::from_secs(config.timeout_seconds),
         stream: true,
     })

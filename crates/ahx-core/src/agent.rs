@@ -1,7 +1,7 @@
 use crate::{
-    AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, Message, Model, ModelError,
-    SessionId, StopReason, StreamDelta, ThinkingLevel, ToolCall, ToolContext, ToolError,
-    ToolRegistry, ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage,
+    AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, ContextUsage, Message, Model,
+    ModelError, SessionId, StopReason, StreamDelta, ThinkingLevel, ToolCall, ToolContext,
+    ToolError, ToolRegistry, ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage,
 };
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -14,6 +14,7 @@ pub struct Agent {
     session_id: SessionId,
     system_prompt: String,
     thinking_level: ThinkingLevel,
+    context_usage: ContextUsage,
     history: Vec<Message>,
 }
 
@@ -26,6 +27,7 @@ impl Agent {
             .collect::<Vec<_>>()
             .join("\n\n");
         let thinking_level = model.thinking_settings().clamp(config.thinking_level);
+        let context_usage = ContextUsage::new(model.context_window());
         Self {
             model: Box::new(model),
             tools,
@@ -33,6 +35,7 @@ impl Agent {
             session_id: SessionId::new_v4(),
             system_prompt,
             thinking_level,
+            context_usage,
             history: Vec::new(),
         }
     }
@@ -53,6 +56,10 @@ impl Agent {
         self.model.thinking_settings()
     }
 
+    pub fn context_usage(&self) -> ContextUsage {
+        self.context_usage
+    }
+
     pub fn set_thinking_level(&mut self, requested: ThinkingLevel) -> ThinkingLevel {
         self.thinking_level = self.model.thinking_settings().clamp(requested);
         self.thinking_level
@@ -69,6 +76,7 @@ impl Agent {
         self.config.temperature = temperature;
         self.config.max_tool_rounds = max_tool_rounds;
         self.thinking_level = self.model.thinking_settings().clamp(self.thinking_level);
+        self.context_usage.context_window = self.model.context_window();
     }
 
     pub fn tools(&self) -> &ToolRegistry {
@@ -82,6 +90,7 @@ impl Agent {
     pub fn clear_history(&mut self) {
         self.history.clear();
         self.session_id = SessionId::new_v4();
+        self.context_usage.used_tokens = None;
     }
 
     /// 追加所有完成的消息；取消只停止等待，不回滚日志或工具副作用。
@@ -403,8 +412,24 @@ impl Agent {
     }
 
     fn append_message(&mut self, message: Message, emit: &mut impl FnMut(AgentEvent)) {
+        let context_usage = match &message {
+            Message::Assistant(assistant)
+                if !matches!(
+                    assistant.stop_reason,
+                    StopReason::Error | StopReason::Aborted
+                ) && assistant.error_message.is_none() =>
+            {
+                self.context_usage.used_tokens =
+                    Some(assistant.usage.input.saturating_add(assistant.usage.output));
+                Some(self.context_usage)
+            }
+            _ => None,
+        };
         self.history.push(message.clone());
         emit(AgentEvent::MessageAdded { message });
+        if let Some(context_usage) = context_usage {
+            emit(AgentEvent::ContextUsageChanged { context_usage });
+        }
     }
 
     async fn execute(

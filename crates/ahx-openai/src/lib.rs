@@ -66,6 +66,7 @@ pub struct OpenAiConfig {
     pub model: String,
     pub display_name: Option<String>,
     pub thinking: ahx_core::ThinkingSettings,
+    pub context_window: u64,
     /// 空闲超时：等响应头的最长时间，以及响应体相邻两次数据之间的最长间隔。
     /// 不限制总时长：只要数据还在来，长回复和推理模型就不会被切断。
     pub idle_timeout: Duration,
@@ -275,6 +276,10 @@ impl Model for OpenAiCompatible {
 
     fn thinking_settings(&self) -> ahx_core::ThinkingSettings {
         self.config.thinking.clone()
+    }
+
+    fn context_window(&self) -> u64 {
+        self.config.context_window
     }
 
     async fn complete(
@@ -511,6 +516,7 @@ mod tests {
             model: "m".into(),
             display_name: None,
             thinking: ahx_core::ThinkingSettings::default(),
+            context_window: 128_000,
             idle_timeout: Duration::from_secs(10),
             stream: false,
         })
@@ -623,6 +629,7 @@ mod tests {
             model: "vendor/model-id".into(),
             display_name: Some("Friendly Model Name".into()),
             thinking: ahx_core::ThinkingSettings::default(),
+            context_window: 128_000,
             idle_timeout: Duration::from_secs(10),
             stream: true,
         })

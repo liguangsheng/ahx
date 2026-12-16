@@ -65,6 +65,7 @@ async fn complete(base_url: String) -> Result<ahx_core::AssistantMessage, ModelE
         model: "test".into(),
         display_name: None,
         thinking: ahx_core::ThinkingSettings::default(),
+        context_window: 128_000,
         idle_timeout: IDLE,
         stream: true,
     })

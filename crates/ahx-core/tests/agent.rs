@@ -18,6 +18,7 @@ struct Script {
     /// 每次请求发给模型的工具名。
     offered: Vec<Vec<String>>,
     thinking_levels: Vec<ThinkingLevel>,
+    context_window: u64,
     stream_before_error: Option<String>,
     pending_after_text: Option<(String, Arc<Notify>)>,
 }
@@ -42,6 +43,10 @@ impl Model for MockModel {
             ]),
             ..ThinkingSettings::default()
         }
+    }
+
+    fn context_window(&self) -> u64 {
+        self.script.lock().unwrap().context_window
     }
 
     async fn complete(
@@ -198,9 +203,34 @@ fn scripted(replies: Vec<Result<AssistantMessage, ModelError>>) -> Arc<Mutex<Scr
         system_prompts: Vec::new(),
         offered: Vec::new(),
         thinking_levels: Vec::new(),
+        context_window: ahx_core::DEFAULT_CONTEXT_WINDOW,
         stream_before_error: None,
         pending_after_text: None,
     }))
+}
+
+fn response_with_usage(
+    content: &str,
+    calls: Vec<ToolCall>,
+    input: u64,
+    output: u64,
+) -> AssistantMessage {
+    let mut message = response(content, calls);
+    message.usage = Usage {
+        input,
+        output,
+        total_tokens: 1,
+    };
+    message
+}
+
+fn scripted_with_context(
+    replies: Vec<Result<AssistantMessage, ModelError>>,
+    context_window: u64,
+) -> Arc<Mutex<Script>> {
+    let script = scripted(replies);
+    script.lock().unwrap().context_window = context_window;
+    script
 }
 
 /// 只有名字的工具，用来构造任意工具集。
@@ -506,6 +536,104 @@ async fn switching_model_keeps_committed_history() {
     assert!(matches!(&seen[0], Message::User(user) if user.content == "one"));
     assert!(matches!(&seen[1], Message::Assistant(message) if message.text() == "first answer"));
     assert!(matches!(&seen[2], Message::User(user) if user.content == "two"));
+}
+
+#[tokio::test]
+async fn context_usage_tracks_the_latest_successful_reply() {
+    use ahx_core::ContextUsage;
+
+    let script = scripted(vec![
+        Ok(response_with_usage(
+            "",
+            vec![ToolCall {
+                id: "call-usage".into(),
+                name: "echo".into(),
+                arguments: json!({"value":"ok"}),
+            }],
+            40,
+            5,
+        )),
+        Ok(response_with_usage("done", vec![], 20, 3)),
+        Err(ModelError::Request("offline".into())),
+        Ok(response_with_usage("never returned", vec![], 80, 10)),
+    ]);
+    let mut registry = ToolRegistry::new();
+    registry.register_plugin(TestPlugin).unwrap();
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        registry,
+        AgentConfig::default(),
+    );
+    assert_eq!(agent.context_usage(), ContextUsage::default());
+
+    let mut events = Vec::new();
+    let completed = agent
+        .run_turn("tool then answer", CancellationToken::new(), |event| {
+            events.push(event)
+        })
+        .await;
+    assert_eq!(completed.end_reason, TurnEndReason::Completed);
+    assert_eq!(
+        agent.context_usage(),
+        ContextUsage {
+            used_tokens: Some(23),
+            context_window: ahx_core::DEFAULT_CONTEXT_WINDOW,
+        }
+    );
+    let updates: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ContextUsageChanged { context_usage } => context_usage.used_tokens,
+            _ => None,
+        })
+        .collect();
+    assert_eq!(updates, [45, 23]);
+
+    let failed = agent
+        .run_turn("fail", CancellationToken::new(), |_| {})
+        .await;
+    assert!(matches!(failed.end_reason, TurnEndReason::Error { .. }));
+    assert_eq!(agent.context_usage().used_tokens, Some(23));
+
+    let started = Arc::new(Notify::new());
+    script.lock().unwrap().pending_after_text = Some(("partial".into(), Arc::clone(&started)));
+    let cancellation = CancellationToken::new();
+    let to_cancel = cancellation.clone();
+    let task = tokio::spawn(async move {
+        let result = agent.run_turn("interrupt", cancellation, |_| {}).await;
+        (agent, result)
+    });
+    started.notified().await;
+    to_cancel.cancel();
+    let (mut agent, interrupted) = task.await.unwrap();
+    assert_eq!(interrupted.end_reason, TurnEndReason::Interrupted);
+    assert_eq!(agent.context_usage().used_tokens, Some(23));
+
+    let next_model = scripted_with_context(vec![Ok(response("next model", vec![]))], 64_000);
+    agent.set_model(
+        MockModel {
+            script: Arc::clone(&next_model),
+        },
+        None,
+        8,
+    );
+    assert_eq!(
+        agent.context_usage(),
+        ContextUsage {
+            used_tokens: Some(23),
+            context_window: 64_000,
+        }
+    );
+    agent.clear_history();
+    assert_eq!(
+        agent.context_usage(),
+        ContextUsage {
+            used_tokens: None,
+            context_window: 64_000,
+        }
+    );
 }
 
 #[tokio::test]

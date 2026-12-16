@@ -1,5 +1,7 @@
 use crate::trust::DefaultTrust;
-use ahx_core::{RetryConfig, ThinkingFormat, ThinkingLevel, ThinkingSettings};
+use ahx_core::{
+    DEFAULT_CONTEXT_WINDOW, RetryConfig, ThinkingFormat, ThinkingLevel, ThinkingSettings,
+};
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::{
@@ -118,6 +120,7 @@ pub(crate) struct ModelSettings {
     pub(crate) timeout_seconds: Option<u64>,
     pub(crate) max_tool_rounds: Option<usize>,
     pub(crate) temperature: Option<f32>,
+    pub(crate) context_window: Option<u64>,
     pub(crate) reasoning: bool,
     pub(crate) thinking_level_map: Option<BTreeMap<String, ThinkingMapValue>>,
     pub(crate) compat: CompatSettings,
@@ -152,6 +155,7 @@ pub(crate) struct Config {
     pub(crate) workspace: PathBuf,
     pub(crate) max_tool_rounds: usize,
     pub(crate) timeout_seconds: u64,
+    pub(crate) context_window: u64,
     pub(crate) project_trust: DefaultTrust,
     pub(crate) temperature: Option<f32>,
     pub(crate) thinking_level: ThinkingLevel,
@@ -267,6 +271,9 @@ impl Settings {
             .temperature
             .or(model_settings.temperature)
             .or(self.temperature);
+        let context_window = model_settings
+            .context_window
+            .unwrap_or(DEFAULT_CONTEXT_WINDOW);
         let configured_thinking_level = self
             .default_thinking_level
             .as_deref()
@@ -305,6 +312,9 @@ impl Settings {
         if timeout_seconds == 0 || timeout_seconds > 3600 {
             bail!("settings: timeout_seconds 必须在 1..=3600 内");
         }
+        if context_window == 0 {
+            bail!("settings: model.context_window 必须大于 0");
+        }
 
         Ok(Config {
             provider,
@@ -318,6 +328,7 @@ impl Settings {
             workspace: expand_tilde(workspace),
             max_tool_rounds,
             timeout_seconds,
+            context_window,
             project_trust: self.default_project_trust.unwrap_or_default(),
             temperature,
             thinking_level,
@@ -443,6 +454,7 @@ mod tests {
         let config = settings.resolve(Overrides::default()).unwrap();
         assert_eq!(config.model, DEFAULT_MODEL);
         assert_eq!(config.max_tool_rounds, 8);
+        assert_eq!(config.context_window, DEFAULT_CONTEXT_WINDOW);
     }
 
     #[test]
@@ -480,6 +492,7 @@ mod tests {
             name = "Coding Large"
             provider = "local"
             model = "vendor/coding"
+            context_window = 200000
         "#,
         )
         .unwrap();
@@ -492,6 +505,31 @@ mod tests {
         assert_eq!(config.base_url, "http://local/v1");
         assert_eq!(config.api_key_env.as_deref(), Some("LOCAL_KEY"));
         assert_eq!(config.timeout_seconds, 600);
+        assert_eq!(config.context_window, 200_000);
+    }
+
+    #[test]
+    fn zero_context_window_is_rejected() {
+        let settings: Settings = toml::from_str(
+            r#"
+            [providers.local]
+            base_url = "http://local/v1"
+            [models.small]
+            provider = "local"
+            context_window = 0
+            "#,
+        )
+        .unwrap();
+        assert!(
+            settings
+                .resolve(Overrides {
+                    model: Some("small".into()),
+                    ..Overrides::default()
+                })
+                .unwrap_err()
+                .to_string()
+                .contains("context_window")
+        );
     }
 
     #[test]

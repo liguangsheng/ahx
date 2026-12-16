@@ -7,8 +7,8 @@ mod tests;
 
 use crate::motion::Motion;
 use ahx_host::{
-    Agent, AgentEvent, CancellationToken, Message, ModelCatalog, StopReason, ThinkingLevel,
-    TurnEndReason, Usage,
+    Agent, AgentEvent, CancellationToken, ContextUsage, Message, ModelCatalog, StopReason,
+    ThinkingLevel, TurnEndReason,
 };
 use ratatui_textarea::{TextArea, WrapMode};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
@@ -167,7 +167,7 @@ pub(crate) struct App {
     pub(crate) motion: Motion,
     pub(crate) help_opened: Duration,
     pub(crate) turn_started: Option<Duration>,
-    pub(crate) usage: Usage,
+    pub(crate) context_usage: ContextUsage,
     pub(crate) toast: Option<(String, Duration)>,
     streaming_line: Option<usize>,
     streaming_thinking_line: Option<usize>,
@@ -178,6 +178,7 @@ impl App {
     pub(crate) fn new(agent: Agent, workspace: PathBuf, reduced_motion: bool) -> Self {
         let model = agent.model_name().to_owned();
         let thinking_level = agent.thinking_level();
+        let context_usage = agent.context_usage();
         let plugins = agent
             .tools()
             .manifests()
@@ -217,7 +218,7 @@ impl App {
             motion: Motion::new(reduced_motion),
             help_opened: Duration::ZERO,
             turn_started: None,
-            usage: Usage::default(),
+            context_usage,
             toast: None,
             streaming_line: None,
             streaming_thinking_line: None,

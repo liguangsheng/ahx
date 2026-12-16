@@ -13,8 +13,8 @@ pub use plugin::{
 };
 pub use tokio_util::sync::CancellationToken;
 pub use types::{
-    AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, ContentBlock, Message,
-    RetryConfig, SessionId, StopReason, StreamDelta, ThinkingFormat, ThinkingLevel,
-    ThinkingSettings, ToolCall, ToolContext, ToolDefinition, ToolResultMessage, TurnEndReason,
-    TurnResult, Usage, UserMessage,
+    AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, ContentBlock, ContextUsage,
+    DEFAULT_CONTEXT_WINDOW, Message, RetryConfig, SessionId, StopReason, StreamDelta,
+    ThinkingFormat, ThinkingLevel, ThinkingSettings, ToolCall, ToolContext, ToolDefinition,
+    ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage,
 };

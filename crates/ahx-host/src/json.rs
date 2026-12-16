@@ -183,7 +183,7 @@ impl JsonEventEncoder {
                 }
                 vec![event]
             }
-            AgentEvent::TurnFinished { .. } => Vec::new(),
+            AgentEvent::ContextUsageChanged { .. } | AgentEvent::TurnFinished { .. } => Vec::new(),
         }
     }
 }

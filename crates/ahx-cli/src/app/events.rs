@@ -173,11 +173,11 @@ impl App {
                     tool.duration_ms = duration_ms;
                 }
             }
-            AgentEvent::TurnFinished { reason, usage, .. } => {
+            AgentEvent::ContextUsageChanged { context_usage } => {
+                self.context_usage = context_usage;
+            }
+            AgentEvent::TurnFinished { reason, .. } => {
                 self.finish();
-                self.usage.input += usage.input;
-                self.usage.output += usage.output;
-                self.usage.total_tokens += usage.total_tokens;
                 match reason {
                     TurnEndReason::Completed => self.outcome = Outcome::Done,
                     TurnEndReason::ToolRoundLimit => {

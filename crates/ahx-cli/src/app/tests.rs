@@ -257,16 +257,19 @@ async fn thinking_picker_shows_supported_levels_and_model_switch_clamps_selectio
             [models.reasoner]
             provider = "compat"
             model = "reasoner"
+            context_window = 4096
             reasoning = true
             thinking_level_map = { minimal = false, xhigh = "extended" }
             [models.plain]
             provider = "compat"
             model = "plain"
+            context_window = 2048
         "#,
     )
     .await;
     let reasoner = app.catalog.exact("reasoner").unwrap();
     assert!(app.switch_model(reasoner).await);
+    assert_eq!(app.context_usage.context_window, 4096);
     app.thinking_command("");
     let picker = app.thinking_picker.as_ref().unwrap();
     assert_eq!(
@@ -287,9 +290,18 @@ async fn thinking_picker_shows_supported_levels_and_model_switch_clamps_selectio
     assert_eq!(app.thinking_level, ThinkingLevel::Low);
 
     app.set_thinking_level(ThinkingLevel::High);
+    app.context_usage.used_tokens = Some(37);
     let plain = app.catalog.exact("plain").unwrap();
     assert!(app.switch_model(plain).await);
     assert_eq!(app.thinking_level, ThinkingLevel::Off);
+    assert_eq!(app.context_usage.used_tokens, Some(37));
+    assert_eq!(app.context_usage.context_window, 2048);
+
+    app.input.insert_str("/clear");
+    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
+        .await;
+    assert_eq!(app.context_usage.used_tokens, None);
+    assert_eq!(app.context_usage.context_window, 2048);
 }
 
 #[tokio::test]

@@ -61,7 +61,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     models::draw(frame, app);
 }
 
-/// 左边品牌；右边只放会变的东西：可写（例外状态才显示）、耗时或 tokens、模型、状态点。
+/// 左边品牌；右边只放会变的东西：可写（例外状态才显示）、耗时或上下文占用、模型、状态点。
 fn top_bar(frame: &mut Frame, area: Rect, app: &App) {
     let fade = app.motion.reveal(std::time::Duration::ZERO, 0.6);
     let mut right = Vec::new();
@@ -70,10 +70,8 @@ fn top_bar(frame: &mut Frame, area: Rect, app: &App) {
     }
     let meter = if app.busy {
         format!("{:.1}s", app.elapsed().as_secs_f32())
-    } else if app.usage.total_tokens > 0 {
-        count(app.usage.total_tokens)
     } else {
-        String::new()
+        context_meter(app)
     };
     if !meter.is_empty() {
         right.extend([Span::styled(meter, style(DIM)), Span::raw("   ")]);
@@ -143,6 +141,18 @@ fn composer(frame: &mut Frame, area: Rect, app: &mut App) {
         style(BG).bg(MINT)
     });
     frame.render_widget(&app.input, text);
+}
+
+fn context_meter(app: &App) -> String {
+    let Some(used_tokens) = app.context_usage.used_tokens else {
+        return String::new();
+    };
+    let window = app.context_usage.context_window;
+    if window == 0 {
+        return String::new();
+    }
+    let percent = (u128::from(used_tokens) * 100 + u128::from(window) / 2) / u128::from(window);
+    format!("{}/{} {percent}%", count(used_tokens), count(window))
 }
 
 // 例如 1234 → 1.2k，2500000 → 2.5M。

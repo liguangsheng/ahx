@@ -219,6 +219,29 @@ pub struct ToolDefinition {
     pub parameters: Value,
 }
 
+pub const DEFAULT_CONTEXT_WINDOW: u64 = 128_000;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ContextUsage {
+    pub used_tokens: Option<u64>,
+    pub context_window: u64,
+}
+
+impl ContextUsage {
+    pub fn new(context_window: u64) -> Self {
+        Self {
+            used_tokens: None,
+            context_window,
+        }
+    }
+}
+
+impl Default for ContextUsage {
+    fn default() -> Self {
+        Self::new(DEFAULT_CONTEXT_WINDOW)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Usage {
     pub input: u64,
@@ -328,6 +351,9 @@ pub enum AgentEvent {
         call_id: String,
         duration_ms: u128,
         cancelled: bool,
+    },
+    ContextUsageChanged {
+        context_usage: ContextUsage,
     },
     TurnFinished {
         reason: TurnEndReason,

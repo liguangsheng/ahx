@@ -235,10 +235,12 @@ impl App {
         };
         let previous_thinking = self.thinking_level;
         let effective_thinking = previous_thinking.clamp(&switch.thinking.supported_levels());
-        self.agent
-            .lock()
-            .await
-            .set_model(switch.model, switch.temperature, switch.max_tool_rounds);
+        let context_window = {
+            let mut agent = self.agent.lock().await;
+            agent.set_model(switch.model, switch.temperature, switch.max_tool_rounds);
+            agent.context_usage().context_window
+        };
+        self.context_usage.context_window = context_window;
         self.thinking_level = effective_thinking;
         self.model = switch.name.clone();
         self.current_model = Some(index);

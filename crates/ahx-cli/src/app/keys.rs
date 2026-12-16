@@ -136,12 +136,17 @@ impl App {
         }
         match command {
             "/help" => self.open_help(),
+            "/clear" if self.busy => self.notify("请求进行中"),
             "/clear" => {
-                self.agent.lock().await.clear_history();
+                let context_usage = {
+                    let mut agent = self.agent.lock().await;
+                    agent.clear_history();
+                    agent.context_usage()
+                };
+                self.context_usage = context_usage;
                 self.lines.clear();
                 self.tool_states.clear();
                 self.scroll = Scroll::default();
-                self.usage = Usage::default();
                 self.outcome = Outcome::Done;
             }
             "/plugins" => {

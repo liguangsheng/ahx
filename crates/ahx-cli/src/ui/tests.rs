@@ -1,8 +1,8 @@
 use super::{draw, theme::*};
 use crate::{app::App, test_support};
 use ahx_host::{
-    AgentEvent, AssistantMessage, ContentBlock, Message, StopReason, ToolResultMessage,
-    TurnEndReason, Usage,
+    AgentEvent, AssistantMessage, ContentBlock, ContextUsage, Message, StopReason,
+    ToolResultMessage, TurnEndReason, Usage,
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend, style::Color};
@@ -103,10 +103,20 @@ fn conversation(app: &mut App) {
             content: vec![ContentBlock::Text {
                 text: "## 一个清晰的边界\n\n用 **Rust** 组合能力，保留 `Model`、`Tool` 和 `Plugin` 三个接口。\n\n```rust\nregistry.register_plugin(WorkspacePlugin::new(root)?)?;\n```".into(),
             }],
-            usage: Usage::default(),
+            usage: Usage {
+                input: 1200,
+                output: 34,
+                total_tokens: 1234,
+            },
             stop_reason: StopReason::Stop,
             error_message: None,
         }),
+    });
+    app.apply_event(AgentEvent::ContextUsageChanged {
+        context_usage: ContextUsage {
+            used_tokens: Some(1234),
+            context_window: 128_000,
+        },
     });
     app.apply_event(AgentEvent::ToolCallStarted {
         call_id: "call-1".into(),
@@ -129,12 +139,32 @@ fn conversation(app: &mut App) {
     });
     app.apply_event(AgentEvent::TurnFinished {
         reason: TurnEndReason::Completed,
-        usage: Usage {
-            total_tokens: 1234,
-            ..Usage::default()
-        },
+        usage: Usage::default(),
         rounds: 2,
     });
+}
+
+#[test]
+fn top_bar_shows_context_usage_only_when_idle() {
+    let mut app = test_support::app();
+    let empty = squash(&render(&mut app, 120, 36));
+    assert!(!empty.contains("/128.0k"), "{empty}");
+
+    app.apply_event(AgentEvent::ContextUsageChanged {
+        context_usage: ContextUsage {
+            used_tokens: Some(12_000),
+            context_window: 128_000,
+        },
+    });
+    let idle = squash(&render(&mut app, 120, 36));
+    assert!(idle.contains("12.0k/128.0k9%"), "{idle}");
+
+    app.busy = true;
+    app.turn_started = Some(std::time::Duration::from_secs(1));
+    app.motion.now = std::time::Duration::from_secs(3);
+    let busy = squash(&render(&mut app, 120, 36));
+    assert!(busy.contains("2.0s"), "{busy}");
+    assert!(!busy.contains("12.0k/128.0k"), "{busy}");
 }
 
 #[test]
@@ -169,7 +199,7 @@ fn welcome_and_conversation_adapt_to_terminal_sizes() {
         conversation(&mut app);
         let output = render(&mut app, width, height);
         if width >= 80 {
-            assert!(output.contains("1.2k"));
+            assert!(output.contains("1.2k/128.0k 1%"));
             assert!(output.contains("read  README.md"));
         }
         app.show_help = true;
@@ -262,9 +292,9 @@ fn conversation_cards_have_no_labels_or_hints() {
     conversation(&mut app);
     let output = render(&mut app, 120, 36);
     let flat = squash(&output);
-    // 工具只占一行：名称、关键参数、状态；顶栏只有 tokens、模型、状态点。
+    // 工具只占一行：名称、关键参数、状态；顶栏显示上下文占用、模型、状态点。
     assert!(flat.contains("┃readREADME.md✓12ms"), "{output}");
-    assert!(flat.contains("1.2ktest-model·off●"), "{output}");
+    assert!(flat.contains("1.2k/128.0k1%test-model·off●"), "{output}");
     for noise in [
         "AHX",
         "YOU",

@@ -383,8 +383,13 @@ class Model(http.server.BaseHTTPRequestHandler):
             assert messages[-1]["content"] == "sandbox fixture"
             choice = {"index": 0, "delta": {"content": "## UI smoke\n\n你好，界面已就绪。"}, "finish_reason": "stop"}
         try:
-            # 每次响应 7 个 token：顶栏的累计数只在一轮结束时更新，可以拿来判断本轮已结束。
-            usage = {"prompt_tokens": 5, "completion_tokens": 2, "total_tokens": 7}
+            # 每个成功响应的 prompt_tokens 使用请求序号，确保顶栏变化可作为轮次结束信号。
+            prompt_tokens = len(self.server.requests)
+            usage = {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": 2,
+                "total_tokens": prompt_tokens + 2,
+            }
             event = json.dumps({"choices": [choice], "usage": usage}, ensure_ascii=False)
             self.wfile.write(f"data: {event}\n\ndata: [DONE]\n\n".encode())
             self.wfile.flush()
@@ -486,18 +491,28 @@ def main():
         last_send_mark = screen.mark()
         os.write(master, data)
 
-    tokens = [0]
+    def count_tokens(value):
+        if value < 1_000:
+            return str(value)
+        if value < 1_000_000:
+            return f"{value / 1_000:.1f}k"
+        return f"{value / 1_000_000:.1f}M"
+
+    def context_meter():
+        model = server.requests[-1]["model"]
+        window = {"alpha-model-id": 1_024, "beta-model-id": 2_048}.get(model, 128_000)
+        used = len(server.requests) + 2
+        percent = (used * 100 + window // 2) // window
+        return f"{count_tokens(used)}/{count_tokens(window)} {percent}%"
 
     def turn(message):
-        # 模拟服务每轮收到两次请求（工具调用与结果），共 14 个 token。
-        # 顶栏出现新的累计数即本轮结束，之后的按键不会撞上“请求进行中”。
+        # 最后一次模型响应的输入 + 输出用量会替代前一次值，不累计工具轮。
         before = len(server.requests)
         mark = screen.mark()
         send(message)
         read_until(lambda _: len(server.requests) >= before + 2,
                    f"本轮请求 ({before} -> {len(server.requests)})")
-        tokens[0] += 14
-        expect(str(tokens[0]), mark)
+        expect(context_meter(), mark)
         return [request["model"] for request in server.requests[before:]]
 
     def setup_terminal():
@@ -520,8 +535,8 @@ def main():
                 "[providers.mock]\n"
                 'api = "openai-completions"\n'
                 f'base_url = "http://127.0.0.1:{server.server_port}/v1"\n'
-                '[models.alpha]\nname = "Alpha Mock"\nprovider = "mock"\nmodel = "alpha-model-id"\n'
-                '[models.beta]\nname = "Beta Mock"\nprovider = "mock"\nmodel = "beta-model-id"\n'
+                '[models.alpha]\nname = "Alpha Mock"\nprovider = "mock"\nmodel = "alpha-model-id"\ncontext_window = 1024\n'
+                '[models.beta]\nname = "Beta Mock"\nprovider = "mock"\nmodel = "beta-model-id"\ncontext_window = 2048\n'
             )
             # 不读用户的 ~/.ahx/settings.toml 和 AHX_* 变量：结果只取决于脚本参数。
             env = {k: v for k, v in os.environ.items() if not k.startswith("AHX_")}
@@ -541,7 +556,7 @@ def main():
             read_until(lambda _: len(server.requests) >= 2, "命令行首条消息完成")
             expect("UI smoke")
             assert server.requests[0]["messages"][-1] == {"role": "user", "content": "launch prompt"}
-            tokens[0] = 14
+            expect(context_meter())  # 初始回复用量
             send(b"\x1bOP")
             expect("快捷键")
             start = screen.mark()
@@ -603,6 +618,7 @@ def main():
             start = screen.mark()
             send(b"\r")
             expect("Beta Mock · mock", start)  # 会话里的切换卡片
+            expect("/2.0k", start)  # 窗口切换，用量保留
             assert server.requests[-1]["model"] == "smoke-model"
             models = turn(b"after switch\r")
             assert models == ["beta-model-id"] * len(models), models
