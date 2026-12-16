@@ -122,7 +122,7 @@ pub async fn prepare(
         exclude: &excluded_tools,
         no_tools: options.no_tools,
     };
-    let (registry, workspace) = registry(&config.workspace, &choice)?;
+    let (registry, workspace) = registry(&config, &choice)?;
 
     let model = models::connect(&config)?;
     let project = workspace.join(prompt::PROJECT_DIR);
@@ -200,11 +200,15 @@ pub async fn prepare(
     }))
 }
 
-fn registry(workspace: &std::path::Path, choice: &Choice<'_>) -> Result<(ToolRegistry, PathBuf)> {
-    let plugin = ahx_workspace::WorkspacePlugin::new(workspace)?;
+fn registry(config: &config::Config, choice: &Choice<'_>) -> Result<(ToolRegistry, PathBuf)> {
+    let plugin = ahx_workspace::WorkspacePlugin::new(&config.workspace)?;
     let root = plugin.root().to_path_buf();
     let mut registry = ToolRegistry::new();
     registry.register_plugin(plugin)?;
+    registry.register_plugin(ahx_shell::ShellPlugin::new(
+        config.shell_path.clone(),
+        config.shell_command_prefix.clone(),
+    ))?;
     let selected = tools::select(registry.names(), &tools::DEFAULT_TOOLS, choice)?;
     registry.retain(|name| selected.iter().any(|keep| keep == name));
     Ok((registry, root))

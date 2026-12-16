@@ -316,7 +316,16 @@ pub struct ToolContext {
 
 impl ToolContext {
     pub fn new(session_id: SessionId, working_dir: PathBuf) -> Self {
-        Self::with_runtime(session_id, working_dir, CancellationToken::new(), |_| {})
+        Self::with_cancellation(session_id, working_dir, CancellationToken::new())
+    }
+
+    /// 带外部取消令牌的上下文；插件测试用它模拟 Esc。
+    pub fn with_cancellation(
+        session_id: SessionId,
+        working_dir: PathBuf,
+        cancellation: CancellationToken,
+    ) -> Self {
+        Self::with_runtime(session_id, working_dir, cancellation, |_| {})
     }
 
     pub fn cancellation_token(&self) -> &CancellationToken {

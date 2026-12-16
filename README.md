@@ -83,6 +83,10 @@ max_tool_rounds = 8
 # default_thinking_level = "medium"
 # 默认工具通过 default_tools 配置；例如只在默认选择上加入 write：
 # default_tools = ["+write"]
+# bash 用的 shell：默认 /bin/bash，否则 PATH 里的 bash，最后 sh
+# shell_path = "~/bin/bash"
+# 每条命令前先执行这段；用换行拼接，例如开启 alias：
+# shell_command_prefix = "shopt -s expand_aliases\nsource ~/.bash_aliases"
 no_motion = false
 
 [providers.hosted]
@@ -287,6 +291,7 @@ crates/ahx-host       配置、模型目录、提示词、信任、工具选择�
 crates/ahx-openai     OpenAI Chat Completions 兼容适配器，支持 JSON/SSE
 crates/ahx-cli        命令行入口与 fullscreen ratatui 前端
 plugins/ahx-workspace 工作区文件插件
+plugins/ahx-shell      bash 工具
 ```
 
 工作区路径仅作为相对路径的解析基准；文件工具使用普通文件系统，绝对路径和 `~/` 路径也可用。它不构成访问隔离边界。
@@ -296,6 +301,8 @@ plugins/ahx-workspace 工作区文件插件
 `edit` 同 Pi：`edits` 里每段 `oldText` 在原文中恰好出现一次且互不重叠，精确匹配失败时按 Pi 的规则宽松匹配；保留 BOM 与未触碰行的换行风格，成功文本为 `Successfully replaced N block(s) in <path>.`，`details` 带 `diff`、`patch` 与 `firstChangedLine`，`Ctrl-O` 展开卡片时按行上色。
 
 `write` 同 Pi：自动建父目录，存在则覆盖，成功文本为 `Successfully wrote to <path>`，不限制内容大小，错误带系统调用与绝对路径。
+
+`bash` 在 `plugins/ahx-shell`，默认不声明；`--tools +bash` 或 `default_tools = ["+bash"]` 启用。参数、描述与文本同 Pi：stdout 与 stderr 合并；输出经进度回调流式上报；保留最后 2000 行或 50KB（先到者为准），截断时把全文写入临时文件并在结果里给出路径；非 0 退出、超时和取消都以错误结果交回模型，文本分别带 `Command exited with code N`、`Command timed out after N seconds`、`Command aborted`。每个命令单独一个进程组，超时和 Esc 都结束整个组。`shell_path` 与 `shell_command_prefix` 同 Pi 的 `shellPath`、`shellCommandPrefix`。ahx 不注入 Pi 的 `PI_*` 会话变量。
 
 依赖单向流动：`ahx-cli` 通过 `ahx-host` 获取组装好的 Agent、模型目录和结构化提示词来源；`ahx-host` 依赖 `ahx-core` 并显式注册 adapter 与插件，不依赖终端或界面库。新增打印 / JSON 前端可复用宿主入口，不需要引入 ratatui 或 crossterm。
 

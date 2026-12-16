@@ -40,6 +40,10 @@ pub(crate) struct Settings {
     pub(crate) temperature: Option<f32>,
     /// 对应 Pi 的 defaultTools：普通名字取代内置默认，+名字 / -名字 按顺序增删；空列表全部禁用。
     pub(crate) default_tools: Option<Vec<String>>,
+    /// 对应 Pi 的 shellPath：覆盖 bash 可执行文件。
+    pub(crate) shell_path: Option<PathBuf>,
+    /// 对应 Pi 的 shellCommandPrefix：每条命令前先跑这段。
+    pub(crate) shell_command_prefix: Option<String>,
     pub(crate) no_motion: Option<bool>,
     pub(crate) retry: RetrySettings,
 }
@@ -160,6 +164,8 @@ pub(crate) struct Config {
     pub(crate) thinking: ThinkingSettings,
     pub(crate) thinking_problem: Option<String>,
     pub(crate) default_tools: Option<Vec<String>>,
+    pub(crate) shell_path: Option<PathBuf>,
+    pub(crate) shell_command_prefix: Option<String>,
     pub(crate) no_motion: bool,
     pub(crate) retry: RetryConfig,
 }
@@ -341,6 +347,11 @@ impl Settings {
             thinking,
             thinking_problem,
             default_tools: self.default_tools.clone(),
+            shell_path: self
+                .shell_path
+                .as_ref()
+                .map(|path| expand_tilde(path.clone())),
+            shell_command_prefix: self.shell_command_prefix.clone(),
             no_motion,
             retry,
         })
@@ -469,6 +480,21 @@ mod tests {
         assert_eq!(config.model, DEFAULT_MODEL);
         assert_eq!(config.max_tool_rounds, 8);
         assert_eq!(config.context_window, DEFAULT_CONTEXT_WINDOW);
+    }
+
+    #[test]
+    fn shell_settings_expand_tilde_and_keep_command_prefix() {
+        let settings: Settings =
+            toml::from_str("shell_path = '~/bin/bash'\nshell_command_prefix = 'set -e'\n").unwrap();
+        let config = settings.resolve(Overrides::default()).unwrap();
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(config.shell_path, Some(home.join("bin/bash")));
+        assert_eq!(config.shell_command_prefix.as_deref(), Some("set -e"));
+
+        let settings: Settings = toml::from_str("").unwrap();
+        let config = settings.resolve(Overrides::default()).unwrap();
+        assert!(config.shell_path.is_none());
+        assert!(config.shell_command_prefix.is_none());
     }
 
     #[test]

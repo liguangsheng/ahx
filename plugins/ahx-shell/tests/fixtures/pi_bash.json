@@ -1,0 +1,315 @@
+{
+  "source": "pi 1.9.0 dist/core/tools/bash.js",
+  "schema": {
+    "name": "bash",
+    "description": "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "command"
+      ],
+      "properties": {
+        "command": {
+          "type": "string",
+          "description": "Shell command to execute"
+        },
+        "timeout": {
+          "type": "number",
+          "description": "Timeout in seconds (optional, no default timeout)"
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "echo",
+      "command": "echo hello",
+      "isError": false,
+      "output": {
+        "length": 6,
+        "checksum": 542,
+        "head": "hello\n",
+        "tail": "hello\n"
+      },
+      "details": null
+    },
+    {
+      "name": "exit_code",
+      "command": "echo before; exit 3",
+      "isError": true,
+      "output": {
+        "length": 35,
+        "checksum": 3037,
+        "head": "before\n\n\nCommand exited with code 3",
+        "tail": "before\n\n\nCommand exited with code 3"
+      },
+      "details": null
+    },
+    {
+      "name": "empty_output",
+      "command": "true",
+      "isError": false,
+      "output": {
+        "length": 11,
+        "checksum": 1023,
+        "head": "(no output)",
+        "tail": "(no output)"
+      },
+      "details": null
+    },
+    {
+      "name": "unicode",
+      "command": "printf '中文\\n🌍\\n'",
+      "isError": false,
+      "output": {
+        "length": 12,
+        "checksum": 1800,
+        "head": "中文\n🌍\n",
+        "tail": "中文\n🌍\n"
+      },
+      "details": null
+    },
+    {
+      "name": "invalid_utf8",
+      "command": "printf 'a\\xffb\\xfe\\nnext\\n'",
+      "isError": false,
+      "output": {
+        "length": 14,
+        "checksum": 1900,
+        "head": "a�b�\nnext\n",
+        "tail": "a�b�\nnext\n"
+      },
+      "details": null
+    },
+    {
+      "name": "no_trailing_newline",
+      "command": "printf 'no newline'",
+      "isError": false,
+      "output": {
+        "length": 10,
+        "checksum": 1007,
+        "head": "no newline",
+        "tail": "no newline"
+      },
+      "details": null
+    },
+    {
+      "name": "crlf",
+      "command": "printf 'a\\r\\nb\\r\\n'",
+      "isError": false,
+      "output": {
+        "length": 6,
+        "checksum": 241,
+        "head": "a\r\nb\r\n",
+        "tail": "a\r\nb\r\n"
+      },
+      "details": null
+    },
+    {
+      "name": "many_lines",
+      "command": "seq 1 2100",
+      "isError": false,
+      "output": {
+        "length": 9154,
+        "checksum": 393080,
+        "head": "101\n102\n103\n104\n105\n106\n107\n108\n109\n110\n111\n112\n113\n114\n115\n116\n117\n118\n119\n120\n121\n122\n123\n124\n125\n126\n127\n128\n129\n130\n",
+        "tail": "1\n2072\n2073\n2074\n2075\n2076\n2077\n2078\n2079\n2080\n2081\n2082\n2083\n2084\n2085\n2086\n2087\n2088\n2089\n2090\n2091\n2092\n2093\n2094\n2095\n2096\n2097\n2098\n2099\n2100\n\n[Showing lines 101-2100 of 2100. Full output: <LOG>]"
+      },
+      "details": {
+        "truncation": {
+          "content": {
+            "length": 9100,
+            "checksum": 389040,
+            "head": "101\n102\n103\n104\n105\n106\n107\n108\n109\n110\n111\n112\n113\n114\n115\n116\n117\n118\n119\n120\n121\n122\n123\n124\n125\n126\n127\n128\n129\n130\n",
+            "tail": "\n2061\n2062\n2063\n2064\n2065\n2066\n2067\n2068\n2069\n2070\n2071\n2072\n2073\n2074\n2075\n2076\n2077\n2078\n2079\n2080\n2081\n2082\n2083\n2084\n2085\n2086\n2087\n2088\n2089\n2090\n2091\n2092\n2093\n2094\n2095\n2096\n2097\n2098\n2099\n2100"
+          },
+          "truncated": true,
+          "truncatedBy": "lines",
+          "totalLines": 2100,
+          "totalBytes": 9393,
+          "outputLines": 2000,
+          "outputBytes": 9100,
+          "lastLinePartial": false,
+          "firstLineExceedsLimit": false,
+          "maxLines": 2000,
+          "maxBytes": 51200
+        },
+        "fullOutputPath": "<LOG>"
+      },
+      "fullOutputBytes": 9393
+    },
+    {
+      "name": "long_single_line",
+      "command": "printf 'x%.0s' $(seq 1 60000)",
+      "isError": false,
+      "output": {
+        "length": 51270,
+        "checksum": 6149368,
+        "head": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\n[Showing last 50.0KB of line 1 (line is 58.6KB). Full output: <LOG>]"
+      },
+      "details": {
+        "truncation": {
+          "content": {
+            "length": 51200,
+            "checksum": 6144000,
+            "head": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+            "tail": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+          },
+          "truncated": true,
+          "truncatedBy": "bytes",
+          "totalLines": 1,
+          "totalBytes": 60000,
+          "outputLines": 1,
+          "outputBytes": 51200,
+          "lastLinePartial": true,
+          "firstLineExceedsLimit": false,
+          "maxLines": 2000,
+          "maxBytes": 51200
+        },
+        "fullOutputPath": "<LOG>"
+      },
+      "fullOutputBytes": 60000
+    },
+    {
+      "name": "long_line_then_tail",
+      "command": "printf 'y%.0s' $(seq 1 60000); printf '\\ntail\\n'",
+      "isError": false,
+      "output": {
+        "length": 65,
+        "checksum": 5104,
+        "head": "tail\n\n[Showing lines 2-2 of 2 (50.0KB limit). Full output: <LOG>]",
+        "tail": "tail\n\n[Showing lines 2-2 of 2 (50.0KB limit). Full output: <LOG>]"
+      },
+      "details": {
+        "truncation": {
+          "content": {
+            "length": 4,
+            "checksum": 426,
+            "head": "tail",
+            "tail": "tail"
+          },
+          "truncated": true,
+          "truncatedBy": "bytes",
+          "totalLines": 2,
+          "totalBytes": 60006,
+          "outputLines": 1,
+          "outputBytes": 4,
+          "lastLinePartial": false,
+          "firstLineExceedsLimit": false,
+          "maxLines": 2000,
+          "maxBytes": 51200
+        },
+        "fullOutputPath": "<LOG>"
+      },
+      "fullOutputBytes": 60006
+    },
+    {
+      "name": "blank_lines_after_long",
+      "command": "printf 'z%.0s' $(seq 1 60000); printf '\\n\\n\\n'",
+      "isError": false,
+      "output": {
+        "length": 51266,
+        "checksum": 6251308,
+        "head": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        "tail": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n\n\n\n[Showing last 50.0KB of line 1 (line is 0B). Full output: <LOG>]"
+      },
+      "details": {
+        "truncation": {
+          "content": {
+            "length": 51200,
+            "checksum": 6246176,
+            "head": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+            "tail": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\n\n"
+          },
+          "truncated": true,
+          "truncatedBy": "bytes",
+          "totalLines": 3,
+          "totalBytes": 60003,
+          "outputLines": 3,
+          "outputBytes": 51200,
+          "lastLinePartial": true,
+          "firstLineExceedsLimit": false,
+          "maxLines": 2000,
+          "maxBytes": 51200
+        },
+        "fullOutputPath": "<LOG>"
+      },
+      "fullOutputBytes": 60003
+    },
+    {
+      "name": "exit_signal",
+      "command": "kill -TERM $$; echo unreachable",
+      "isError": true,
+      "output": {
+        "length": 41,
+        "checksum": 3524,
+        "head": "(no output)\n\nCommand exited with code 143",
+        "tail": "(no output)\n\nCommand exited with code 143"
+      },
+      "details": null
+    },
+    {
+      "name": "timeout",
+      "command": "sleep 5",
+      "timeout": 0.2,
+      "error": "Command timed out after 0.2 seconds"
+    },
+    {
+      "name": "timeout_with_output",
+      "command": "echo started; sleep 5",
+      "timeout": 0.2,
+      "error": "started\n\n\nCommand timed out after 0.2 seconds"
+    },
+    {
+      "name": "timeout_background_writer",
+      "command": "(sleep 5; echo late) & echo started; sleep 5",
+      "timeout": 0.2,
+      "error": "started\n\n\nCommand timed out after 0.2 seconds"
+    },
+    {
+      "name": "prefix",
+      "command": "echo body",
+      "prefix": "export PREFIXED=yes",
+      "isError": false,
+      "output": {
+        "length": 5,
+        "checksum": 440,
+        "head": "body\n",
+        "tail": "body\n"
+      },
+      "details": null
+    },
+    {
+      "name": "prefix_multiline",
+      "command": "echo one; echo two",
+      "prefix": "set -e",
+      "isError": false,
+      "output": {
+        "length": 8,
+        "checksum": 688,
+        "head": "one\ntwo\n",
+        "tail": "one\ntwo\n"
+      },
+      "details": null
+    },
+    {
+      "name": "bad_timeout_zero",
+      "command": "echo x",
+      "timeout": 0,
+      "error": "Invalid timeout: must be a finite number of seconds"
+    },
+    {
+      "name": "bad_timeout_negative",
+      "command": "echo x",
+      "timeout": -1,
+      "error": "Invalid timeout: must be a finite number of seconds"
+    },
+    {
+      "name": "bad_timeout_too_large",
+      "command": "echo x",
+      "timeout": 2147484,
+      "error": "Invalid timeout: maximum is 2147483.647 seconds"
+    }
+  ]
+}

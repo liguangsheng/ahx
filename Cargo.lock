@@ -40,6 +40,7 @@ version = "0.1.0"
 dependencies = [
  "ahx-core",
  "ahx-openai",
+ "ahx-shell",
  "ahx-workspace",
  "anyhow",
  "dirs",
@@ -62,6 +63,19 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "ahx-shell"
+version = "0.1.0"
+dependencies = [
+ "ahx-core",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
