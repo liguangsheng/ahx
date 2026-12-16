@@ -186,19 +186,24 @@ HTTP 429、500、502、503、504、520、524、525、网络错误、流中断和
 
 ## 系统提示词
 
-与 Pi 相同，系统提示词由 Markdown 文件提供，不写在 `settings.toml` 里：
+与 Pi 相同，系统提示词由若干段拼成，段落与顺序照 `dist/core/system-prompt.js`：
 
-| 文件 | 作用 |
-| --- | --- |
-| `~/.ahx/SYSTEM.md` | 替换内置提示词 |
-| `~/.ahx/APPEND_SYSTEM.md` | 追加到提示词末尾 |
-| `<workspace>/.ahx/SYSTEM.md` | 项目级替换，需信任 |
-| `<workspace>/.ahx/APPEND_SYSTEM.md` | 项目级追加，需信任 |
+1. **preamble**：`--system-prompt` > 已信任的 `<workspace>/.ahx/SYSTEM.md` > `~/.ahx/SYSTEM.md` > Pi 的内置开头。
+2. **`<tools>`**：选中工具的 snippet，按工具选择顺序，例如 `- read: Read file contents`。
+3. **`<rules>`**：只有 bash 时给出 `Use bash for file operations like ls, rg, find`，随后是各启用工具的准则，最后是 `Be concise in your responses`、`Show file paths clearly when working with files`。
+4. **`<addendum>`**：`--append-system-prompt`（可多次，空行拼接）> 已信任的项目 `.ahx/APPEND_SYSTEM.md` > `~/.ahx/APPEND_SYSTEM.md`。
+5. **`<project_context>`**：上下文文件，见下。
+6. **`<cwd>`**：工作区路径。
 
-- 同名文件不合并：已信任的项目文件存在时，完全取代全局同名文件；文件为空则回到内置提示词。
+- 自定义 preamble 存在时，Pi 只保留 preamble、addendum、project_context、cwd，不再输出 `<tools>` 与 `<rules>`；ahx 相同。
+- 不输出 Pi 的 `<docs>` 段：那是指向 Pi 安装包文档的路径，ahx 没有等价文件。`bash` 的“可以查看 `PI_*` 环境变量”准则按 Pi 原样保留，但 ahx 目前不注入这些变量。
+- 同名提示词文件不合并：已信任的项目文件存在时取代全局同名文件；文件为空则使用内置 preamble，不回落到全局文件。
 - `--system-prompt <TEXT|PATH>` 优先于所有 `SYSTEM.md`；`--append-system-prompt <TEXT|PATH>` 可多次给出，取代 `APPEND_SYSTEM.md`。参数指向已存在的文件时读文件，否则按字面文本处理。旧参数 `--system` 仍可用。
-- 最终顺序：基础提示词 → 插件的工具说明 → 追加段。追加段在最后，可以覆盖前面的约定。
 - 启动页显示实际生效的来源，例如 `SYSTEM.md · 项目`。
+
+### 上下文文件
+
+与 Pi 相同的发现顺序：先看全局目录 `~/.ahx/`，再从工作区根目录到 cwd 逐级各取一个；每级按 `AGENTS.override.md`、`AGENTS.md`、`AGENTS.MD`、`CLAUDE.md`、`CLAUDE.MD` 的顺序取第一个存在的文件。内容原样放进 `<project_context>`，带绝对路径；`--no-context-files` 关闭发现。上下文文件不受项目信任限制（同 Pi）。
 
 项目文件可能来自克隆的仓库，因此加载前需要信任决定，规则同 Pi：
 

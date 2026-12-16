@@ -5,7 +5,7 @@ use crate::{
     driver::{self, ExecError},
     truncate::{MAX_BYTES, format_size},
 };
-use ahx_core::{Tool, ToolContext, ToolDefinition, ToolError, ToolOutput, async_trait};
+use ahx_core::{Tool, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolPrompt, async_trait};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -57,6 +57,17 @@ impl Tool for BashTool {
                     "timeout": {"type": "number", "description": "Timeout in seconds (optional, no default timeout)"}
                 }
             }),
+        }
+    }
+
+    fn prompt(&self) -> ToolPrompt {
+        ToolPrompt {
+            snippet: Some("Execute bash commands (ls, grep, find, etc.)".into()),
+            // 照 Pi 原样：ahx 尚未注入 PI_* 变量，这条准则暂时只是文案。
+            guidelines: vec![
+                "You can inspect PI_* environment variables for current model and session details."
+                    .into(),
+            ],
         }
     }
 

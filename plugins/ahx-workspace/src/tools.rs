@@ -1,7 +1,7 @@
 use crate::driver::{EditResult, ListResult, ReadResult, Workspace, WriteResult};
 use crate::edit_diff::EditBlock;
 use crate::search::{self, FindRequest, GrepRequest, Output as SearchOutput};
-use ahx_core::{Tool, ToolContext, ToolDefinition, ToolError, ToolOutput, async_trait};
+use ahx_core::{Tool, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolPrompt, async_trait};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::Arc};
@@ -263,6 +263,36 @@ impl Tool for FileTool {
             name: name.into(),
             description: description.into(),
             parameters,
+        }
+    }
+
+    fn prompt(&self) -> ToolPrompt {
+        let (snippet, guidelines): (&str, &[&str]) = match self.action {
+            Action::List => ("List directory contents", &[]),
+            Action::Read => (
+                "Read file contents",
+                &["Use read to examine files instead of cat or sed."],
+            ),
+            Action::Search => (
+                "Search file contents for patterns (respects .gitignore)",
+                &[],
+            ),
+            Action::Write => (
+                "Create or overwrite files",
+                &["Use write only for new files or complete rewrites."],
+            ),
+            Action::Edit => (
+                "Make precise file edits with exact text replacement, including multiple disjoint edits in one call",
+                &[
+                    "Use edit for targeted changes. Batch changes to one file in a single call.",
+                    "Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.",
+                ],
+            ),
+            Action::Find => ("Find files by glob pattern (respects .gitignore)", &[]),
+        };
+        ToolPrompt {
+            snippet: Some(snippet.into()),
+            guidelines: guidelines.iter().map(|rule| (*rule).to_owned()).collect(),
         }
     }
 

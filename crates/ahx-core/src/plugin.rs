@@ -23,6 +23,13 @@ pub enum ToolError {
     Direct(String),
 }
 
+/// 工具在系统提示词里的说明：一行 snippet 加若干准则，同 Pi 的 promptSnippet / promptGuidelines。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ToolPrompt {
+    pub snippet: Option<String>,
+    pub guidelines: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ToolOutput {
     /// 作为 tool 消息原样交给模型，并显示在展开的工具卡片中。
@@ -34,6 +41,10 @@ pub struct ToolOutput {
 #[async_trait]
 pub trait Tool: Send + Sync {
     fn definition(&self) -> ToolDefinition;
+
+    fn prompt(&self) -> ToolPrompt {
+        ToolPrompt::default()
+    }
 
     async fn execute(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError>;
 }
@@ -67,6 +78,7 @@ pub struct ToolRegistry {
     tools: BTreeMap<String, Box<dyn Tool>>,
     definitions: Vec<ToolDefinition>,
     names: Vec<String>,
+    tool_prompts: BTreeMap<String, ToolPrompt>,
     manifests: Vec<PluginManifest>,
     prompts: Vec<String>,
 }
@@ -87,8 +99,10 @@ impl ToolRegistry {
 
         let mut pending = BTreeMap::new();
         let mut definitions = Vec::new();
+        let mut tool_prompts = BTreeMap::new();
         for tool in plugin.tools() {
             let def = tool.definition();
+            let prompt = tool.prompt();
             let name = &def.name;
             if !(1..=64).contains(&name.len())
                 || !name
@@ -102,10 +116,12 @@ impl ToolRegistry {
             if self.names.contains(name) || pending.insert(name.clone(), tool).is_some() {
                 return Err(RegistryError::DuplicateTool(def.name));
             }
+            tool_prompts.insert(def.name.clone(), prompt);
             definitions.push(def);
         }
 
         self.tools.append(&mut pending);
+        self.tool_prompts.append(&mut tool_prompts);
         self.names
             .extend(definitions.iter().map(|def| def.name.clone()));
         self.definitions.extend(definitions);
@@ -119,12 +135,12 @@ impl ToolRegistry {
         Ok(())
     }
 
-    /// 只保留 `keep` 返回 true 的工具。未保留的不再出现在 `definitions()` 里，`get()` 也取不到，
-    /// 模型仍调用时按未知工具处理。例如只读启动：`registry.retain(|name| name != "write")`。
     /// 只保留 `order` 里的工具，并按此顺序排列定义：模型看到的 tools 数组顺序由这里决定。
     pub fn retain_ordered(&mut self, order: &[String]) {
         self.tools
             .retain(|name, _| order.iter().any(|keep| keep == name));
+        self.tool_prompts
+            .retain(|name, _| self.tools.contains_key(name));
         self.definitions.sort_by_key(|definition| {
             order
                 .iter()
@@ -135,8 +151,12 @@ impl ToolRegistry {
             .retain(|def| self.tools.contains_key(&def.name));
     }
 
+    /// 只保留 `keep` 返回 true 的工具。未保留的不再出现在 `definitions()` 里，`get()` 也取不到，
+    /// 模型仍调用时按未知工具处理。
     pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
         self.tools.retain(|name, _| keep(name));
+        self.tool_prompts
+            .retain(|name, _| self.tools.contains_key(name));
         self.definitions
             .retain(|def| self.tools.contains_key(&def.name));
     }
@@ -157,6 +177,11 @@ impl ToolRegistry {
 
     pub fn system_prompts(&self) -> &[String] {
         &self.prompts
+    }
+
+    /// 选中工具的提示词说明；未选中或未提供时为 None。
+    pub fn tool_prompt(&self, name: &str) -> Option<&ToolPrompt> {
+        self.tool_prompts.get(name)
     }
 
     /// 只返回选中的工具。

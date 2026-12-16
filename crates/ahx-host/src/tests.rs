@@ -111,3 +111,93 @@ fn unselected_tools_stay_registered_but_hidden() {
     .unwrap();
     assert!(error.to_string().contains("'nope'"), "{error}");
 }
+
+fn write_prompt_files(root: &std::path::Path, files: Option<&Value>) {
+    let Some(files) = files.and_then(Value::as_object) else {
+        return;
+    };
+    for (name, content) in files {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content.as_str().unwrap()).unwrap();
+    }
+}
+
+fn render_prompt_case(
+    case: &Value,
+    workspace: &std::path::Path,
+    global: &std::path::Path,
+) -> String {
+    write_prompt_files(global, case.get("global_files"));
+    write_prompt_files(workspace, case.get("workspace_files"));
+    write_prompt_files(
+        &workspace.join(crate::prompt::PROJECT_DIR),
+        case.get("project_files"),
+    );
+    let cwd = match case.get("cwd_subdir").and_then(Value::as_str) {
+        Some(subdir) => workspace.join(subdir),
+        None => workspace.to_path_buf(),
+    };
+    std::fs::create_dir_all(&cwd).unwrap();
+
+    let system_prompt = case.get("system_prompt").and_then(Value::as_str);
+    let append: Vec<String> = case
+        .get("append_system_prompt")
+        .and_then(Value::as_str)
+        .map(|text| vec![text.to_owned()])
+        .unwrap_or_default();
+    let selected = case
+        .get("tools")
+        .and_then(Value::as_str)
+        .map(crate::tools::split);
+    let choice = Choice {
+        tools: selected.as_deref(),
+        ..Choice::default()
+    };
+    let (registry, _) = registry(&config(workspace), &choice).unwrap();
+    let sources = crate::prompt::Sources {
+        system: system_prompt,
+        append: &append,
+        project: &workspace.join(crate::prompt::PROJECT_DIR),
+        global,
+        workspace: &cwd,
+        no_context_files: case
+            .get("no_context_files")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+    let prompt = sources
+        .assemble(
+            case.get("trusted")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        )
+        .unwrap();
+    crate::prompt::render(&prompt, &registry, &cwd)
+}
+
+/// 期望值来自 Pi 1.9.0 的 system 消息（去掉 <docs>，路径归一化）。
+#[test]
+fn system_prompt_matches_pi_fixture() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/pi_system_prompt.json")).unwrap();
+    let mut failures = Vec::new();
+    for case in fixture["cases"].as_array().unwrap() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let global = root.path().join("global");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&global).unwrap();
+        let actual = render_prompt_case(case, &workspace, &global)
+            .replace(&global.display().to_string(), "<GLOBAL>")
+            .replace(&workspace.display().to_string(), "<WS>");
+        let expected = case["expected"].as_str().unwrap();
+        if actual != expected {
+            failures.push(format!(
+                "{}: system 消息不一致\n--- Pi ---\n{expected}\n--- ahx ---\n{actual}",
+                case["name"]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+}

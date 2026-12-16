@@ -9,7 +9,7 @@ pub use async_trait::async_trait;
 pub use context::{estimate_context_tokens, project_context};
 pub use model::{DeltaSink, Model, ModelError, RetryInfo, TextSink};
 pub use plugin::{
-    Plugin, PluginManifest, RegistryError, Tool, ToolError, ToolOutput, ToolRegistry,
+    Plugin, PluginManifest, RegistryError, Tool, ToolError, ToolOutput, ToolPrompt, ToolRegistry,
 };
 pub use tokio_util::sync::CancellationToken;
 pub use types::{

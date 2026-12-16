@@ -544,6 +544,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix="ahx-ui-") as workspace, \
                 tempfile.TemporaryDirectory(prefix="ahx-home-") as ahx_home:
             Path(workspace, "README.md").write_text("sandbox fixture")
+            Path(workspace, "AGENTS.md").write_text("AGENTS-MARKER\n")
             # 全局与项目提示词：信任后项目文件整体取代全局同名文件，不合并。
             Path(ahx_home, "SYSTEM.md").write_text("GLOBAL-SYSTEM-MARKER")
             Path(ahx_home, "APPEND_SYSTEM.md").write_text("GLOBAL-APPEND-MARKER")
@@ -595,7 +596,10 @@ def main():
             prompt = system["content"]
             assert system["role"] == "system", system
             assert "GLOBAL" not in prompt, prompt
-            order = [prompt.find(s) for s in ("PROJECT-SYSTEM-MARKER", "Use paths relative", "PROJECT-APPEND-MARKER")]
+            # 项目 SYSTEM.md 是自定义 preamble：Pi 不再输出 <tools> 与 <rules>。
+            assert "AGENTS-MARKER" in prompt, prompt
+            assert "<tools>" not in prompt, prompt
+            order = [prompt.find(s) for s in ("PROJECT-SYSTEM-MARKER", "PROJECT-APPEND-MARKER", "<cwd>")]
             assert -1 not in order and order == sorted(order), prompt
 
             send(b"/motion\r")

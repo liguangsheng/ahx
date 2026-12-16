@@ -82,6 +82,8 @@ struct Args {
     approve: bool,
     #[arg(long, help = "Ignore project .ahx prompt files for this run")]
     no_approve: bool,
+    #[arg(long, help = "Disable AGENTS.md and CLAUDE.md discovery")]
+    no_context_files: bool,
     #[arg(long)]
     temperature: Option<f32>,
     #[arg(long, value_parser = parse_thinking_level)]
@@ -176,6 +178,7 @@ async fn run() -> Result<ExitCode> {
             (_, true) => Some(false),
             _ => None,
         },
+        no_context_files: args.no_context_files,
         temperature: args.temperature,
         thinking_level: args.thinking,
         tools: args.tools,

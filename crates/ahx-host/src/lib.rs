@@ -46,6 +46,7 @@ pub struct StartupOptions {
     pub exclude_tools: Option<String>,
     pub no_tools: bool,
     pub no_motion: Option<bool>,
+    pub no_context_files: bool,
 }
 
 pub struct TrustPrompt {
@@ -131,6 +132,8 @@ pub async fn prepare(
         append: &options.append_system_prompt,
         project: &project,
         global: &home,
+        workspace: &workspace,
+        no_context_files: options.no_context_files,
     };
     let store = TrustStore::new(&home);
     let project_files = sources.project_files();
@@ -165,14 +168,15 @@ pub async fn prepare(
         }
     };
     let prompt = sources.assemble(trusted)?;
-    let skipped_prompt_files = prompt.skipped;
+    let skipped_prompt_files = prompt.skipped.clone();
+    let system_prompt = prompt::render(&prompt, &registry, &workspace);
     let requested_thinking_level = config.thinking_level;
     let agent = Agent::new(
         model,
         registry,
         AgentConfig {
-            system_prompt: prompt.system,
-            append_system_prompt: prompt.append,
+            system_prompt,
+            append_system_prompt: None,
             working_dir: workspace.clone(),
             max_tool_rounds: config.max_tool_rounds,
             temperature: config.temperature,
