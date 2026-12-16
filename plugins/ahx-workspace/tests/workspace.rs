@@ -139,7 +139,7 @@ async fn read_tools_access_files_outside_workspace_and_write_can_be_deselected()
 }
 
 #[tokio::test]
-async fn write_tool_replaces_file() {
+async fn write_tool_creates_parents_and_overwrites() {
     let root = tempdir().unwrap();
     let registry = registry(root.path());
 
@@ -149,12 +149,91 @@ async fn write_tool_replaces_file() {
         .execute(json!({"path":"nested/out.txt","content":"new"}), context())
         .await
         .unwrap();
-    assert_eq!(output.content, "Wrote nested/out.txt (3 bytes).");
-    assert_eq!(output.details.as_ref().unwrap()["bytes"], 3);
+    assert_eq!(output.content, "Successfully wrote to nested/out.txt");
+    assert!(output.details.is_none());
     assert_eq!(
         std::fs::read_to_string(root.path().join("nested/out.txt")).unwrap(),
         "new"
     );
+}
+
+/// 期望值来自 Pi 1.9.0 的 write 工具（`tests/fixtures/pi_write.json`，由 Node 生成）。
+#[tokio::test]
+async fn write_matches_pi_fixture() {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/pi_write.json")).unwrap();
+    let cases = fixture["cases"].as_array().unwrap();
+    assert!(cases.len() >= 9);
+
+    let schema_root = tempdir().unwrap();
+    let schema_registry = registry(schema_root.path());
+    let actual = schema_registry
+        .definitions()
+        .iter()
+        .find(|def| def.name == "write")
+        .unwrap();
+    assert_eq!(
+        serde_json::json!({
+            "name": actual.name,
+            "description": actual.description,
+            "parameters": actual.parameters,
+        }),
+        fixture["schema"],
+        "write 的 schema 与 Pi 不一致"
+    );
+
+    let mut failures = Vec::new();
+    for case in cases {
+        let name = case["name"].as_str().unwrap();
+        let root = tempdir().unwrap();
+        for (file, text) in case["files"].as_object().unwrap() {
+            let path = root.path().join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text.as_str().unwrap()).unwrap();
+        }
+        let result = registry(root.path())
+            .get("write")
+            .unwrap()
+            .execute(case["input"].clone(), context())
+            .await;
+        let root_text = root.path().display().to_string();
+        match (&result, case.get("error")) {
+            (Err(error), Some(expected)) => {
+                let expected = expected.as_str().unwrap().replace("<ROOT>", &root_text);
+                if error.to_string() != expected {
+                    failures.push(format!(
+                        "{name}: 报错不符\n  Pi:  {expected}\n  ahx: {error}"
+                    ));
+                }
+            }
+            (Ok(output), None) => {
+                if output.content != case["content"].as_str().unwrap() {
+                    failures.push(format!(
+                        "{name}: 结果文本不符\n  Pi:  {}\n  ahx: {}",
+                        case["content"], output.content
+                    ));
+                }
+                if output.details.is_some() != !case["details"].is_null() {
+                    failures.push(format!("{name}: details 不符"));
+                }
+            }
+            _ => failures.push(format!("{name}: 成功与失败不一致：{result:?}")),
+        }
+        for (file, expected) in case["after"].as_object().unwrap() {
+            let actual = std::fs::read(root.path().join(file)).unwrap();
+            if actual != expected.as_str().unwrap().as_bytes() {
+                failures.push(format!("{name}: {file} 内容不符"));
+            }
+        }
+        for entry in case["tree"].as_array().unwrap() {
+            let path = root.path().join(entry.as_str().unwrap());
+            if !path.exists() {
+                failures.push(format!("{name}: 缺少 {}", path.display()));
+            }
+        }
+    }
+
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
 }
 
 #[tokio::test]
@@ -534,7 +613,7 @@ async fn workspace_tools_accept_absolute_and_symlink_paths() {
     assert_eq!(
         output.content,
         format!(
-            "Wrote {}/nested/out.txt (7 bytes).",
+            "Successfully wrote to {}/nested/out.txt",
             outside.path().display()
         )
     );

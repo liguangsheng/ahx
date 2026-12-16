@@ -206,10 +206,10 @@ impl Tool for FileTool {
             ),
             Action::Write => (
                 "write",
-                "Create or replace a whole UTF-8 file (up to 1 MiB). Creates parent directories.",
-                json!({"path":path,"content":{"type":"string"}}),
+                "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+                json!({"path":{"type":"string", "description":"Path to the file to write (relative or absolute)"}, "content":{"type":"string", "description":"Content to write to the file"}}),
                 json!(["path", "content"]),
-                true,
+                false,
             ),
         };
         let mut parameters = json!({"type":"object", "properties":properties, "required":required});
@@ -281,7 +281,7 @@ impl Tool for FileTool {
                 workspace
                     .write(&path, &content)
                     .map(write_output)
-                    .map_err(tool_error)
+                    .map_err(|error| ToolError::Direct(error.to_string()))
             }
         })
         .await
@@ -353,7 +353,7 @@ fn search_output(result: SearchResult) -> ToolOutput {
 
 fn write_output(result: WriteResult) -> ToolOutput {
     ToolOutput {
-        content: format!("Wrote {} ({} bytes).", result.path, result.bytes),
-        details: Some(json!({"path": result.path, "bytes": result.bytes})),
+        content: format!("Successfully wrote to {}", result.path),
+        details: None,
     }
 }

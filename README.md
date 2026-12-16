@@ -295,6 +295,8 @@ plugins/ahx-workspace 工作区文件插件
 
 `edit` 同 Pi：`edits` 里每段 `oldText` 在原文中恰好出现一次且互不重叠，精确匹配失败时按 Pi 的规则宽松匹配；保留 BOM 与未触碰行的换行风格，成功文本为 `Successfully replaced N block(s) in <path>.`，`details` 带 `diff`、`patch` 与 `firstChangedLine`，`Ctrl-O` 展开卡片时按行上色。
 
+`write` 同 Pi：自动建父目录，存在则覆盖，成功文本为 `Successfully wrote to <path>`，不限制内容大小，错误带系统调用与绝对路径。
+
 依赖单向流动：`ahx-cli` 通过 `ahx-host` 获取组装好的 Agent、模型目录和结构化提示词来源；`ahx-host` 依赖 `ahx-core` 并显式注册 adapter 与插件，不依赖终端或界面库。新增打印 / JSON 前端可复用宿主入口，不需要引入 ratatui 或 crossterm。
 
 插件总是注册全部工具，宿主再用 `ToolRegistry::retain` 按名字保留子集；`names()` 列出注册过的全部工具名，供匹配和校验。未保留的工具不出现在 `definitions()` 里，`get()` 也取不到，模型调用时按未知工具处理。

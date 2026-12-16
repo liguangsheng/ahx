@@ -1,0 +1,208 @@
+{
+  "source": "pi 1.9.0 dist/core/tools/write.js",
+  "schema": {
+    "name": "write",
+    "description": "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+    "parameters": {
+      "type": "object",
+      "required": [
+        "path",
+        "content"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "Path to the file to write (relative or absolute)"
+        },
+        "content": {
+          "type": "string",
+          "description": "Content to write to the file"
+        }
+      }
+    }
+  },
+  "cases": [
+    {
+      "name": "new_file",
+      "files": {},
+      "input": {
+        "path": "new.txt",
+        "content": "hello\n"
+      },
+      "listed": [
+        "new.txt"
+      ],
+      "content": "Successfully wrote to new.txt",
+      "details": null,
+      "after": {
+        "new.txt": "hello\n"
+      },
+      "tree": [
+        "new.txt"
+      ]
+    },
+    {
+      "name": "overwrite",
+      "files": {
+        "f.txt": "old\nlonger content\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "content": "new\n"
+      },
+      "listed": [
+        "f.txt"
+      ],
+      "content": "Successfully wrote to f.txt",
+      "details": null,
+      "after": {
+        "f.txt": "new\n"
+      },
+      "tree": [
+        "f.txt"
+      ]
+    },
+    {
+      "name": "deep_dirs",
+      "files": {},
+      "input": {
+        "path": "a/b/c/d.txt",
+        "content": "deep\n"
+      },
+      "listed": [
+        "a/b/c/d.txt"
+      ],
+      "content": "Successfully wrote to a/b/c/d.txt",
+      "details": null,
+      "after": {
+        "a/b/c/d.txt": "deep\n"
+      },
+      "tree": [
+        "a",
+        "a/b",
+        "a/b/c",
+        "a/b/c/d.txt"
+      ]
+    },
+    {
+      "name": "unicode_path",
+      "files": {},
+      "input": {
+        "path": "目录/中文 文件.txt",
+        "content": "中文内容\n"
+      },
+      "listed": [
+        "目录/中文 文件.txt"
+      ],
+      "content": "Successfully wrote to 目录/中文 文件.txt",
+      "details": null,
+      "after": {
+        "目录/中文 文件.txt": "中文内容\n"
+      },
+      "tree": [
+        "目录",
+        "目录/中文 文件.txt"
+      ]
+    },
+    {
+      "name": "empty_content",
+      "files": {},
+      "input": {
+        "path": "empty.txt",
+        "content": ""
+      },
+      "listed": [
+        "empty.txt"
+      ],
+      "content": "Successfully wrote to empty.txt",
+      "details": null,
+      "after": {
+        "empty.txt": ""
+      },
+      "tree": [
+        "empty.txt"
+      ]
+    },
+    {
+      "name": "same_content",
+      "files": {
+        "f.txt": "same\n"
+      },
+      "input": {
+        "path": "f.txt",
+        "content": "same\n"
+      },
+      "listed": [
+        "f.txt"
+      ],
+      "content": "Successfully wrote to f.txt",
+      "details": null,
+      "after": {
+        "f.txt": "same\n"
+      },
+      "tree": [
+        "f.txt"
+      ]
+    },
+    {
+      "name": "dot_path",
+      "files": {
+        "f.txt": "x\n"
+      },
+      "input": {
+        "path": ".",
+        "content": "x"
+      },
+      "listed": [],
+      "error": "EISDIR: illegal operation on a directory, open '<ROOT>'",
+      "code": "EISDIR",
+      "after": {},
+      "tree": [
+        "f.txt"
+      ]
+    },
+    {
+      "name": "directory_path",
+      "files": {
+        "d/keep": "x\n"
+      },
+      "input": {
+        "path": "d",
+        "content": "x"
+      },
+      "listed": [
+        "d/keep"
+      ],
+      "error": "EISDIR: illegal operation on a directory, open '<ROOT>/d'",
+      "code": "EISDIR",
+      "after": {
+        "d/keep": "x\n"
+      },
+      "tree": [
+        "d",
+        "d/keep"
+      ]
+    },
+    {
+      "name": "parent_is_file",
+      "files": {
+        "f.txt": "x\n"
+      },
+      "input": {
+        "path": "f.txt/child.txt",
+        "content": "x"
+      },
+      "listed": [
+        "f.txt"
+      ],
+      "error": "EEXIST: file already exists, mkdir '<ROOT>/f.txt'",
+      "code": "EEXIST",
+      "after": {
+        "f.txt": "x\n"
+      },
+      "tree": [
+        "f.txt"
+      ]
+    }
+  ]
+}

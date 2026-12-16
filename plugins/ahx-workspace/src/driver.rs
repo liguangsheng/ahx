@@ -61,7 +61,6 @@ pub(super) struct SearchMatch {
 
 pub(super) struct WriteResult {
     pub(super) path: String,
-    pub(super) bytes: usize,
 }
 
 pub(super) struct EditResult {
@@ -251,21 +250,15 @@ impl Workspace {
         })
     }
 
+    /// 同 Pi 的 write：自动建父目录，存在则覆盖；错误带 syscall 与绝对路径。
     pub(super) fn write(&self, path: &Path, content: &str) -> io::Result<WriteResult> {
         let resolved = self.resolve(path)?;
-        if content.len() as u64 > MAX_FILE || content.contains('\0') {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "expected text up to 1 MiB",
-            ));
-        }
         if let Some(parent) = resolved.parent() {
-            fs::create_dir_all(parent)?;
+            fs::create_dir_all(parent).map_err(|error| node_fs_error(error, "mkdir", parent))?;
         }
-        fs::write(&resolved, content)?;
+        fs::write(&resolved, content).map_err(|error| node_fs_error(error, "open", &resolved))?;
         Ok(WriteResult {
             path: path.to_string_lossy().into_owned(),
-            bytes: content.len(),
         })
     }
 
@@ -358,6 +351,22 @@ fn edit_access_error(path: &str, error: io::Error) -> Error {
     Error::new(
         error.kind(),
         format!("Could not edit file: {path}. Error code: {code}."),
+    )
+}
+
+/// Node 的 fs 报错形状：`<CODE>: <原因>, <syscall> '<绝对路径>'`；其他错误保留原样。
+fn node_fs_error(error: Error, syscall: &str, path: &Path) -> Error {
+    let code = match error.kind() {
+        ErrorKind::NotFound => "ENOENT: no such file or directory",
+        ErrorKind::PermissionDenied => "EACCES: permission denied",
+        ErrorKind::IsADirectory => "EISDIR: illegal operation on a directory",
+        ErrorKind::AlreadyExists => "EEXIST: file already exists",
+        ErrorKind::NotADirectory => "ENOTDIR: not a directory",
+        _ => return error,
+    };
+    Error::new(
+        error.kind(),
+        format!("{code}, {syscall} '{}'", path.display()),
     )
 }
 
