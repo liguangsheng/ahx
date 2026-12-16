@@ -55,6 +55,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     if app.show_help {
         panels::help(frame, app);
     }
+    if let Some(picker) = &app.session_picker {
+        panels::sessions(frame, picker);
+    }
     if app.thinking_picker.is_some() {
         panels::thinking(frame, app);
     }

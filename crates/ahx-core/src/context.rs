@@ -85,7 +85,9 @@ pub fn project_entries(entries: &[Entry]) -> Vec<Message> {
         .iter()
         .filter_map(|entry| match &entry.payload {
             EntryPayload::Message(message) => Some(message.clone()),
-            EntryPayload::ModelChange { .. } | EntryPayload::ThinkingLevelChange { .. } => None,
+            EntryPayload::ModelChange { .. }
+            | EntryPayload::ThinkingLevelChange { .. }
+            | EntryPayload::SessionInfo { .. } => None,
         })
         .collect();
     project_context(&messages)
@@ -97,7 +99,9 @@ pub fn estimate_entries_tokens(entries: &[Entry]) -> u64 {
         .iter()
         .filter_map(|entry| match &entry.payload {
             EntryPayload::Message(message) => Some(message.clone()),
-            EntryPayload::ModelChange { .. } | EntryPayload::ThinkingLevelChange { .. } => None,
+            EntryPayload::ModelChange { .. }
+            | EntryPayload::ThinkingLevelChange { .. }
+            | EntryPayload::SessionInfo { .. } => None,
         })
         .collect();
     estimate_context_tokens(&messages)

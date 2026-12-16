@@ -10,9 +10,26 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-const TOOL_CANCEL_GRACE: Duration = Duration::from_secs(5);
+fn normalize_session_name(name: String) -> String {
+    let mut normalized = String::with_capacity(name.len());
+    let mut in_newline = false;
+    for character in name.chars() {
+        if matches!(character, '\r' | '\n') {
+            if !in_newline {
+                normalized.push(' ');
+            }
+            in_newline = true;
+        } else {
+            normalized.push(character);
+            in_newline = false;
+        }
+    }
+    normalized.trim().to_owned()
+}
 
 type EntrySink = Box<dyn Fn(&Entry) + Send + Sync>;
+
+const TOOL_CANCEL_GRACE: Duration = Duration::from_secs(5);
 
 pub struct Agent {
     model: Box<dyn Model>,
@@ -65,18 +82,6 @@ impl Agent {
         self.context_usage.context_window = self.model.context_window();
     }
 
-    /// 从条目恢复：历史、thinking 档位与占用；模型和工具由调用方提供。
-    pub fn restore(
-        model: impl Model + 'static,
-        tools: ToolRegistry,
-        config: AgentConfig,
-        entries: Vec<Entry>,
-    ) -> Self {
-        let session_id = SessionId::new_v4();
-        Self::restore_with_session(session_id, model, tools, config, entries)
-    }
-
-    /// 同 `restore`，并沿用会话文件里的 id。
     pub fn restore_with_session(
         session_id: SessionId,
         model: impl Model + 'static,
@@ -85,18 +90,59 @@ impl Agent {
         entries: Vec<Entry>,
     ) -> Self {
         let mut agent = Self::new(model, tools, config);
-        agent.session_id = session_id;
+        agent.entry_sink = None;
+        agent.replace_session(session_id, entries);
+        agent
+    }
+
+    /// 从条目恢复：历史、thinking 档位与占用；模型和工具由调用方提供。
+    pub fn restore(
+        model: impl Model + 'static,
+        tools: ToolRegistry,
+        config: AgentConfig,
+        entries: Vec<Entry>,
+    ) -> Self {
+        Self::restore_with_session(uuid::Uuid::now_v7(), model, tools, config, entries)
+    }
+
+    /// 同 `restore`，并沿用会话文件里的 id。
+    pub fn replace_session(&mut self, session_id: SessionId, entries: Vec<Entry>) {
+        if let Some(system) = entries.iter().find_map(|entry| match &entry.payload {
+            EntryPayload::Message(Message::System(system)) => Some(system.content.clone()),
+            _ => None,
+        }) {
+            self.system_prompt = system;
+        }
         if let Some(level) = entries.iter().rev().find_map(|entry| match &entry.payload {
             EntryPayload::ThinkingLevelChange { level } => Some(*level),
             _ => None,
         }) {
-            agent.thinking_level = agent.model.thinking_settings().clamp(level);
+            self.thinking_level = self.model.thinking_settings().clamp(level);
         }
-        agent.last_entry_id = entries.last().map(|entry| entry.id.clone());
-        agent.entries = entries;
-        agent.context_usage.used_tokens = estimate_entries_tokens(&agent.entries);
-        agent.context_usage.context_window = agent.model.context_window();
-        agent
+        self.session_id = session_id;
+        self.last_entry_id = entries.last().map(|entry| entry.id.clone());
+        self.entries = entries;
+        self.context_usage.used_tokens = estimate_entries_tokens(&self.entries);
+        self.context_usage.context_window = self.model.context_window();
+    }
+
+    pub fn clear_entry_sink(&mut self) {
+        self.entry_sink = None;
+    }
+
+    /// 清空当前会话的条目，保留模型和工具；调用方负责建立新的 header/recorder。
+    pub fn start_new_session(&mut self, session_id: SessionId) {
+        self.session_id = session_id;
+        self.entries.clear();
+        self.last_entry_id = None;
+        self.context_usage.used_tokens = 0;
+        self.begin_session();
+    }
+
+    pub fn record_session_name(&mut self, name: Option<String>) -> Option<String> {
+        let name = name.map(normalize_session_name);
+        self.push_entry(EntryPayload::SessionInfo { name: name.clone() });
+        name.filter(|name| !name.is_empty())
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -132,6 +178,13 @@ impl Agent {
         self.thinking_level
     }
 
+    /// 显式记录当前档位（会话开始时使用）。
+    pub fn record_thinking_level(&mut self) {
+        self.push_entry(EntryPayload::ThinkingLevelChange {
+            level: self.thinking_level,
+        });
+    }
+
     /// 记录一次模型切换；投影时忽略这条条目。
     pub fn record_model_change(&mut self, provider: &str, model_id: &str) {
         self.push_entry(EntryPayload::ModelChange {
@@ -165,7 +218,9 @@ impl Agent {
             .filter_map(|entry| match &entry.payload {
                 EntryPayload::Message(Message::System(_)) => None,
                 EntryPayload::Message(message) => Some(message.clone()),
-                EntryPayload::ModelChange { .. } | EntryPayload::ThinkingLevelChange { .. } => None,
+                EntryPayload::ModelChange { .. }
+                | EntryPayload::ThinkingLevelChange { .. }
+                | EntryPayload::SessionInfo { .. } => None,
             })
             .collect()
     }

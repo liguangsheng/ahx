@@ -1,7 +1,4 @@
-//! 会话落盘：目录、header 与条目格式照 Pi 1.9.0 的 `session-manager.js` 与 `docs/session-format.md`。
-//! 每个条目写完立即刷盘，进程被杀时前面的行仍然完整。
-
-use ahx_core::{Entry, EntryPayload, Message, StopReason};
+use ahx_core::{Entry, EntryPayload, Message};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File, OpenOptions},
@@ -12,10 +9,10 @@ use std::{
 
 #[derive(Clone)]
 pub(crate) struct Recorder {
-    inner: Arc<Inner>,
+    inner: Arc<RecorderInner>,
 }
 
-struct Inner {
+struct RecorderInner {
     path: PathBuf,
     file: Mutex<Option<File>>,
 }
@@ -25,15 +22,25 @@ impl Recorder {
         &self.inner.path
     }
 
+    fn open_existing(path: &Path) -> io::Result<Self> {
+        let file = OpenOptions::new().append(true).open(path)?;
+        Ok(Self {
+            inner: Arc::new(RecorderInner {
+                path: path.to_path_buf(),
+                file: Mutex::new(Some(file)),
+            }),
+        })
+    }
+
     pub(crate) fn append(&self, entry: &Entry) {
-        let Ok(line) = serde_json::to_string(&entry_value(entry)) else {
+        let Ok(line) = serde_json::to_vec(&entry_value(entry)) else {
             return;
         };
         let mut guard = self.inner.file.lock().expect("session file lock");
         let Some(file) = guard.as_mut() else {
             return;
         };
-        let failed = file.write_all(line.as_bytes()).is_err()
+        let failed = file.write_all(&line).is_err()
             || file.write_all(b"\n").is_err()
             || file.flush().is_err();
         if failed {
@@ -46,71 +53,382 @@ impl Recorder {
     }
 }
 
-/// 打开会话文件并写 header。`header` 同时用于 JSON 模式的首行，保证两者一致。
 pub(crate) fn start(
     cwd: &Path,
     home: &Path,
     session_dir: Option<&Path>,
     header: &Value,
 ) -> io::Result<Recorder> {
-    let directory = match session_dir {
-        Some(directory) => expand_tilde(directory),
-        None => default_dir(home, cwd),
-    };
+    let directory = session_dir
+        .map(expand_tilde)
+        .unwrap_or_else(|| default_dir(home, cwd));
     fs::create_dir_all(&directory)?;
     let timestamp = header["timestamp"].as_str().unwrap_or_default();
     let id = header["id"].as_str().unwrap_or_default();
-    let name = format!("{}_{}.jsonl", timestamp.replace([':', '.'], "-"), id);
-    let path = directory.join(name);
-    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    let filename = format!("{}_{}.jsonl", timestamp.replace([':', '.'], "-"), id);
+    let path = directory.join(filename);
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .append(true)
+        .open(&path)?;
     serde_json::to_writer(&mut file, header)?;
     file.write_all(b"\n")?;
     file.flush()?;
     Ok(Recorder {
-        inner: Arc::new(Inner {
+        inner: Arc::new(RecorderInner {
             path,
             file: Mutex::new(Some(file)),
         }),
     })
 }
 
-/// 同 Pi 的 getDefaultSessionDirPath：`--<去掉开头分隔符，/ \\ : 换成 ->--`。
-pub(crate) fn default_dir(home: &Path, cwd: &Path) -> PathBuf {
-    home.join("sessions")
-        .join(format!("--{}--", encode_cwd(cwd)))
-}
-
-pub(crate) fn encode_cwd(cwd: &Path) -> String {
+fn default_dir(home: &Path, cwd: &Path) -> PathBuf {
     let text = cwd.to_string_lossy();
-    let trimmed = text
+    let relative = text
         .strip_prefix('/')
         .or_else(|| text.strip_prefix('\\'))
         .unwrap_or(&text);
-    trimmed
+    let safe: String = relative
         .chars()
         .map(|character| match character {
             '/' | '\\' | ':' => '-',
             character => character,
         })
-        .collect()
+        .collect();
+    home.join("sessions").join(format!("--{safe}--"))
 }
 
 fn expand_tilde(path: &Path) -> PathBuf {
-    let text = path.to_string_lossy();
+    let value = path.to_string_lossy();
     let Some(home) = dirs::home_dir() else {
         return path.to_path_buf();
     };
-    if text == "~" {
+    if value == "~" {
         return home;
     }
-    match text.strip_prefix("~/") {
-        Some(rest) => home.join(rest),
-        None => path.to_path_buf(),
+    value
+        .strip_prefix("~/")
+        .map_or_else(|| path.to_path_buf(), |suffix| home.join(suffix))
+}
+
+#[derive(Clone, Debug)]
+pub struct SessionSummary {
+    pub path: PathBuf,
+    pub id: String,
+    pub cwd: String,
+    pub name: Option<String>,
+    pub first_message: String,
+    pub search_text: String,
+    pub message_count: usize,
+    pub modified: std::time::SystemTime,
+}
+
+#[derive(Clone, Debug)]
+pub struct LoadedSession {
+    pub header: Value,
+    pub entries: Vec<Entry>,
+    pub id: uuid::Uuid,
+    pub cwd: PathBuf,
+    pub name: Option<String>,
+    pub provider: Option<String>,
+    pub model_id: Option<String>,
+    pub thinking_level: Option<ahx_core::ThinkingLevel>,
+}
+
+#[derive(Clone)]
+pub struct SessionWriter {
+    recorder: Recorder,
+}
+
+impl SessionWriter {
+    pub fn path(&self) -> &Path {
+        self.recorder.path()
+    }
+
+    pub fn append(&self, entry: &Entry) {
+        self.recorder.append(entry);
     }
 }
 
-/// 一条日志条目，字段同 docs/session-format.md。
-pub(crate) fn entry_value(entry: &Entry) -> Value {
+#[derive(Clone)]
+pub struct SessionStore {
+    home: PathBuf,
+    cwd: PathBuf,
+    custom_dir: Option<PathBuf>,
+}
+
+impl SessionStore {
+    pub fn new(
+        home: impl Into<PathBuf>,
+        cwd: impl Into<PathBuf>,
+        custom_dir: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            home: home.into(),
+            cwd: cwd.into(),
+            custom_dir: custom_dir.map(|path| expand_tilde(&path)),
+        }
+    }
+
+    pub fn cwd(&self) -> &Path {
+        &self.cwd
+    }
+
+    pub fn current_dir(&self) -> PathBuf {
+        self.custom_dir
+            .clone()
+            .unwrap_or_else(|| default_dir(&self.home, &self.cwd))
+    }
+
+    pub fn list_current(&self) -> Vec<SessionSummary> {
+        list_dir(&self.current_dir(), Some(&self.cwd))
+    }
+
+    pub fn list_all(&self) -> Vec<SessionSummary> {
+        let root = self
+            .custom_dir
+            .clone()
+            .unwrap_or_else(|| self.home.join("sessions"));
+        let mut dirs = vec![root.clone()];
+        let mut summaries = Vec::new();
+        while let Some(directory) = dirs.pop() {
+            let Ok(entries) = fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == "jsonl")
+                    && let Some(summary) = summarize(&path)
+                    && !summaries
+                        .iter()
+                        .any(|known: &SessionSummary| known.path == summary.path)
+                {
+                    summaries.push(summary);
+                }
+            }
+        }
+        sort_summaries(&mut summaries);
+        summaries
+    }
+
+    pub fn resolve(&self, argument: &str) -> anyhow::Result<PathBuf> {
+        let raw = expand_tilde(Path::new(argument));
+        if raw.is_absolute()
+            || argument.contains('/')
+            || argument.contains('\\')
+            || argument.ends_with(".jsonl")
+        {
+            let path = if raw.is_absolute() {
+                raw
+            } else {
+                std::env::current_dir()?.join(raw)
+            };
+            let path = path.canonicalize().unwrap_or(path);
+            if !path.is_file() {
+                anyhow::bail!("No session found at {}", path.display());
+            }
+            return Ok(path);
+        }
+
+        let current = self.list_current();
+        if let Some(session) = current.iter().find(|session| session.id == argument) {
+            return Ok(session.path.clone());
+        }
+        if let Some(session) = current
+            .iter()
+            .find(|session| session.id.starts_with(argument))
+        {
+            return Ok(session.path.clone());
+        }
+        let all = self.list_all();
+        if let Some(session) = all.iter().find(|session| session.id == argument) {
+            return Ok(session.path.clone());
+        }
+        if let Some(session) = all.iter().find(|session| session.id.starts_with(argument)) {
+            return Ok(session.path.clone());
+        }
+        anyhow::bail!("No session found matching '{argument}'")
+    }
+
+    pub fn load(&self, path: &Path) -> anyhow::Result<LoadedSession> {
+        load_session(path)
+    }
+
+    pub fn open(&self, path: &Path) -> anyhow::Result<(LoadedSession, SessionWriter)> {
+        let loaded = load_session(path)?;
+        let recorder = Recorder::open_existing(path)?;
+        Ok((loaded, SessionWriter { recorder }))
+    }
+
+    pub fn create(&self) -> anyhow::Result<(Value, SessionWriter)> {
+        self.create_with_parent(None)
+    }
+
+    pub fn start_for_session(&self, id: uuid::Uuid) -> anyhow::Result<(Value, SessionWriter)> {
+        let header = crate::json::session_header(id, &self.cwd.display().to_string());
+        let recorder = start(&self.cwd, &self.home, self.custom_dir.as_deref(), &header)?;
+        Ok((header, SessionWriter { recorder }))
+    }
+
+    pub fn create_with_parent(
+        &self,
+        parent_session: Option<&str>,
+    ) -> anyhow::Result<(Value, SessionWriter)> {
+        let id = uuid::Uuid::now_v7();
+        let timestamp = ahx_core::now_iso8601();
+        let mut header = json!({
+            "type": "session",
+            "version": 3,
+            "id": id.to_string(),
+            "timestamp": timestamp,
+            "cwd": self.cwd.display().to_string(),
+        });
+        if let Some(parent) = parent_session {
+            header["parentSession"] = json!(parent);
+        }
+        let recorder = start(&self.cwd, &self.home, self.custom_dir.as_deref(), &header)?;
+        Ok((header, SessionWriter { recorder }))
+    }
+
+    /// Fork 完整复制 source 条目，写入新 header 并将 source 路径记为 parentSession。
+    pub fn fork(&self, source: &Path) -> anyhow::Result<(LoadedSession, SessionWriter)> {
+        let loaded = load_session(source)?;
+        let (header, empty_writer) =
+            self.create_with_parent(Some(&source.display().to_string()))?;
+        let path = empty_writer.path().to_path_buf();
+        drop(empty_writer);
+        let copied = load_raw_entries(source)?;
+        let mut file = OpenOptions::new().append(true).open(&path)?;
+        for entry in copied
+            .into_iter()
+            .filter(|entry| entry["type"] != "session")
+        {
+            serde_json::to_writer(&mut file, &entry)?;
+            file.write_all(b"\n")?;
+        }
+        file.flush()?;
+        let mut forked = loaded;
+        forked.header = header;
+        forked.id = uuid::Uuid::parse_str(forked.header["id"].as_str().unwrap_or_default())?;
+        forked.cwd = self.cwd.clone();
+        Ok((
+            forked,
+            SessionWriter {
+                recorder: Recorder::open_existing(&path)?,
+            },
+        ))
+    }
+}
+
+fn load_raw_entries(path: &Path) -> anyhow::Result<Vec<Value>> {
+    let text = fs::read_to_string(path).map_err(|error| anyhow::anyhow!("{}", error))?;
+    Ok(text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect())
+}
+
+fn load_session(path: &Path) -> anyhow::Result<LoadedSession> {
+    let raw = load_raw_entries(path)?;
+    let header = raw
+        .first()
+        .filter(|value| value["type"] == "session")
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("Invalid session file: {}", path.display()))?;
+    let id = uuid::Uuid::parse_str(
+        header["id"]
+            .as_str()
+            .ok_or_else(|| anyhow::anyhow!("Session header has no id"))?,
+    )?;
+    let cwd = PathBuf::from(header["cwd"].as_str().unwrap_or_default());
+    let mut all_entries = Vec::new();
+    let mut name = None;
+    for raw_entry in raw.iter().skip(1) {
+        if raw_entry["type"] == "session_info" {
+            name = raw_entry["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned);
+        }
+        if let Some(entry) = parse_entry(raw_entry) {
+            all_entries.push(entry);
+        }
+    }
+    let entries = active_branch(&all_entries);
+    let raw_by_id: std::collections::HashMap<_, _> = raw
+        .iter()
+        .skip(1)
+        .filter_map(|entry| Some((entry.get("id")?.as_str()?, entry)))
+        .collect();
+    let mut provider = None;
+    let mut model_id = None;
+    let mut thinking_level = None;
+    for entry in &entries {
+        match &entry.payload {
+            EntryPayload::ModelChange {
+                provider: value,
+                model_id: model,
+            } => {
+                provider = Some(value.clone());
+                model_id = Some(model.clone());
+            }
+            EntryPayload::ThinkingLevelChange { level } => thinking_level = Some(*level),
+            EntryPayload::Message(Message::Assistant(_)) => {
+                if let Some(message) = raw_by_id
+                    .get(entry.id.as_str())
+                    .and_then(|entry| entry.get("message"))
+                {
+                    if let Some(value) = message.get("provider").and_then(Value::as_str) {
+                        provider = Some(value.to_owned());
+                    }
+                    if let Some(value) = message.get("model").and_then(Value::as_str) {
+                        model_id = Some(value.to_owned());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(LoadedSession {
+        header,
+        entries,
+        id,
+        cwd,
+        name,
+        provider,
+        model_id,
+        thinking_level,
+    })
+}
+
+fn active_branch(entries: &[Entry]) -> Vec<Entry> {
+    let by_id: std::collections::HashMap<_, _> = entries
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry))
+        .collect();
+    let mut branch = Vec::new();
+    let mut visited = std::collections::HashSet::new();
+    let mut current = entries.last();
+    while let Some(entry) = current {
+        if !visited.insert(entry.id.as_str()) {
+            break;
+        }
+        branch.push(entry.clone());
+        current = entry
+            .parent_id
+            .as_deref()
+            .and_then(|parent| by_id.get(parent).copied());
+    }
+    branch.reverse();
+    branch
+}
+
+fn entry_value(entry: &Entry) -> Value {
     let mut value = json!({
         "id": entry.id,
         "parentId": entry.parent_id,
@@ -130,52 +448,36 @@ pub(crate) fn entry_value(entry: &Entry) -> Value {
             value["type"] = json!("thinking_level_change");
             value["thinkingLevel"] = json!(level.as_str());
         }
+        EntryPayload::SessionInfo { name } => {
+            value["type"] = json!("session_info");
+            if let Some(name) = name {
+                value["name"] = json!(name);
+            }
+        }
     }
     value
 }
 
 fn message_value(message: &Message, timestamp_ms: u64) -> Value {
     match message {
-        Message::System(system) => json!({
-            "role": "system",
-            "content": system.content,
-            "timestamp": timestamp_ms,
-        }),
-        Message::User(user) => json!({
-            "role": "user",
-            "content": user.content,
-            "timestamp": timestamp_ms,
-        }),
+        Message::System(system) => {
+            json!({"role":"system", "content":system.content, "timestamp":timestamp_ms})
+        }
+        Message::User(user) => {
+            json!({"role":"user", "content":user.content, "timestamp":timestamp_ms})
+        }
         Message::Assistant(assistant) => {
-            let content: Vec<Value> = assistant
-                .content
-                .iter()
-                .map(|block| match block {
-                    ahx_core::ContentBlock::Text { text } => json!({"type": "text", "text": text}),
-                    ahx_core::ContentBlock::Thinking { thinking } => {
-                        json!({"type": "thinking", "thinking": thinking})
-                    }
-                    ahx_core::ContentBlock::ToolCall(call) => json!({
-                        "type": "toolCall",
-                        "id": call.id,
-                        "name": call.name,
-                        "arguments": call.arguments,
-                    }),
-                })
-                .collect();
+            let content: Vec<Value> = assistant.content.iter().map(|block| match block {
+                ahx_core::ContentBlock::Text { text } => json!({"type":"text", "text":text}),
+                ahx_core::ContentBlock::Thinking { thinking } => json!({"type":"thinking", "thinking":thinking}),
+                ahx_core::ContentBlock::ToolCall(call) => json!({"type":"toolCall", "id":call.id, "name":call.name, "arguments":call.arguments}),
+            }).collect();
             let mut value = json!({
-                "role": "assistant",
-                "content": content,
-                "usage": {
-                    "input": assistant.usage.input,
-                    "output": assistant.usage.output,
-                    "cacheRead": 0,
-                    "cacheWrite": 0,
-                    "totalTokens": assistant.usage.total_tokens,
-                    "cost": {"input": 0.0, "output": 0.0, "cacheRead": 0.0, "cacheWrite": 0.0, "total": 0.0},
-                },
-                "stopReason": stop_reason(assistant.stop_reason),
-                "timestamp": timestamp_ms,
+                "role":"assistant", "content":content,
+                "usage":{"input":assistant.usage.input, "output":assistant.usage.output,
+                    "cacheRead":0, "cacheWrite":0, "totalTokens":assistant.usage.total_tokens,
+                    "cost":{"input":0.0,"output":0.0,"cacheRead":0.0,"cacheWrite":0.0,"total":0.0}},
+                "stopReason": stop_reason(assistant.stop_reason), "timestamp":timestamp_ms
             });
             if let Some(error) = &assistant.error_message {
                 value["errorMessage"] = json!(error);
@@ -184,12 +486,9 @@ fn message_value(message: &Message, timestamp_ms: u64) -> Value {
         }
         Message::ToolResult(result) => {
             let mut value = json!({
-                "role": "toolResult",
-                "toolCallId": result.tool_call_id,
-                "toolName": result.tool_name,
-                "content": [{"type": "text", "text": result.content}],
-                "isError": result.is_error,
-                "timestamp": timestamp_ms,
+                "role":"toolResult", "toolCallId":result.tool_call_id, "toolName":result.tool_name,
+                "content":[{"type":"text", "text":result.content}], "isError":result.is_error,
+                "timestamp":timestamp_ms
             });
             if let Some(details) = &result.details {
                 value["details"] = details.clone();
@@ -197,38 +496,277 @@ fn message_value(message: &Message, timestamp_ms: u64) -> Value {
             value
         }
         Message::BashExecution(bash) => json!({
-            "role": "bashExecution",
-            "command": bash.command,
-            "output": bash.output,
-            "exitCode": bash.exit_code,
-            "cancelled": bash.cancelled,
-            "truncated": bash.truncated,
-            "fullOutputPath": bash.full_output_path,
-            "fullOutputError": bash.full_output_error,
-            "excludeFromContext": bash.exclude_from_context,
-            "timestamp": timestamp_ms,
+            "role":"bashExecution", "command":bash.command, "output":bash.output,
+            "exitCode":bash.exit_code, "cancelled":bash.cancelled, "truncated":bash.truncated,
+            "fullOutputPath":bash.full_output_path, "fullOutputError":bash.full_output_error,
+            "excludeFromContext":bash.exclude_from_context, "timestamp":timestamp_ms
         }),
     }
 }
 
-fn stop_reason(reason: StopReason) -> &'static str {
+fn stop_reason(reason: ahx_core::StopReason) -> &'static str {
     match reason {
-        StopReason::Stop => "stop",
-        StopReason::ToolUse => "toolUse",
-        StopReason::Length => "length",
-        StopReason::Error => "error",
-        StopReason::Aborted => "aborted",
+        ahx_core::StopReason::Stop => "stop",
+        ahx_core::StopReason::ToolUse => "toolUse",
+        ahx_core::StopReason::Length => "length",
+        ahx_core::StopReason::Error => "error",
+        ahx_core::StopReason::Aborted => "aborted",
     }
+}
+
+fn parse_entry(value: &Value) -> Option<Entry> {
+    let id = value.get("id")?.as_str()?.to_owned();
+    let parent_id = value
+        .get("parentId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let timestamp = value.get("timestamp")?.as_str()?.to_owned();
+    let timestamp_ms = value
+        .get("message")
+        .and_then(|message| message.get("timestamp"))
+        .and_then(Value::as_u64)
+        .unwrap_or_default();
+    let payload = match value.get("type")?.as_str()? {
+        "message" => EntryPayload::Message(parse_message(value.get("message")?)?),
+        "model_change" => EntryPayload::ModelChange {
+            provider: value.get("provider")?.as_str()?.to_owned(),
+            model_id: value.get("modelId")?.as_str()?.to_owned(),
+        },
+        "thinking_level_change" => EntryPayload::ThinkingLevelChange {
+            level: value.get("thinkingLevel")?.as_str()?.parse().ok()?,
+        },
+        "session_info" => EntryPayload::SessionInfo {
+            name: value.get("name").and_then(Value::as_str).map(str::to_owned),
+        },
+        _ => return None,
+    };
+    Some(Entry {
+        id,
+        parent_id,
+        timestamp,
+        timestamp_ms,
+        payload,
+    })
+}
+
+fn text_content(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|block| block["type"] == "text")
+            .filter_map(|block| block["text"].as_str())
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    }
+}
+
+fn parse_message(value: &Value) -> Option<Message> {
+    let role = value.get("role")?.as_str()?;
+    let content = value.get("content").unwrap_or(&Value::Null);
+    let message = match role {
+        "system" => Message::System(ahx_core::SystemMessage {
+            content: text_content(content),
+        }),
+        "user" => Message::User(ahx_core::UserMessage {
+            content: text_content(content),
+        }),
+        "assistant" => {
+            let blocks = content.as_array().cloned().unwrap_or_default();
+            let content = blocks
+                .iter()
+                .filter_map(|block| match block["type"].as_str()? {
+                    "text" => Some(ahx_core::ContentBlock::Text {
+                        text: block["text"].as_str().unwrap_or_default().to_owned(),
+                    }),
+                    "thinking" => Some(ahx_core::ContentBlock::Thinking {
+                        thinking: block["thinking"].as_str().unwrap_or_default().to_owned(),
+                    }),
+                    "toolCall" => Some(ahx_core::ContentBlock::ToolCall(ahx_core::ToolCall {
+                        id: block["id"].as_str()?.to_owned(),
+                        name: block["name"].as_str()?.to_owned(),
+                        arguments: block.get("arguments").cloned().unwrap_or_else(|| json!({})),
+                    })),
+                    _ => None,
+                })
+                .collect();
+            let usage = &value["usage"];
+            let usage = ahx_core::Usage {
+                input: usage["input"].as_u64().unwrap_or_default(),
+                output: usage["output"].as_u64().unwrap_or_default(),
+                total_tokens: usage["totalTokens"].as_u64().unwrap_or_default(),
+            };
+            let stop_reason = match value["stopReason"].as_str().unwrap_or("stop") {
+                "toolUse" => ahx_core::StopReason::ToolUse,
+                "length" => ahx_core::StopReason::Length,
+                "error" => ahx_core::StopReason::Error,
+                "aborted" => ahx_core::StopReason::Aborted,
+                _ => ahx_core::StopReason::Stop,
+            };
+            Message::Assistant(ahx_core::AssistantMessage {
+                content,
+                usage,
+                stop_reason,
+                error_message: value
+                    .get("errorMessage")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            })
+        }
+        "toolResult" => Message::ToolResult(ahx_core::ToolResultMessage {
+            tool_call_id: value.get("toolCallId")?.as_str()?.to_owned(),
+            tool_name: value.get("toolName")?.as_str()?.to_owned(),
+            content: text_content(content),
+            details: value.get("details").cloned(),
+            is_error: value
+                .get("isError")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }),
+        "bashExecution" => Message::BashExecution(ahx_core::BashExecutionMessage {
+            command: value.get("command")?.as_str()?.to_owned(),
+            output: value.get("output")?.as_str()?.to_owned(),
+            exit_code: value
+                .get("exitCode")
+                .and_then(Value::as_i64)
+                .map(|code| code as i32),
+            cancelled: value
+                .get("cancelled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            truncated: value
+                .get("truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            full_output_path: value
+                .get("fullOutputPath")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            full_output_error: value
+                .get("fullOutputError")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            exclude_from_context: value
+                .get("excludeFromContext")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }),
+        _ => return None,
+    };
+    Some(message)
+}
+
+fn summarize(path: &Path) -> Option<SessionSummary> {
+    let raw = load_raw_entries(path).ok()?;
+    let header = raw.first().filter(|entry| entry["type"] == "session")?;
+    let id = header["id"].as_str()?.to_owned();
+    let cwd = header["cwd"].as_str().unwrap_or_default().to_owned();
+    let mut name = None;
+    let mut first_message = None;
+    let mut search_text = Vec::new();
+    let mut message_count = 0;
+    let mut last_activity = 0u64;
+    for entry in raw.iter().skip(1) {
+        if entry["type"] == "session_info" {
+            name = entry["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned);
+        }
+        if entry["type"] != "message" {
+            continue;
+        }
+        message_count += 1;
+        let message = &entry["message"];
+        let timestamp = message["timestamp"].as_u64().unwrap_or_default();
+        last_activity = last_activity.max(timestamp);
+        if !matches!(message["role"].as_str(), Some("user" | "assistant")) {
+            continue;
+        }
+        let text = text_content(&message["content"]);
+        if text.is_empty() {
+            continue;
+        }
+        if message["role"] == "user" && first_message.is_none() {
+            first_message = Some(text.clone());
+        }
+        search_text.push(text);
+    }
+    let modified = if last_activity > 0 {
+        std::time::UNIX_EPOCH + std::time::Duration::from_millis(last_activity)
+    } else {
+        fs::metadata(path)
+            .and_then(|metadata| metadata.modified())
+            .unwrap_or(std::time::UNIX_EPOCH)
+    };
+    Some(SessionSummary {
+        path: path.to_path_buf(),
+        id,
+        cwd,
+        name,
+        first_message: first_message.unwrap_or_else(|| "(no messages)".into()),
+        search_text: search_text.join(" "),
+        message_count,
+        modified,
+    })
+}
+
+fn list_dir(directory: &Path, cwd: Option<&Path>) -> Vec<SessionSummary> {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut sessions: Vec<SessionSummary> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            path.extension()
+                .is_some_and(|extension| extension == "jsonl")
+                .then(|| summarize(&path))
+                .flatten()
+        })
+        .filter(|session| {
+            cwd.is_none_or(|cwd| {
+                PathBuf::from(&session.cwd)
+                    .canonicalize()
+                    .unwrap_or_else(|_| PathBuf::from(&session.cwd))
+                    == cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf())
+            })
+        })
+        .collect();
+    sort_summaries(&mut sessions);
+    sessions
+}
+
+fn sort_summaries(sessions: &mut [SessionSummary]) {
+    sessions.sort_by_key(|session| std::cmp::Reverse(session.modified));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn entry(id: &str, parent_id: Option<&str>, payload: EntryPayload) -> Entry {
+        Entry {
+            id: id.into(),
+            parent_id: parent_id.map(str::to_owned),
+            timestamp: "2026-12-16T05:38:39.424Z".into(),
+            timestamp_ms: 1,
+            payload,
+        }
+    }
+
     #[test]
-    fn encodes_cwd_like_pi() {
-        assert_eq!(encode_cwd(Path::new("/tmp/a:b/c")), "tmp-a-b-c");
-        assert_eq!(encode_cwd(Path::new("C:\\work\\x")), "C--work-x");
+    fn default_session_directory_encodes_cwd_like_pi() {
+        assert_eq!(
+            default_dir(Path::new("/home/test"), Path::new("/tmp/a:b/c")),
+            Path::new("/home/test/sessions/--tmp-a-b-c--")
+        );
+        assert_eq!(
+            default_dir(Path::new("/home/test"), Path::new(r"C:\work\x")),
+            Path::new("/home/test/sessions/--C--work-x--")
+        );
     }
 
     #[test]
@@ -240,44 +778,128 @@ mod tests {
         let header = json!({
             "type": "session",
             "version": 3,
-            "id": "018f-test",
+            "id": uuid::Uuid::now_v7().to_string(),
             "timestamp": "2026-12-16T05:38:39.424Z",
             "cwd": cwd.display().to_string(),
         });
         let recorder = start(&cwd, &home, None, &header).unwrap();
         let path = recorder.path().to_path_buf();
-        assert_eq!(
-            path.parent().unwrap(),
-            home.join("sessions")
-                .join(format!("--{}--", encode_cwd(&cwd)))
-        );
+        assert_eq!(path.parent().unwrap(), default_dir(&home, &cwd));
         assert!(
             path.file_name()
                 .unwrap()
                 .to_string_lossy()
                 .starts_with("2026-12-16T05-38-39-424Z_")
         );
-        let entry = Entry {
-            id: "abcd1234".into(),
-            parent_id: None,
-            timestamp: "2026-12-16T05:38:39.424Z".into(),
-            timestamp_ms: 1,
-            payload: EntryPayload::Message(Message::User(ahx_core::UserMessage {
+        recorder.append(&entry(
+            "abcd1234",
+            None,
+            EntryPayload::Message(Message::User(ahx_core::UserMessage {
                 content: "hi".into(),
             })),
-        };
-        recorder.append(&entry);
-        let lines: Vec<String> = fs::read_to_string(&path)
+        ));
+        let lines: Vec<Value> = fs::read_to_string(&path)
             .unwrap()
             .lines()
-            .map(str::to_owned)
+            .map(|line| serde_json::from_str(line).unwrap())
             .collect();
         assert_eq!(lines.len(), 2);
-        let header: Value = serde_json::from_str(&lines[0]).unwrap();
-        assert_eq!(header["type"], "session");
-        assert_eq!(header["version"], 3);
-        let message: Value = serde_json::from_str(&lines[1]).unwrap();
-        assert_eq!(message["type"], "message");
-        assert_eq!(message["message"]["role"], "user");
+        assert_eq!(lines[0], header);
+        assert_eq!(lines[1]["type"], "message");
+        assert_eq!(lines[1]["message"]["role"], "user");
+    }
+
+    #[test]
+    fn load_uses_the_active_parent_chain_for_model_and_history() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("workspace");
+        fs::create_dir_all(&cwd).unwrap();
+        let store = SessionStore::new(root.path(), &cwd, None);
+        let (header, writer) = store.create().unwrap();
+        let session_info_id = "00000009";
+        let entries = [
+            entry(
+                "00000001",
+                None,
+                EntryPayload::Message(Message::System(ahx_core::SystemMessage {
+                    content: "system".into(),
+                })),
+            ),
+            entry(
+                "00000002",
+                Some("00000001"),
+                EntryPayload::ModelChange {
+                    provider: "first".into(),
+                    model_id: "model-a".into(),
+                },
+            ),
+            entry(
+                "00000003",
+                Some("00000002"),
+                EntryPayload::Message(Message::User(ahx_core::UserMessage {
+                    content: "abandoned branch".into(),
+                })),
+            ),
+            entry(
+                "00000004",
+                Some("00000003"),
+                EntryPayload::Message(Message::Assistant(ahx_core::AssistantMessage {
+                    content: vec![ahx_core::ContentBlock::Text {
+                        text: "old answer".into(),
+                    }],
+                    usage: Default::default(),
+                    stop_reason: ahx_core::StopReason::Stop,
+                    error_message: None,
+                })),
+            ),
+            entry(
+                "00000005",
+                Some("00000002"),
+                EntryPayload::Message(Message::User(ahx_core::UserMessage {
+                    content: "active branch".into(),
+                })),
+            ),
+            entry(
+                "00000006",
+                Some("00000005"),
+                EntryPayload::ModelChange {
+                    provider: "active".into(),
+                    model_id: "model-b".into(),
+                },
+            ),
+            entry(
+                "00000007",
+                Some("00000006"),
+                EntryPayload::ThinkingLevelChange {
+                    level: ahx_core::ThinkingLevel::High,
+                },
+            ),
+            entry(
+                session_info_id,
+                Some("00000007"),
+                EntryPayload::SessionInfo {
+                    name: Some("branch name".into()),
+                },
+            ),
+        ];
+        for entry in &entries {
+            writer.append(entry);
+        }
+
+        let loaded = store.load(writer.path()).unwrap();
+        assert_eq!(loaded.id.to_string(), header["id"].as_str().unwrap());
+        assert_eq!(loaded.name.as_deref(), Some("branch name"));
+        assert_eq!(loaded.provider.as_deref(), Some("active"));
+        assert_eq!(loaded.model_id.as_deref(), Some("model-b"));
+        assert_eq!(loaded.thinking_level, Some(ahx_core::ThinkingLevel::High));
+        let messages: Vec<_> = loaded
+            .entries
+            .iter()
+            .filter_map(|entry| match &entry.payload {
+                EntryPayload::Message(Message::User(user)) => Some(user.content.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(messages, ["active branch"]);
     }
 }

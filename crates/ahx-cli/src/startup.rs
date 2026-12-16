@@ -1,5 +1,8 @@
 use crate::{terminal::Session, ui};
-use ahx_host::{TrustChoice, TrustDecider, TrustDecision, TrustPrompt, async_trait};
+use ahx_host::{
+    SessionStartupChoice, SessionStartupPrompt, TrustChoice, TrustDecider, TrustDecision,
+    TrustPrompt, async_trait,
+};
 use anyhow::Result;
 use crossterm::event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers};
 use futures::StreamExt;
@@ -28,6 +31,36 @@ impl TrustDialog {
 
 #[async_trait]
 impl TrustDecider for TrustDialog {
+    async fn choose_session(
+        &mut self,
+        prompt: SessionStartupPrompt,
+    ) -> Result<SessionStartupChoice> {
+        self.enter()?;
+        let (choices, labels): (Vec<_>, Vec<_>) = if prompt.missing_cwd {
+            (
+                vec![
+                    SessionStartupChoice::Continue,
+                    SessionStartupChoice::Fork,
+                    SessionStartupChoice::Cancel,
+                ],
+                vec!["在当前目录继续", "在当前目录分叉", "取消"],
+            )
+        } else {
+            (
+                vec![SessionStartupChoice::Fork, SessionStartupChoice::Cancel],
+                vec!["分叉到当前目录", "取消"],
+            )
+        };
+        Ok(ask_session(
+            self.session.as_mut().unwrap(),
+            self.input.as_mut().unwrap(),
+            &prompt,
+            &choices,
+            &labels,
+        )
+        .await?)
+    }
+
     async fn decide(&mut self, prompt: TrustPrompt) -> Result<TrustDecision> {
         self.enter()?;
         let labels: Vec<String> = prompt
@@ -59,6 +92,50 @@ fn choice_label(choice: TrustChoice, workspace: &Path) -> String {
         TrustChoice::TrustOnce => "仅本次信任".into(),
         TrustChoice::RejectWorkspace => "不信任".into(),
         TrustChoice::RejectOnce => "仅本次不信任".into(),
+    }
+}
+
+async fn ask_session(
+    session: &mut Session,
+    input: &mut EventStream,
+    prompt: &SessionStartupPrompt,
+    choices: &[SessionStartupChoice],
+    labels: &[&str],
+) -> Result<SessionStartupChoice> {
+    let mut selected = 0;
+    loop {
+        session
+            .terminal
+            .draw(|frame| ui::trust::draw_session_choice(frame, prompt, labels, selected))?;
+        let Some(event) = input.next().await else {
+            return Ok(SessionStartupChoice::Cancel);
+        };
+        let Event::Key(key) = event? else {
+            continue;
+        };
+        if key.kind == KeyEventKind::Release {
+            continue;
+        }
+        match key.code {
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                return Ok(SessionStartupChoice::Cancel);
+            }
+            KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => {
+                selected = selected.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => {
+                selected = (selected + 1).min(choices.len().saturating_sub(1));
+            }
+            KeyCode::Char(digit @ '1'..='9') => {
+                let index = digit as usize - '1' as usize;
+                if let Some(choice) = choices.get(index) {
+                    return Ok(*choice);
+                }
+            }
+            KeyCode::Enter => return Ok(choices[selected]),
+            KeyCode::Esc => return Ok(SessionStartupChoice::Cancel),
+            _ => {}
+        }
     }
 }
 

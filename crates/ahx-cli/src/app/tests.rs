@@ -1,8 +1,8 @@
 use super::*;
 use crate::test_support;
 use ahx_host::{
-    AgentEvent, AssistantMessage, ContentBlock, Message, StopReason, ToolResultMessage,
-    TurnEndReason, Usage,
+    AgentEvent, AssistantMessage, ContentBlock, Message, SessionStore, StopReason,
+    ToolResultMessage, TurnEndReason, Usage,
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use serde_json::json;
@@ -297,10 +297,20 @@ async fn thinking_picker_shows_supported_levels_and_model_switch_clamps_selectio
     assert_eq!(app.context_usage.used_tokens, 37);
     assert_eq!(app.context_usage.context_window, 2048);
 
-    app.input.insert_str("/clear");
+    app.session_store = Some(SessionStore::new(
+        tempfile::tempdir().unwrap().path(),
+        "/workspace/ahx",
+        None,
+    ));
+    app.session_enabled = false;
+    app.input.insert_str("/new");
     app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
         .await;
-    assert_eq!(app.context_usage.used_tokens, 0);
+    assert!(app.lines.is_empty());
+    assert_eq!(
+        app.context_usage.used_tokens,
+        app.agent.lock().await.context_usage().used_tokens
+    );
     assert_eq!(app.context_usage.context_window, 2048);
 }
 

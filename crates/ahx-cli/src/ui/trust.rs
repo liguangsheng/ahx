@@ -54,3 +54,63 @@ pub(crate) fn draw(
     }
     frame.render_widget(Paragraph::new(lines), inside);
 }
+
+pub(crate) fn draw_session_choice(
+    frame: &mut Frame,
+    prompt: &ahx_host::SessionStartupPrompt,
+    choices: &[&str],
+    selected: usize,
+) {
+    let screen = frame.area();
+    frame.render_widget(Block::default().style(style(TEXT).bg(BG)), screen);
+    let height = 11u16
+        .saturating_add(choices.len() as u16)
+        .min(screen.height);
+    let width = screen.width.saturating_sub(4).min(76);
+    let area = Rect::new(
+        screen.x + screen.width.saturating_sub(width) / 2,
+        screen.y + screen.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, area);
+    let title = if prompt.missing_cwd {
+        " 会话工作目录不存在 "
+    } else {
+        " 会话位于其他目录 "
+    };
+    let card = panel()
+        .border_style(style(AMBER))
+        .title_top(Line::styled(title, bold(AMBER)));
+    let inside = card.inner(area);
+    frame.render_widget(card, area);
+    let mut lines = vec![
+        Line::styled("会话文件", style(MUTED)),
+        Line::styled(
+            fit(&prompt.session_path.to_string_lossy(), inside.width),
+            style(TEXT),
+        ),
+        Line::from(""),
+        Line::styled("记录目录", style(MUTED)),
+        Line::styled(
+            fit(&prompt.session_cwd.to_string_lossy(), inside.width),
+            style(TEXT),
+        ),
+        Line::from(""),
+        Line::styled("当前目录", style(MUTED)),
+        Line::styled(
+            fit(&prompt.current_cwd.to_string_lossy(), inside.width),
+            style(TEXT),
+        ),
+        Line::from(""),
+    ];
+    for (index, label) in choices.iter().enumerate() {
+        let active = index == selected;
+        let text = format!("{} {}. {label}", if active { "›" } else { " " }, index + 1);
+        lines.push(Line::styled(
+            fit(&text, inside.width),
+            if active { bold(MINT) } else { style(MUTED) },
+        ));
+    }
+    frame.render_widget(Paragraph::new(lines), inside);
+}

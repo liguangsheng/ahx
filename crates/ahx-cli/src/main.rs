@@ -84,8 +84,46 @@ struct Args {
     no_approve: bool,
     #[arg(long, help = "Disable AGENTS.md and CLAUDE.md discovery")]
     no_context_files: bool,
-    #[arg(long, help = "Use an in-memory session that is not persisted")]
+    #[arg(
+        long,
+        conflicts_with = "fork_session",
+        help = "Use an in-memory session that is not persisted"
+    )]
     no_session: bool,
+    #[arg(
+        short = 'c',
+        long = "continue",
+        conflicts_with = "fork_session",
+        help = "Continue the most recent session for this directory"
+    )]
+    continue_session: bool,
+    #[arg(
+        short = 'r',
+        long = "resume",
+        conflicts_with = "fork_session",
+        help = "Open the session selector"
+    )]
+    resume_session: bool,
+    #[arg(
+        long,
+        value_name = "PATH|ID",
+        help = "Open a session by path or ID prefix"
+    )]
+    session: Option<String>,
+    #[arg(
+        long = "fork",
+        conflicts_with_all = ["continue_session", "resume_session", "session", "no_session"],
+        value_name = "PATH|ID",
+        help = "Fork a session by path or ID prefix"
+    )]
+    fork_session: Option<String>,
+    #[arg(
+        short = 'n',
+        long = "name",
+        value_name = "NAME",
+        help = "Set the session display name"
+    )]
+    session_name: Option<String>,
     #[arg(long, value_name = "DIR", help = "Override session storage directory")]
     session_dir: Option<PathBuf>,
     #[arg(long)]
@@ -162,6 +200,16 @@ async fn run() -> Result<ExitCode> {
         (!input.is_empty()).then_some(input)
     };
     let messages = merge_messages(piped_input, args.messages);
+    if args
+        .session_name
+        .as_deref()
+        .is_some_and(|name| name.trim().is_empty())
+    {
+        bail!("--name requires a non-empty value");
+    }
+    if mode != InterfaceMode::Tui && args.resume_session {
+        bail!("--resume 需要全屏交互终端；打印/JSON 模式请用 --continue 或 --session");
+    }
     if mode != InterfaceMode::Tui && messages.is_empty() {
         bail!("打印和 JSON 模式需要消息参数或 stdin 输入");
     }
@@ -185,6 +233,12 @@ async fn run() -> Result<ExitCode> {
         no_context_files: args.no_context_files,
         no_session: args.no_session,
         session_dir: args.session_dir,
+        continue_session: args.continue_session,
+        resume_session: args.resume_session,
+        session: args.session,
+        fork_session: args.fork_session,
+        session_name: args.session_name,
+        interactive: mode == InterfaceMode::Tui,
         temperature: args.temperature,
         thinking_level: args.thinking,
         tools: args.tools,
@@ -262,8 +316,15 @@ async fn run_tui(options: StartupOptions, messages: Vec<String>) -> Result<ExitC
         .collect();
     app.shell_path = prepared.shell_path;
     app.shell_command_prefix = prepared.shell_command_prefix;
-    app.catalog = prepared.catalog;
+    app.session_store = Some(prepared.session_store);
+    app.session_path = prepared.session_path;
+    app.session_name = prepared.session_name;
+    app.session_name_override = prepared.session_name_override;
+    app.session_enabled = prepared.session_enabled;
+    app.resume_on_start = prepared.resume_on_start;
     app.current_model = prepared.current_model;
+    app.rebuild_session_lines(&prepared.session_entries);
+    app.catalog = prepared.catalog;
     if let Some(warning) = thinking_warning {
         app.notify(warning);
     }
@@ -271,7 +332,11 @@ async fn run_tui(options: StartupOptions, messages: Vec<String>) -> Result<ExitC
         app.notify(skipped_prompt_message(&prepared.skipped_prompt_files));
     }
     app.set_initial_prompts(messages);
-    app.start_next_initial_prompt();
+    if prepared.resume_on_start {
+        app.open_resume_picker();
+    } else {
+        app.start_next_initial_prompt();
+    }
     let result = run_loop(&mut session, &mut app, &mut input).await;
     app.shutdown().await;
     result?;

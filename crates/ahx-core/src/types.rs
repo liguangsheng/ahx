@@ -152,6 +152,7 @@ pub enum EntryPayload {
     Message(Message),
     ModelChange { provider: String, model_id: String },
     ThinkingLevelChange { level: ThinkingLevel },
+    SessionInfo { name: Option<String> },
 }
 
 /// 条目 id：8 位十六进制，同 Pi 的常见形状。

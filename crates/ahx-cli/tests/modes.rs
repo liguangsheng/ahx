@@ -944,5 +944,281 @@ fn kill_9_keeps_every_written_line_parseable() {
     assert!(lines.len() >= before.len(), "{lines:#?}");
     assert_eq!(lines[0]["type"], "session");
     assert_eq!(lines[1]["message"]["role"], "system");
-    assert_eq!(lines[2]["message"]["role"], "user");
+    assert!(
+        lines
+            .iter()
+            .any(|entry| entry["type"] == "message" && entry["message"]["role"] == "user")
+    );
+}
+
+#[test]
+fn continue_resumes_history_and_preserves_the_previous_request_prefix() {
+    let first_server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let first = invoke(
+        &first_server,
+        home.path(),
+        workspace.path(),
+        &["--print", "hello"],
+        None,
+    );
+    assert_eq!(first.status.code(), Some(0));
+    let previous = first_server.requests();
+    assert_eq!(previous.len(), 2);
+
+    let second_server = MockServer::start(Scenario::Success);
+    let second = invoke(
+        &second_server,
+        home.path(),
+        workspace.path(),
+        &["--print", "--continue", "next"],
+        None,
+    );
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&second.stderr)
+    );
+    let requests = second_server.requests();
+    assert_eq!(requests.len(), 2);
+    let previous_messages = previous.last().unwrap()["messages"].as_array().unwrap();
+    let resumed_messages = requests[0]["messages"].as_array().unwrap();
+    assert!(resumed_messages.len() > previous_messages.len());
+    let previous_prefix: Vec<Vec<u8>> = previous_messages[..]
+        .iter()
+        .map(|message| serde_json::to_vec(message).unwrap())
+        .collect();
+    let resumed_prefix: Vec<Vec<u8>> = resumed_messages[..previous_messages.len()]
+        .iter()
+        .map(|message| serde_json::to_vec(message).unwrap())
+        .collect();
+    assert_eq!(
+        resumed_prefix, previous_prefix,
+        "request message bytes diverged"
+    );
+    assert_eq!(
+        resumed_messages[previous_messages.len()]["role"],
+        "assistant"
+    );
+    assert_eq!(
+        resumed_messages[previous_messages.len() + 1]["content"],
+        "next"
+    );
+    assert_eq!(requests[0]["tools"], previous[1]["tools"]);
+}
+
+#[test]
+fn session_path_resumes_and_fork_copies_to_a_new_working_directory() {
+    let first_server = MockServer::start(Scenario::Success);
+    let (home, source_workspace) = layout();
+    let first = invoke(
+        &first_server,
+        home.path(),
+        source_workspace.path(),
+        &["--print", "source message"],
+        None,
+    );
+    assert_eq!(first.status.code(), Some(0));
+    let source_file = session_files(home.path()).pop().unwrap();
+    let source_before = fs::read_to_string(&source_file).unwrap();
+
+    let resume_server = MockServer::start(Scenario::Success);
+    let resumed = invoke(
+        &resume_server,
+        home.path(),
+        source_workspace.path(),
+        &[
+            "--print",
+            "--session",
+            source_file.to_str().unwrap(),
+            "resumed",
+        ],
+        None,
+    );
+    assert_eq!(resumed.status.code(), Some(0));
+    let resumed_messages = &resume_server.requests()[0]["messages"];
+    assert!(
+        resumed_messages
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| { message["role"] == "user" && message["content"] == "source message" })
+    );
+    let id_session = MockServer::start(Scenario::Success);
+    let header = read_session(&source_file)[0].clone();
+    let prefix = &header["id"].as_str().unwrap()[..8];
+    let by_id = invoke(
+        &id_session,
+        home.path(),
+        source_workspace.path(),
+        &["--print", "--session", prefix, "id resumed"],
+        None,
+    );
+    assert_eq!(by_id.status.code(), Some(0));
+    assert!(
+        id_session.requests()[0]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|message| message["role"] == "user" && message["content"] == "source message")
+    );
+
+    let alternate_workspace = tempdir().unwrap();
+    fs::write(
+        alternate_workspace.path().join("README.md"),
+        "alternate fixture",
+    )
+    .unwrap();
+    let explicit_server = MockServer::start(Scenario::Success);
+    let explicit_workspace = invoke(
+        &explicit_server,
+        home.path(),
+        alternate_workspace.path(),
+        &[
+            "--print",
+            "--session",
+            source_file.to_str().unwrap(),
+            "explicit workspace",
+        ],
+        None,
+    );
+    assert_eq!(explicit_workspace.status.code(), Some(0));
+    let explicit_requests = explicit_server.requests();
+    let tool_results = explicit_requests[1]["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .collect::<Vec<_>>();
+    assert_eq!(tool_results.last().unwrap()["content"], "sandbox fixture");
+
+    let source_after_resume = fs::read_to_string(&source_file).unwrap();
+    assert!(source_after_resume.starts_with(&source_before));
+    let resumed_entries = read_session(&source_file);
+    assert!(resumed_entries.iter().any(|entry| {
+        entry["type"] == "message"
+            && entry["message"]["role"] == "user"
+            && entry["message"]["content"] == "resumed"
+    }));
+
+    let target = tempdir().unwrap();
+    let fork_server = MockServer::start(Scenario::Success);
+    let forked = invoke(
+        &fork_server,
+        home.path(),
+        target.path(),
+        &["--print", "--fork", source_file.to_str().unwrap(), "forked"],
+        None,
+    );
+    assert_eq!(forked.status.code(), Some(0));
+    let target_files: Vec<_> = session_files(home.path())
+        .into_iter()
+        .filter(|path| {
+            read_session(path)
+                .first()
+                .is_some_and(|header| header["cwd"] == target.path().to_string_lossy().as_ref())
+        })
+        .collect();
+    assert_eq!(target_files.len(), 1, "{target_files:?}");
+    let fork_lines = read_session(&target_files[0]);
+    assert_eq!(
+        fork_lines[0]["cwd"],
+        target.path().to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        fork_lines[0]["parentSession"],
+        source_file.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        fs::read_to_string(&source_file).unwrap(),
+        source_after_resume,
+        "fork must not modify the source session"
+    );
+
+    let target_by_id = tempdir().unwrap();
+    let global_id_server = MockServer::start(Scenario::Success);
+    let source_id = read_session(&source_file)[0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let global = invoke(
+        &global_id_server,
+        home.path(),
+        target_by_id.path(),
+        &["--print", "--session", &source_id, "global fork"],
+        None,
+    );
+    assert_ne!(global.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&global.stderr).contains("使用 --fork"));
+    assert!(session_files(home.path()).iter().all(|path| {
+        read_session(path)
+            .first()
+            .is_none_or(|header| header["cwd"] != target_by_id.path().to_string_lossy().as_ref())
+    }));
+
+    fs::remove_dir_all(source_workspace.path()).unwrap();
+    let missing_cwd_server = MockServer::start(Scenario::Success);
+    let missing_cwd = invoke(
+        &missing_cwd_server,
+        home.path(),
+        target_by_id.path(),
+        &[
+            "--print",
+            "--session",
+            source_file.to_str().unwrap(),
+            "missing cwd",
+        ],
+        None,
+    );
+    assert_ne!(missing_cwd.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&missing_cwd.stderr).contains("工作目录不存在"));
+}
+
+#[test]
+fn session_flags_reject_pi_conflicts_and_name_is_persisted() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    for args in [
+        vec!["--fork", "id", "--continue", "hello"],
+        vec!["--fork", "id", "--resume", "hello"],
+        vec!["--fork", "id", "--session", "id", "hello"],
+        vec!["--fork", "id", "--no-session", "hello"],
+    ] {
+        let output = invoke(&server, home.path(), workspace.path(), &args, None);
+        assert_eq!(
+            output.status.code(),
+            Some(2),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    for args in [
+        vec!["--continue", "--resume", "hello"],
+        vec!["--continue", "--session", "missing", "hello"],
+    ] {
+        let output = invoke(&server, home.path(), workspace.path(), &args, None);
+        assert_ne!(output.status.code(), Some(2), "{args:?}");
+    }
+
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--print", "--name", "named session", "hello"],
+        None,
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let path = session_files(home.path()).pop().unwrap();
+    let entries = read_session(&path);
+    assert!(
+        entries
+            .iter()
+            .any(|entry| { entry["type"] == "session_info" && entry["name"] == "named session" })
+    );
 }

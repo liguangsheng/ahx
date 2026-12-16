@@ -687,8 +687,8 @@ def main():
                 assert models == {expected}, (keys, models)
 
             start = screen.mark()
-            send(b"/clear\r")
-            expect("0/1.0k (0.0%)", start)
+            send(b"/new\r")
+            expect("已新建会话", start)
 
             start = screen.mark()
             send(b"\x0c")  # Ctrl-L 打开模型选择器
@@ -711,16 +711,19 @@ def main():
             assert json.loads(trust_file.read_text()) == {os.path.realpath(workspace): True}
             assert trust_file.stat().st_mode & 0o777 == 0o600
             session_files = list(Path(ahx_home, "sessions").rglob("*.jsonl"))
-            assert len(session_files) == 1, session_files
-            session_entries = [
-                json.loads(line)
-                for line in session_files[0].read_text().splitlines()
+            assert len(session_files) == 2, session_files
+            sessions = [
+                [json.loads(line) for line in path.read_text().splitlines()]
+                for path in session_files
             ]
-            assert session_entries[0]["type"] == "session"
-            assert session_entries[0]["version"] == 3
-            assert session_entries[1]["message"]["role"] == "system"
+            for session_entries in sessions:
+                assert session_entries[0]["type"] == "session"
+                assert session_entries[0]["version"] == 3
+                assert session_entries[1]["message"]["role"] == "system"
             bash_entries = [
-                entry["message"] for entry in session_entries[1:]
+                entry["message"]
+                for session_entries in sessions
+                for entry in session_entries[1:]
                 if entry.get("message", {}).get("role") == "bashExecution"
             ]
             assert {message["command"] for message in bash_entries} >= {

@@ -22,7 +22,76 @@ const KEYS: [(&str, &str); 11] = [
     ("Ctrl-C", "退出"),
 ];
 
-const COMMANDS: &str = "/model /thinking /clear /plugins /motion /quit";
+pub(super) fn sessions(frame: &mut Frame, picker: &crate::app::SessionPicker) {
+    let screen = frame.area();
+    let width = screen.width.saturating_sub(8).min(88);
+    let visible = picker.visible();
+    let height = (visible.len().min(12) as u16 + 5).min(screen.height.saturating_sub(2));
+    let area = Rect::new(
+        screen.x + screen.width.saturating_sub(width) / 2,
+        screen.y + screen.height.saturating_sub(height) / 3,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, area);
+    let title = if picker.startup {
+        " Resume session "
+    } else {
+        " Sessions "
+    };
+    let card = panel()
+        .border_style(style(BLUE))
+        .title_top(Line::styled(title, bold(BLUE)));
+    let inside = card.inner(area);
+    frame.render_widget(card, area);
+
+    let mut lines = vec![Line::styled(
+        format!("Filter: {}", picker.filter),
+        style(MUTED),
+    )];
+    let row_count = height.saturating_sub(4) as usize;
+    let start = picker.selected.saturating_sub(row_count.saturating_sub(1));
+    for (index, session) in visible.iter().enumerate().skip(start).take(row_count) {
+        let selected = index == picker.selected;
+        let label = session
+            .name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&session.first_message);
+        let age = session.modified.elapsed().unwrap_or_default();
+        let time = if age.as_secs() < 60 {
+            format!("{}s", age.as_secs())
+        } else if age.as_secs() < 3600 {
+            format!("{}m", age.as_secs() / 60)
+        } else if age.as_secs() < 86_400 {
+            format!("{}h", age.as_secs() / 3600)
+        } else {
+            format!("{}d", age.as_secs() / 86_400)
+        };
+        let text = fit(
+            &format!(
+                "{} {}  {}  {} messages",
+                if selected { "›" } else { " " },
+                label,
+                time,
+                session.message_count
+            ),
+            inside.width,
+        );
+        lines.push(Line::styled(
+            text,
+            if selected { bold(MINT) } else { style(TEXT) },
+        ));
+    }
+    if visible.is_empty() {
+        lines.push(Line::styled("No sessions found", style(DIM)));
+    }
+    lines.push(Line::styled(
+        "↑↓ select  Enter resume  Esc close",
+        style(DIM),
+    ));
+    frame.render_widget(Paragraph::new(lines), inside);
+}
 
 pub(super) fn thinking(frame: &mut Frame, app: &App) {
     let Some(picker) = &app.thinking_picker else {
@@ -67,7 +136,12 @@ pub(super) fn thinking(frame: &mut Frame, app: &App) {
 pub(super) fn help(frame: &mut Frame, app: &App) {
     let screen = frame.area();
     // 边框两行、空行、命令行。
-    let height = (KEYS.len() as u16 + 4).min(screen.height.saturating_sub(2));
+    let command_lines = [
+        "/model /thinking /resume /new /session /name",
+        "/plugins /motion /quit",
+    ];
+    let height =
+        (KEYS.len() as u16 + command_lines.len() as u16 + 3).min(screen.height.saturating_sub(2));
     let width = screen.width.saturating_sub(4).min(50);
     let area = Rect::new(
         screen.x + (screen.width - width) / 2,
@@ -91,6 +165,11 @@ pub(super) fn help(frame: &mut Frame, app: &App) {
             ])
         })
         .collect();
-    lines.extend([Line::from(""), Line::styled(COMMANDS, style(DIM))]);
+    lines.push(Line::from(""));
+    lines.extend(
+        command_lines
+            .into_iter()
+            .map(|line| Line::styled(line, style(DIM))),
+    );
     frame.render_widget(Paragraph::new(lines), inside);
 }

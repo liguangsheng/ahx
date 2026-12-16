@@ -6,6 +6,13 @@ impl App {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.handle_key(key).await,
             Event::Paste(_) if self.thinking_picker.is_some() => {}
+            Event::Paste(text) if self.session_picker.is_some() => {
+                let text: String = text
+                    .chars()
+                    .filter(|character| !character.is_control())
+                    .collect();
+                self.session_picker_filter(&text);
+            }
             Event::Paste(text) if self.picker.is_some() => self.picker_append(&text),
             Event::Paste(text) if !self.show_help => {
                 // 粘贴只插入文本；其中的换行不会提交消息或命令。
@@ -40,6 +47,10 @@ impl App {
         }
         if self.thinking_picker.is_some() {
             self.thinking_picker_key(key);
+            return;
+        }
+        if self.session_picker.is_some() {
+            self.session_picker_key(key).await;
             return;
         }
         if self.picker.is_some() {
@@ -154,20 +165,33 @@ impl App {
             return;
         }
         match command {
-            "/help" => self.open_help(),
-            "/clear" if self.busy => self.notify("请求进行中"),
-            "/clear" => {
-                let context_usage = {
-                    let mut agent = self.agent.lock().await;
-                    agent.clear_history();
-                    agent.context_usage()
-                };
-                self.context_usage = context_usage;
-                self.lines.clear();
-                self.tool_states.clear();
-                self.scroll = Scroll::default();
-                self.outcome = Outcome::Done;
+            "/resume" if self.busy => self.notify("请求进行中"),
+            "/resume" => self.open_resume_picker(),
+            "/new" if self.busy => self.notify("请求进行中"),
+            "/new" => {
+                if let Err(error) = self.new_session().await {
+                    self.notify(format!("无法新建会话：{error:#}"));
+                }
             }
+            "/session" => {
+                let info = self.session_info().await;
+                self.push(LineKind::System, "SESSION", info);
+                self.scroll.offset = None;
+            }
+            "/name" => {
+                let name = self.session_name.clone();
+                if let Some(name) = name {
+                    self.push(LineKind::System, "SESSION", format!("Session name: {name}"));
+                } else {
+                    self.notify("Usage: /name <name>");
+                }
+            }
+            _ if command.starts_with("/name ") => {
+                self.set_session_name(Some(command[6..].trim().to_owned()))
+                    .await;
+                self.notify("Session name updated");
+            }
+            "/help" => self.open_help(),
             "/plugins" => {
                 self.push(
                     LineKind::System,

@@ -1,14 +1,15 @@
 use super::{context_color, draw, format_tokens, theme::*};
 use crate::{app::App, test_support};
-use ahx_core::ToolOutput;
+use ahx_core::{Entry, EntryPayload, ToolOutput, UserMessage};
 use ahx_host::{
-    AgentEvent, AssistantMessage, ContentBlock, ContextUsage, Message, StopReason,
-    ToolResultMessage, TurnEndReason, Usage,
+    AgentEvent, AssistantMessage, ContentBlock, ContextUsage, Message, SessionStore,
+    SessionSummary, StopReason, ToolResultMessage, TurnEndReason, Usage,
 };
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{Terminal, backend::TestBackend, style::Color};
 use serde_json::json;
 use std::path::Path;
+use tempfile::tempdir;
 
 async fn picker_app(query: &str, selected: usize) -> App {
     let mut app = test_support::app();
@@ -236,9 +237,10 @@ fn welcome_and_conversation_adapt_to_terminal_sizes() {
             assert!(flat.contains("Shift-Tab切换thinking档位"), "{help}");
             assert!(!flat.contains("清屏"), "{help}");
             assert!(
-                flat.contains("/model/thinking/clear/plugins/motion/quit"),
+                flat.contains("/model/thinking/resume/new/session/name"),
                 "{help}"
             );
+            assert!(flat.contains("/plugins/motion/quit"), "{help}");
         }
     }
 }
@@ -469,6 +471,175 @@ fn thinking_card_visibility_is_toggled_independently_of_text() {
     assert!(!render(&mut app, 80, 24).contains("private reasoning"));
     app.show_thinking = true;
     assert!(render(&mut app, 80, 24).contains("private reasoning"));
+}
+
+#[test]
+fn session_startup_dialog_shows_context_and_available_choices() {
+    let prompt = ahx_host::SessionStartupPrompt {
+        session_path: "/tmp/session.jsonl".into(),
+        session_cwd: "/tmp/removed".into(),
+        current_cwd: "/tmp/current".into(),
+        missing_cwd: true,
+    };
+    let labels = ["在当前目录继续", "在当前目录分叉", "取消"];
+    let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+    terminal
+        .draw(|frame| super::trust::draw_session_choice(frame, &prompt, &labels, 0))
+        .unwrap();
+    let text = squash(&screen(&terminal));
+    assert!(text.contains("会话工作目录不存在"), "{text}");
+    assert!(text.contains("/tmp/session.jsonl"), "{text}");
+    assert!(text.contains("/tmp/removed"), "{text}");
+    assert!(text.contains("/tmp/current"), "{text}");
+    assert!(text.contains("在当前目录继续"), "{text}");
+    assert!(text.contains("在当前目录分叉"), "{text}");
+    assert!(text.contains("取消"), "{text}");
+
+    let prompt = ahx_host::SessionStartupPrompt {
+        session_path: "/tmp/global.jsonl".into(),
+        session_cwd: "/tmp/other".into(),
+        current_cwd: "/tmp/current".into(),
+        missing_cwd: false,
+    };
+    let labels = ["分叉到当前目录", "取消"];
+    terminal
+        .draw(|frame| super::trust::draw_session_choice(frame, &prompt, &labels, 0))
+        .unwrap();
+    let text = squash(&screen(&terminal));
+    assert!(text.contains("会话位于其他目录"), "{text}");
+    assert!(text.contains("分叉到当前目录"), "{text}");
+}
+
+#[test]
+fn resume_picker_scrolls_to_keep_the_selected_session_visible() {
+    let mut app = test_support::app();
+    app.session_picker = Some(crate::app::SessionPicker {
+        sessions: (0..30)
+            .map(|index| SessionSummary {
+                path: format!("/tmp/session-{index:02}.jsonl").into(),
+                id: format!("{index:08x}"),
+                cwd: "/tmp/workspace".into(),
+                name: Some(format!("session-{index:02}")),
+                first_message: format!("message-{index:02}"),
+                search_text: format!("message-{index:02}"),
+                message_count: index,
+                modified: std::time::SystemTime::now(),
+            })
+            .collect(),
+        filter: String::new(),
+        selected: 20,
+        startup: false,
+    });
+
+    let text = squash(&render(&mut app, 80, 24));
+    assert!(text.contains("›session-20"), "{text}");
+    assert!(text.contains("session-08"), "{text}");
+    assert!(!text.contains("session-07"), "{text}");
+}
+
+#[tokio::test]
+async fn resume_picker_filters_and_restores_session_history() {
+    let root = tempdir().unwrap();
+    let cwd = root.path().join("workspace");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let store = SessionStore::new(root.path(), &cwd, None);
+    let (header, writer) = store.create().unwrap();
+    let entry = Entry {
+        id: "a1b2c3d4".into(),
+        parent_id: None,
+        timestamp: "2026-12-16T00:00:00.000Z".into(),
+        timestamp_ms: 1,
+        payload: EntryPayload::Message(Message::User(UserMessage {
+            content: "resume searchable marker".into(),
+        })),
+    };
+    writer.append(&entry);
+    writer.append(&Entry {
+        id: "a1b2c3d5".into(),
+        parent_id: Some(entry.id.clone()),
+        timestamp: "2026-12-16T00:00:01.000Z".into(),
+        timestamp_ms: 2,
+        payload: EntryPayload::Message(Message::Assistant(ahx_core::AssistantMessage {
+            content: vec![
+                ahx_core::ContentBlock::Thinking {
+                    thinking: "restored thought".into(),
+                },
+                ahx_core::ContentBlock::Text {
+                    text: "restored answer".into(),
+                },
+            ],
+            usage: Default::default(),
+            stop_reason: ahx_host::StopReason::Stop,
+            error_message: None,
+        })),
+    });
+    let session_path = writer.path().to_path_buf();
+
+    let mut app = test_support::app();
+    app.session_store = Some(store);
+    app.open_resume_picker();
+    assert!(app.session_picker.is_some());
+    app.session_picker_filter("searchable");
+    assert_eq!(app.session_picker.as_ref().unwrap().visible().len(), 1);
+    app.select_session().await;
+    assert!(app.session_picker.is_none());
+    assert_eq!(app.session_path.as_deref(), Some(session_path.as_path()));
+    assert!(
+        app.lines
+            .iter()
+            .any(|line| line.text == "resume searchable marker")
+    );
+    assert!(app.lines.iter().any(|line| line.text == "restored thought"));
+    assert!(app.lines.iter().any(|line| line.text == "restored answer"));
+    assert!(
+        app.session_info()
+            .await
+            .contains(header["id"].as_str().unwrap())
+    );
+}
+
+#[tokio::test]
+async fn new_and_name_commands_start_a_fresh_persisted_session() {
+    let root = tempdir().unwrap();
+    let cwd = root.path().join("workspace");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let mut app = test_support::app();
+    app.session_store = Some(SessionStore::new(root.path(), &cwd, None));
+    app.session_enabled = true;
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::User(UserMessage {
+            content: "old".into(),
+        }),
+    });
+    app.input.insert_str("/new");
+    app.handle_event(Event::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )))
+    .await;
+    assert!(app.lines.is_empty());
+    let session_path = app.session_path.clone().unwrap();
+    assert!(session_path.is_file());
+
+    app.input.insert_str("/name smoke");
+    app.handle_event(Event::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )))
+    .await;
+    assert_eq!(app.session_name.as_deref(), Some("smoke"));
+    let file = std::fs::read_to_string(session_path).unwrap();
+    assert!(file.contains("session_info"));
+    assert!(file.contains("smoke"));
+
+    app.input.insert_str("/session");
+    app.handle_event(Event::Key(KeyEvent::new(
+        KeyCode::Enter,
+        KeyModifiers::NONE,
+    )))
+    .await;
+    assert!(app.lines.last().unwrap().text.contains("Session Info"));
+    assert!(app.lines.last().unwrap().text.contains("Name: smoke"));
 }
 
 #[test]

@@ -2,13 +2,14 @@ mod complete;
 mod events;
 mod keys;
 mod model;
+mod sessions;
 #[cfg(test)]
 mod tests;
 
 use crate::motion::Motion;
 use ahx_host::{
     Agent, AgentEvent, BashExecutionMessage, CancellationToken, ContextUsage, Message,
-    ModelCatalog, StopReason, ThinkingLevel, TurnEndReason,
+    ModelCatalog, SessionStore, SessionSummary, StopReason, ThinkingLevel, TurnEndReason,
 };
 use ratatui_textarea::{TextArea, WrapMode};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
@@ -156,6 +157,13 @@ pub(crate) struct ThinkingPicker {
     pub(crate) selected: usize,
 }
 
+pub(crate) struct SessionPicker {
+    pub(crate) sessions: Vec<SessionSummary>,
+    pub(crate) filter: String,
+    pub(crate) selected: usize,
+    pub(crate) startup: bool,
+}
+
 pub(crate) struct App {
     agent: Arc<Mutex<Agent>>,
     event_tx: mpsc::UnboundedSender<AgentEvent>,
@@ -193,6 +201,13 @@ pub(crate) struct App {
     pub(crate) toast: Option<(String, Duration)>,
     pub(crate) shell_path: Option<PathBuf>,
     pub(crate) shell_command_prefix: Option<String>,
+    pub(crate) session_store: Option<SessionStore>,
+    pub(crate) session_path: Option<PathBuf>,
+    pub(crate) session_name: Option<String>,
+    pub(crate) session_name_override: Option<String>,
+    pub(crate) session_enabled: bool,
+    pub(crate) resume_on_start: bool,
+    pub(crate) session_picker: Option<SessionPicker>,
     pub(crate) bash_line: Option<usize>,
     bash_task: Option<JoinHandle<()>>,
     bash_cancel: Option<CancellationToken>,
@@ -254,6 +269,13 @@ impl App {
             toast: None,
             shell_path: None,
             shell_command_prefix: None,
+            session_store: None,
+            session_path: None,
+            session_name: None,
+            session_name_override: None,
+            session_enabled: true,
+            resume_on_start: false,
+            session_picker: None,
             bash_line: None,
             bash_task: None,
             bash_cancel: None,
@@ -273,7 +295,7 @@ impl App {
     }
 
     pub(crate) fn start_next_initial_prompt(&mut self) -> bool {
-        if self.busy || self.turn_task.is_some() {
+        if self.busy || self.turn_task.is_some() || self.session_picker.is_some() {
             return false;
         }
         let Some(prompt) = self.pending_prompts.pop_front() else {
@@ -372,7 +394,11 @@ impl App {
         if let Some(cancellation) = &self.cancel_token {
             cancellation.cancel();
         }
+        self.cancel_bash();
         if let Some(task) = self.turn_task.take() {
+            let _ = task.await;
+        }
+        if let Some(task) = self.bash_task.take() {
             let _ = task.await;
         }
     }

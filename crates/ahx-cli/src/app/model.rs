@@ -219,7 +219,7 @@ impl App {
 
     /// 返回是否已切换。请求进行中不切换：新模型只在两轮之间接手。
     pub(super) async fn switch_model(&mut self, index: usize) -> bool {
-        if self.busy {
+        if self.busy || self.bash_running() || self.session_picker.is_some() {
             self.notify("请求进行中");
             return false;
         }

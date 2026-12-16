@@ -30,6 +30,7 @@ dependencies = [
  "tokio",
  "tui-markdown",
  "unicode-width",
+ "uuid",
 ]
 
 [[package]]
@@ -59,6 +60,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "uuid",
 ]
 
 [[package]]
