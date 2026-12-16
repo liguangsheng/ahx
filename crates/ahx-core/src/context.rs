@@ -1,4 +1,7 @@
-use crate::{AssistantMessage, ContentBlock, Message, StopReason, ToolCall, ToolResultMessage};
+use crate::types::BashExecutionMessage;
+use crate::{
+    AssistantMessage, ContentBlock, Message, StopReason, ToolCall, ToolResultMessage, UserMessage,
+};
 use std::collections::HashSet;
 
 /// 按 Pi 的 chars/4 规则估算追加日志的上下文 token 数。
@@ -59,6 +62,13 @@ fn estimate_message_tokens(message: &Message) -> u64 {
             })
             .fold(0, usize::saturating_add),
         Message::ToolResult(result) => utf16_len(&result.content),
+        Message::BashExecution(bash) => {
+            if bash.exclude_from_context {
+                0
+            } else {
+                utf16_len(&bash_execution_text(bash))
+            }
+        }
     };
     chars.div_ceil(4) as u64
 }
@@ -90,6 +100,16 @@ pub fn project_context(messages: &[Message]) -> Vec<Message> {
                 close_pending(&mut projected, &mut pending_calls, &mut result_ids);
                 projected.push(message.clone());
             }
+            Message::BashExecution(bash) => {
+                // `!!` 只留在日志里，不进入模型上下文。
+                if bash.exclude_from_context {
+                    continue;
+                }
+                close_pending(&mut projected, &mut pending_calls, &mut result_ids);
+                projected.push(Message::User(UserMessage {
+                    content: bash_execution_text(bash),
+                }));
+            }
             Message::ToolResult(result) => {
                 if pending_calls
                     .iter()
@@ -103,6 +123,36 @@ pub fn project_context(messages: &[Message]) -> Vec<Message> {
     }
     close_pending(&mut projected, &mut pending_calls, &mut result_ids);
     projected
+}
+
+/// 同 Pi 的 bashExecutionToText：命令、输出、取消/退出码与截断说明。
+pub fn bash_execution_text(message: &BashExecutionMessage) -> String {
+    let mut text = format!("Ran `{}`\n", message.command);
+    if message.output.is_empty() {
+        text.push_str("(no output)");
+    } else {
+        text.push_str("```\n");
+        text.push_str(&message.output);
+        text.push_str("\n```");
+    }
+    if message.cancelled {
+        text.push_str("\n\n(command cancelled)");
+    } else if let Some(code) = message.exit_code
+        && code != 0
+    {
+        text.push_str(&format!("\n\nCommand exited with code {code}"));
+    }
+    if message.truncated {
+        let note = match (&message.full_output_path, &message.full_output_error) {
+            (Some(path), _) => format!("Output truncated. Full output: {path}"),
+            (None, Some(error)) => {
+                format!("Output truncated. Could not save the full output: {error}")
+            }
+            (None, None) => "Output truncated".into(),
+        };
+        text.push_str(&format!("\n\n[{note}]"));
+    }
+    text
 }
 
 fn close_pending(
@@ -404,5 +454,61 @@ mod tests {
         ]);
         assert!(missing(&projected[1], "one", "read"));
         assert!(matches!(projected[2], Message::Assistant(_)));
+    }
+}
+
+#[cfg(test)]
+mod bash_execution_tests {
+    use super::*;
+    use crate::types::BashExecutionMessage;
+
+    fn bash(exclude: bool) -> Message {
+        Message::BashExecution(BashExecutionMessage {
+            command: "git status".into(),
+            output: "clean\n".into(),
+            exit_code: Some(0),
+            cancelled: false,
+            truncated: false,
+            full_output_path: None,
+            full_output_error: None,
+            exclude_from_context: exclude,
+        })
+    }
+
+    #[test]
+    fn bash_execution_becomes_user_text() {
+        let projected = project_context(&[bash(false)]);
+        assert_eq!(projected.len(), 1);
+        let Message::User(user) = &projected[0] else {
+            panic!("expected user message");
+        };
+        assert_eq!(user.content, "Ran `git status`\n```\nclean\n\n```");
+    }
+
+    #[test]
+    fn excluded_bash_execution_stays_out_of_context_and_estimate() {
+        assert!(project_context(&[bash(true)]).is_empty());
+        assert_eq!(estimate_context_tokens(&[bash(true)]), 0);
+        assert!(estimate_context_tokens(&[bash(false)]) > 0);
+    }
+
+    #[test]
+    fn failure_and_truncation_get_pi_suffixes() {
+        let mut message = match bash(false) {
+            Message::BashExecution(message) => message,
+            _ => unreachable!(),
+        };
+        message.output = "boom".into();
+        message.exit_code = Some(3);
+        message.cancelled = true;
+        message.truncated = true;
+        message.full_output_path = Some("/tmp/full.log".into());
+        let text = bash_execution_text(&message);
+        assert!(text.contains("\n\n(command cancelled)"), "{text}");
+        assert!(!text.contains("Command exited with code"), "{text}");
+        assert!(
+            text.contains("[Output truncated. Full output: /tmp/full.log]"),
+            "{text}"
+        );
     }
 }

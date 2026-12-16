@@ -7,8 +7,8 @@ mod tests;
 
 use crate::motion::Motion;
 use ahx_host::{
-    Agent, AgentEvent, CancellationToken, ContextUsage, Message, ModelCatalog, StopReason,
-    ThinkingLevel, TurnEndReason,
+    Agent, AgentEvent, BashExecutionMessage, CancellationToken, ContextUsage, Message,
+    ModelCatalog, StopReason, ThinkingLevel, TurnEndReason,
 };
 use ratatui_textarea::{TextArea, WrapMode};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
@@ -35,9 +35,25 @@ pub(crate) enum LineKind {
     User,
     Assistant,
     Tool,
+    Bash,
     System,
     Thinking,
     Error,
+}
+
+enum BashEvent {
+    Chunk(String),
+    Done(Result<ahx_shell::BashRun, String>),
+}
+
+/// `!` / `!!` 命令卡片的状态。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BashInfo {
+    pub(crate) exit_code: Option<i32>,
+    pub(crate) cancelled: bool,
+    pub(crate) truncated: bool,
+    pub(crate) failed: bool,
+    pub(crate) duration_ms: u128,
 }
 
 pub(crate) struct RenderCache {
@@ -55,6 +71,7 @@ pub(crate) struct UiLine {
     pub(crate) tool_id: Option<String>,
     /// 工具结果的结构化数据；expand 时用它显示带颜色的 diff。
     pub(crate) details: Option<serde_json::Value>,
+    pub(crate) bash: Option<BashInfo>,
     pub(crate) rendered: Option<RenderCache>,
 }
 
@@ -72,6 +89,7 @@ pub(crate) struct ToolState {
     pub(crate) duration_ms: u128,
     pub(crate) latest_progress: Option<String>,
     pub(crate) read_start_line: Option<usize>,
+    pub(crate) write_bytes: Option<usize>,
 }
 
 #[derive(Default)]
@@ -173,6 +191,16 @@ pub(crate) struct App {
     pub(crate) turn_started: Option<Duration>,
     pub(crate) context_usage: ContextUsage,
     pub(crate) toast: Option<(String, Duration)>,
+    pub(crate) shell_path: Option<PathBuf>,
+    pub(crate) shell_command_prefix: Option<String>,
+    pub(crate) bash_line: Option<usize>,
+    bash_task: Option<JoinHandle<()>>,
+    bash_cancel: Option<CancellationToken>,
+    bash_events: Option<mpsc::UnboundedReceiver<BashEvent>>,
+    bash_started: Option<std::time::Instant>,
+    bash_command: Option<String>,
+    bash_excluded: bool,
+    pending_bash: Vec<BashExecutionMessage>,
     streaming_line: Option<usize>,
     streaming_thinking_line: Option<usize>,
     streaming_started: bool,
@@ -224,6 +252,16 @@ impl App {
             turn_started: None,
             context_usage,
             toast: None,
+            shell_path: None,
+            shell_command_prefix: None,
+            bash_line: None,
+            bash_task: None,
+            bash_cancel: None,
+            bash_events: None,
+            bash_started: None,
+            bash_command: None,
+            bash_excluded: false,
+            pending_bash: Vec::new(),
             streaming_line: None,
             streaming_thinking_line: None,
             streaming_started: false,
@@ -259,6 +297,7 @@ impl App {
     pub(crate) fn animating(&self) -> bool {
         !self.motion.reduced
             && (self.busy
+                || self.bash_task.is_some()
                 || self.motion.now < Duration::from_millis(650)
                 || self.lines.last().is_some_and(|m| {
                     self.motion.now.saturating_sub(m.arrived) < Duration::from_millis(400)
@@ -295,6 +334,7 @@ impl App {
             arrived: self.motion.now,
             tool_id: None,
             details: None,
+            bash: None,
             rendered: None,
         });
         index
@@ -322,6 +362,7 @@ impl App {
                 self.outcome = Outcome::Failed;
                 self.push(LineKind::Error, "ERROR", format!("请求任务异常：{error}"));
             }
+            self.flush_pending_bash().await;
             return true;
         }
         false

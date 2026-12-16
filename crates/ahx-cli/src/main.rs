@@ -254,6 +254,8 @@ async fn run_tui(options: StartupOptions, messages: Vec<String>) -> Result<ExitC
         .iter()
         .map(prompt_source_label)
         .collect();
+    app.shell_path = prepared.shell_path;
+    app.shell_command_prefix = prepared.shell_command_prefix;
     app.catalog = prepared.catalog;
     app.current_model = prepared.current_model;
     if let Some(warning) = thinking_warning {
@@ -480,6 +482,7 @@ async fn run_loop(session: &mut Session, app: &mut App, input: &mut EventStream)
                 let was_animating = app.animating();
                 let had_toast = app.toast.is_some();
                 app.tick();
+                dirty |= app.poll_bash().await;
                 dirty |= app.reap_task().await;
                 dirty |= app.start_next_initial_prompt();
                 if dirty || was_animating || app.animating() || app.busy

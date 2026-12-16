@@ -6,15 +6,15 @@ mod types;
 
 pub use agent::Agent;
 pub use async_trait::async_trait;
-pub use context::{estimate_context_tokens, project_context};
+pub use context::{bash_execution_text, estimate_context_tokens, project_context};
 pub use model::{DeltaSink, Model, ModelError, RetryInfo, TextSink};
 pub use plugin::{
     Plugin, PluginManifest, RegistryError, Tool, ToolError, ToolOutput, ToolPrompt, ToolRegistry,
 };
 pub use tokio_util::sync::CancellationToken;
 pub use types::{
-    AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, ContentBlock, ContextUsage,
-    DEFAULT_CONTEXT_WINDOW, Message, RetryConfig, SessionId, StopReason, StreamDelta,
-    ThinkingFormat, ThinkingLevel, ThinkingSettings, ToolCall, ToolContext, ToolDefinition,
-    ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage,
+    AgentConfig, AgentEvent, AssistantMessage, BashExecutionMessage, CompletionRequest,
+    ContentBlock, ContextUsage, DEFAULT_CONTEXT_WINDOW, Message, RetryConfig, SessionId,
+    StopReason, StreamDelta, ThinkingFormat, ThinkingLevel, ThinkingSettings, ToolCall,
+    ToolContext, ToolDefinition, ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage,
 };

@@ -261,6 +261,7 @@ fn long_multiline_response_can_scroll_to_both_ends() {
         arrived: app.motion.now,
         tool_id: None,
         details: None,
+        bash: None,
         rendered: None,
     });
     let bottom = render(&mut app, 80, 24);
@@ -390,6 +391,73 @@ fn edit_card_shows_colored_diff_when_expanded() {
         }
     }
     assert!(removed && added, "diff 未显示出两种颜色\n{text}");
+}
+
+#[test]
+fn bash_execution_card_shows_command_and_exit_code() {
+    let mut app = test_support::app();
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::BashExecution(ahx_host::BashExecutionMessage {
+            command: "echo hi".into(),
+            output: "hi\n".into(),
+            exit_code: Some(0),
+            cancelled: false,
+            truncated: false,
+            full_output_path: None,
+            full_output_error: None,
+            exclude_from_context: false,
+        }),
+    });
+    let output = render(&mut app, 100, 24);
+    assert!(output.contains("! echo hi"), "{output}");
+    assert!(output.contains("exit 0"), "{output}");
+    assert!(output.contains("hi"), "{output}");
+}
+
+#[test]
+fn bash_tool_card_shows_exit_code_and_write_card_shows_size() {
+    let mut app = test_support::app();
+    app.apply_event(AgentEvent::ToolCallStarted {
+        call_id: "bash-1".into(),
+        name: "bash".into(),
+        arguments: json!({"command": "false"}),
+    });
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::ToolResult(ToolResultMessage {
+            tool_call_id: "bash-1".into(),
+            tool_name: "bash".into(),
+            content: "boom\n\nCommand exited with code 2".into(),
+            details: None,
+            is_error: true,
+        }),
+    });
+    app.apply_event(AgentEvent::ToolCallFinished {
+        call_id: "bash-1".into(),
+        duration_ms: 5,
+        cancelled: false,
+    });
+    app.apply_event(AgentEvent::ToolCallStarted {
+        call_id: "write-1".into(),
+        name: "write".into(),
+        arguments: json!({"path": "f.txt", "content": "abcde"}),
+    });
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::ToolResult(ToolResultMessage {
+            tool_call_id: "write-1".into(),
+            tool_name: "write".into(),
+            content: "Successfully wrote to f.txt".into(),
+            details: None,
+            is_error: false,
+        }),
+    });
+    app.apply_event(AgentEvent::ToolCallFinished {
+        call_id: "write-1".into(),
+        duration_ms: 2,
+        cancelled: false,
+    });
+    let output = squash(&render(&mut app, 100, 24));
+    assert!(output.contains("bashfalseexit2"), "{output}");
+    assert!(output.contains("writef.txt5B"), "{output}");
 }
 
 #[test]

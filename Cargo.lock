@@ -17,6 +17,7 @@ version = "0.1.0"
 dependencies = [
  "ahx-core",
  "ahx-host",
+ "ahx-shell",
  "anyhow",
  "clap",
  "crossterm",

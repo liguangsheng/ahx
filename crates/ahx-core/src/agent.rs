@@ -91,6 +91,11 @@ impl Agent {
         &self.history
     }
 
+    /// 记录一条不来自模型回合的消息（例如用户 `!` 命令）；下一轮投影时按规则带入。
+    pub fn record_message(&mut self, message: Message) {
+        self.history.push(message);
+    }
+
     pub fn clear_history(&mut self) {
         self.history.clear();
         self.session_id = SessionId::new_v4();

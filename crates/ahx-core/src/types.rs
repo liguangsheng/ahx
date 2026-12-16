@@ -141,6 +141,21 @@ pub enum Message {
     User(UserMessage),
     Assistant(AssistantMessage),
     ToolResult(ToolResultMessage),
+    /// 用户直接执行的 shell 命令（`!` / `!!`），不是模型发起的工具调用。
+    BashExecution(BashExecutionMessage),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BashExecutionMessage {
+    pub command: String,
+    pub output: String,
+    pub exit_code: Option<i32>,
+    pub cancelled: bool,
+    pub truncated: bool,
+    pub full_output_path: Option<String>,
+    pub full_output_error: Option<String>,
+    /// `!!`：只显示，不进模型上下文。
+    pub exclude_from_context: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

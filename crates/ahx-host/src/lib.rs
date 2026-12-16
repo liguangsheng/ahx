@@ -17,9 +17,9 @@ use tools::Choice;
 use trust::{Decision, TrustStore};
 
 pub use ahx_core::{
-    Agent, AgentEvent, AssistantMessage, CancellationToken, ContentBlock, ContextUsage,
-    DEFAULT_CONTEXT_WINDOW, Message, SessionId, StopReason, ThinkingLevel, ToolResultMessage,
-    TurnEndReason, TurnResult, Usage, async_trait,
+    Agent, AgentEvent, AssistantMessage, BashExecutionMessage, CancellationToken, ContentBlock,
+    ContextUsage, DEFAULT_CONTEXT_WINDOW, Message, SessionId, StopReason, ThinkingLevel,
+    ToolResultMessage, TurnEndReason, TurnResult, Usage, async_trait,
 };
 pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_header};
 pub use models::{ConnectedModel, Entry as ModelEntry, Switch as ModelSwitch};
@@ -75,6 +75,9 @@ pub struct PreparedHost {
     pub no_motion: bool,
     pub prompt_sources: Vec<PromptSource>,
     pub skipped_prompt_files: Vec<PathBuf>,
+    /// `!` / `!!` 直接执行命令时使用同一套 shell 设置。
+    pub shell_path: Option<PathBuf>,
+    pub shell_command_prefix: Option<String>,
 }
 
 pub type ModelCatalog = Catalog;
@@ -201,6 +204,8 @@ pub async fn prepare(
         no_motion: config.no_motion,
         prompt_sources: prompt.sources,
         skipped_prompt_files,
+        shell_path: config.shell_path.clone(),
+        shell_command_prefix: config.shell_command_prefix.clone(),
     }))
 }
 

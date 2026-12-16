@@ -602,6 +602,30 @@ def main():
             order = [prompt.find(s) for s in ("PROJECT-SYSTEM-MARKER", "PROJECT-APPEND-MARKER", "<cwd>")]
             assert -1 not in order and order == sorted(order), prompt
 
+            # `!` 直接执行命令：卡片显示退出码，命令与输出进入下一轮上下文。
+            before = len(server.requests)
+            start = screen.mark()
+            send(b"!echo SMOKE_BASH_MARKER\r")
+            expect("SMOKE_BASH_MARKER", start)
+            expect("exit 0", start)
+            assert len(server.requests) == before, "! 命令不应触发模型请求"
+            turn(b"after bang\r")
+            first = server.requests[before]
+            bash_text = [m["content"] for m in first["messages"] if m["role"] == "user" and isinstance(m["content"], str)]
+            assert any(text.startswith("Ran `echo SMOKE_BASH_MARKER`") for text in bash_text), bash_text
+            assert any("```\nSMOKE_BASH_MARKER\n\n```" in text for text in bash_text), bash_text
+
+            # `!!` 只显示，不进上下文。
+            start = screen.mark()
+            send(b"!!echo SMOKE_EXCLUDED_MARKER\r")
+            expect("SMOKE_EXCLUDED_MARKER", start)
+            before = len(server.requests)
+            turn(b"after double bang\r")
+            assert not any(
+                "SMOKE_EXCLUDED_MARKER" in str(message.get("content"))
+                for message in server.requests[before]["messages"]
+            ), "!! 命令不应进入上下文"
+
             send(b"/motion\r")
             expect("动效已开启")
             server.slow_started.clear()
@@ -686,7 +710,7 @@ def main():
             trust_file = Path(ahx_home, "trust.json")
             assert json.loads(trust_file.read_text()) == {os.path.realpath(workspace): True}
             assert trust_file.stat().st_mode & 0o777 == 0o600
-            print("PASS: 信任对话框、SYSTEM.md、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、动效、取消、缩放、终端恢复")
+            print("PASS: 信任对话框、SYSTEM.md、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复")
     finally:
         if process and process.poll() is None:
             process.kill()

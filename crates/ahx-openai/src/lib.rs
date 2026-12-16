@@ -230,6 +230,10 @@ fn wire_messages(
     let mut wire = vec![json!({"role":"system", "content":system_prompt})];
     wire.extend(messages.iter().map(|message| match message {
         Message::User(UserMessage { content }) => json!({"role":"user", "content":content}),
+        // 投影阶段已转成 user 文本；这里只是兜底。
+        Message::BashExecution(bash) => {
+            json!({"role":"user", "content": ahx_core::bash_execution_text(bash)})
+        }
         Message::Assistant(message) => {
             let text = message.text();
             let calls: Vec<_> = message.tool_calls().collect();

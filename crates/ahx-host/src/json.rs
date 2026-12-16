@@ -43,6 +43,17 @@ pub fn message_value(message: &Message) -> Value {
         Message::User(user) => json!({"role": "user", "content": user.content}),
         Message::Assistant(assistant) => assistant_value(assistant),
         Message::ToolResult(result) => tool_result_value(result),
+        Message::BashExecution(bash) => json!({
+            "role": "bashExecution",
+            "command": bash.command,
+            "output": bash.output,
+            "exitCode": bash.exit_code,
+            "cancelled": bash.cancelled,
+            "truncated": bash.truncated,
+            "fullOutputPath": bash.full_output_path,
+            "fullOutputError": bash.full_output_error,
+            "excludeFromContext": bash.exclude_from_context,
+        }),
     }
 }
 

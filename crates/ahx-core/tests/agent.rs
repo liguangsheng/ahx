@@ -126,6 +126,12 @@ fn request_message(message: &Message) -> Value {
                 }),
             }).collect::<Vec<_>>()
         }),
+        Message::BashExecution(bash) => json!({
+            "role":"bashExecution",
+            "command": bash.command,
+            "output": bash.output,
+            "excludeFromContext": bash.exclude_from_context,
+        }),
         Message::ToolResult(result) => json!({
             "role":"toolResult",
             "toolCallId":result.tool_call_id,

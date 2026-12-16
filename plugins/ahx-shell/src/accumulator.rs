@@ -25,20 +25,20 @@ enum TempFile {
 }
 
 /// 同 `new TextDecoder()`：非致命，流式解码，开头的 BOM 被吞掉。
-struct Decoder {
+pub(crate) struct Decoder {
     pending: Vec<u8>,
     started: bool,
 }
 
 impl Decoder {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             pending: Vec::new(),
             started: false,
         }
     }
 
-    fn decode(&mut self, data: &[u8], stream: bool) -> String {
+    pub(crate) fn decode(&mut self, data: &[u8], stream: bool) -> String {
         let mut bytes = std::mem::take(&mut self.pending);
         bytes.extend_from_slice(data);
         let mut out = String::new();

@@ -1,5 +1,5 @@
 use super::theme::*;
-use crate::app::{App, CANCELLED, FAILED, LineKind, RenderCache, ToolStatus, UiLine};
+use crate::app::{App, BashInfo, CANCELLED, FAILED, LineKind, RenderCache, ToolStatus, UiLine};
 use ratatui::{
     Frame,
     layout::Rect,
@@ -102,7 +102,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
 // 工具卡片多一行实时标题；其余卡片至少占一行，流式回复的第一个字到来前也有位置。
 fn rows(message: &UiLine) -> usize {
     let body = message.rendered.as_ref().map_or(0, |c| c.height);
-    if message.kind == LineKind::Tool {
+    if matches!(message.kind, LineKind::Tool | LineKind::Bash) {
         body + 1
     } else {
         body.max(1)
@@ -125,13 +125,15 @@ fn card(
     bar(frame, visible, mix(BG, color, reveal));
     let mut body = inset(visible);
     let mut skip = skipped;
-    if message.kind == LineKind::Tool {
+    if matches!(message.kind, LineKind::Tool | LineKind::Bash) {
         if skip == 0 {
             let header = Rect { height: 1, ..body };
-            frame.render_widget(
-                Paragraph::new(tool_header(message, app, body.width)),
-                header,
-            );
+            let line = if message.kind == LineKind::Bash {
+                bash_header(message, app, index, body.width)
+            } else {
+                tool_header(message, app, body.width)
+            };
+            frame.render_widget(Paragraph::new(line), header);
             body.y += 1;
             body.height -= 1;
         } else {
@@ -196,8 +198,87 @@ fn tool_header(message: &UiLine, app: &App, width: u16) -> Line<'static> {
     {
         spans.push(Span::styled(format!("  L{line}"), style(AMBER)));
     }
+    if let Some(tool) = tool {
+        if name == "bash"
+            && let Some(label) = bash_exit_label(&message.text)
+        {
+            spans.push(Span::styled(format!("  {label}"), style(MUTED)));
+        }
+        if name == "write"
+            && let Some(bytes) = tool.write_bytes
+        {
+            spans.push(Span::styled(
+                format!("  {}", format_bytes(bytes)),
+                style(MUTED),
+            ));
+        }
+    }
     spans.push(Span::styled(format!("  {state}"), style(color)));
     Line::from(spans)
+}
+
+/// bash 工具结果末尾的状态行，例如 `Command exited with code 3`。
+fn bash_exit_label(content: &str) -> Option<String> {
+    let text = content.trim_end();
+    if text.is_empty() {
+        return None;
+    }
+    if let Some(index) = text.rfind("Command exited with code ")
+        && let Ok(code) = text[index + "Command exited with code ".len()..]
+            .trim()
+            .parse::<i32>()
+    {
+        return Some(format!("exit {code}"));
+    }
+    if text.contains("Command timed out after ") {
+        return Some("timeout".into());
+    }
+    if text.ends_with("Command aborted") {
+        return Some("aborted".into());
+    }
+    Some("exit 0".into())
+}
+
+fn format_bytes(bytes: usize) -> String {
+    if bytes < 1024 {
+        format!("{bytes}B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1}KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1}MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// `!` 命令卡片的一行：命令加右侧状态，例如 `! ls   exit 0 · 12ms`。
+fn bash_header(message: &UiLine, app: &App, index: usize, width: u16) -> Line<'static> {
+    let running = app.bash_line == Some(index) && app.bash_running();
+    let (state, color) = match message.bash {
+        _ if running => (app.motion.spinner().to_owned(), AMBER),
+        Some(BashInfo {
+            cancelled: true, ..
+        }) => ("cancelled".to_owned(), DIM),
+        Some(BashInfo { failed: true, .. }) => ("failed".to_owned(), RED),
+        Some(info) => {
+            let code = info
+                .exit_code
+                .map_or_else(|| "done".to_owned(), |code| format!("exit {code}"));
+            let suffix = if info.truncated { " · truncated" } else { "" };
+            let state = format!("{code} · {}{suffix}", duration(info.duration_ms));
+            let color = if info.exit_code.is_some_and(|code| code != 0) {
+                RED
+            } else {
+                DIM
+            };
+            (state, color)
+        }
+        None => (app.motion.spinner().to_owned(), AMBER),
+    };
+    let room = width.saturating_sub(state.chars().count() as u16 + 2);
+    let command = fit(&format!("! {}", message.label), room);
+    Line::from(vec![
+        Span::styled(command, style(TEXT)),
+        Span::styled(format!("  {state}"), style(color)),
+    ])
 }
 
 fn duration(ms: u128) -> String {
@@ -221,6 +302,8 @@ fn prepare(message: &UiLine, width: u16, expanded: bool, progress: Option<&str>)
             .filter(|text| !text.is_empty())
             .map(|text| Text::styled(tail_lines(text, 3), style(DIM)))
             .unwrap_or_default(),
+        LineKind::Bash if !expanded => Text::styled(tail_lines(&source, 5), style(DIM)),
+        LineKind::Bash => Text::styled(source, style(MUTED)),
         LineKind::Tool => {
             let mut lines = vec![Line::styled(source, style(MUTED))];
             if let Some(diff) = message
@@ -305,6 +388,19 @@ fn accent(message: &UiLine, app: &App) -> Color {
         LineKind::Thinking => DIM,
         LineKind::System => LILAC,
         LineKind::Error => RED,
+        LineKind::Bash => match message.bash {
+            Some(BashInfo {
+                cancelled: true, ..
+            }) => DIM,
+            Some(BashInfo {
+                exit_code: Some(0),
+                failed: false,
+                ..
+            }) => MINT,
+            Some(BashInfo { duration_ms: 0, .. }) => AMBER,
+            Some(_) => RED,
+            None => MUTED,
+        },
         LineKind::Tool => match message
             .tool_id
             .as_ref()

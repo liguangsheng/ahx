@@ -57,6 +57,7 @@ impl App {
         }
         match key.code {
             KeyCode::F(1) => self.open_help(),
+            KeyCode::Esc if self.bash_running() => self.cancel_bash(),
             KeyCode::Esc if self.busy => self.cancel_turn().await,
             KeyCode::Esc => self.open_help(),
             KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
@@ -91,7 +92,10 @@ impl App {
                 self.input.insert_newline();
                 self.completion = None;
             }
-            KeyCode::Enter if self.busy => self.notify("请求进行中"),
+            // 忙时仍允许 `!` / `!!`：Pi 会把它排到本轮结束后再写进日志。
+            KeyCode::Enter if self.busy && !self.input_command().starts_with('!') => {
+                self.notify("请求进行中")
+            }
             KeyCode::Enter => self.submit_input().await,
             // 同 Pi：Tab 在命令里打开补全，否则照常输入。
             KeyCode::Tab => {
@@ -114,6 +118,10 @@ impl App {
         self.help_opened = self.motion.now;
     }
 
+    fn input_command(&self) -> String {
+        self.input.lines().join("\n").trim().to_owned()
+    }
+
     async fn submit_input(&mut self) {
         let prompt = self.input.lines().join("\n");
         let command = prompt.trim();
@@ -122,6 +130,17 @@ impl App {
         }
         self.input = editor();
         self.completion = None;
+        // 同 Pi：`!!` 不进上下文；空命令按普通输入处理。
+        for (prefix, exclude) in [("!!", true), ("!", false)] {
+            if let Some(rest) = command.strip_prefix(prefix) {
+                let shell = rest.trim();
+                if !shell.is_empty() {
+                    self.execute_bash(shell.to_owned(), exclude).await;
+                    return;
+                }
+                break;
+            }
+        }
         if let Some(rest) = command.strip_prefix("/thinking")
             && (rest.is_empty() || rest.starts_with(char::is_whitespace))
         {

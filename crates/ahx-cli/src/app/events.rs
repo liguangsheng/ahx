@@ -118,6 +118,17 @@ impl App {
                         self.push(LineKind::Assistant, label, text);
                     }
                 }
+                Message::BashExecution(bash) => {
+                    let index =
+                        self.push(LineKind::Bash, bash.command.clone(), bash.output.clone());
+                    self.lines[index].bash = Some(BashInfo {
+                        exit_code: bash.exit_code,
+                        cancelled: bash.cancelled,
+                        truncated: bash.truncated,
+                        failed: false,
+                        duration_ms: 0,
+                    });
+                }
                 Message::ToolResult(result) => {
                     if let Some(tool) = self
                         .tool_states
@@ -157,6 +168,13 @@ impl App {
                     status: ToolStatus::Running,
                     duration_ms: 0,
                     latest_progress: None,
+                    write_bytes: (name == "write").then(|| {
+                        arguments
+                            .get("content")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::len)
+                            .unwrap_or(0)
+                    }),
                     read_start_line: (name == "read").then(|| {
                         arguments
                             .get("offset")
@@ -253,6 +271,7 @@ impl App {
         while let Ok(event) = self.event_rx.try_recv() {
             self.apply_event(event);
         }
+        self.flush_pending_bash().await;
     }
 
     pub(crate) fn finish(&mut self) {
@@ -275,5 +294,163 @@ fn tool_title(name: &str, arguments: &serde_json::Value) -> String {
     match summary {
         Some(text) => format!("{name}  {text}"),
         None => name.to_owned(),
+    }
+}
+
+impl App {
+    /// `!command` / `!!command`：用与 bash 工具相同的 shell、前缀和截断规则直接执行。
+    pub(crate) async fn execute_bash(&mut self, command: String, exclude: bool) {
+        if self.bash_task.is_some() {
+            self.notify("已有 shell 命令在运行；按 Esc 取消");
+            return;
+        }
+        let cancellation = CancellationToken::new();
+        self.bash_cancel = Some(cancellation.clone());
+        let index = self.push(LineKind::Bash, command.clone(), String::new());
+        self.lines[index].bash = Some(BashInfo {
+            exit_code: None,
+            cancelled: false,
+            truncated: false,
+            failed: false,
+            duration_ms: 0,
+        });
+        self.bash_line = Some(index);
+        self.bash_started = Some(std::time::Instant::now());
+        self.bash_command = Some(command.clone());
+        self.bash_excluded = exclude;
+        let (sender, receiver) = mpsc::unbounded_channel();
+        self.bash_events = Some(receiver);
+        let shell_path = self.shell_path.clone();
+        let prefix = self.shell_command_prefix.clone();
+        let cwd = self.workspace.clone();
+        self.bash_task = Some(tokio::spawn(async move {
+            let chunk_sender = sender.clone();
+            let mut on_chunk = |chunk: &str| {
+                let _ = chunk_sender.send(BashEvent::Chunk(chunk.to_owned()));
+            };
+            let result = ahx_shell::execute_bash(
+                shell_path.as_deref(),
+                prefix.as_deref(),
+                &cwd,
+                &command,
+                Some(&cancellation),
+                &mut on_chunk,
+            )
+            .await;
+            let _ = sender.send(BashEvent::Done(result));
+        }));
+    }
+
+    /// 取走本轮到达的输出块；命令结束时落成一条 BashExecution 消息。
+    pub(crate) async fn poll_bash(&mut self) -> bool {
+        let Some(mut receiver) = self.bash_events.take() else {
+            return false;
+        };
+        let mut changed = false;
+        let mut finished = None;
+        loop {
+            match receiver.try_recv() {
+                Ok(BashEvent::Chunk(text)) => {
+                    if let Some(index) = self.bash_line {
+                        self.lines[index].text.push_str(&text);
+                        self.lines[index].rendered = None;
+                    }
+                    changed = true;
+                }
+                Ok(BashEvent::Done(result)) => {
+                    finished = Some(result);
+                    changed = true;
+                    break;
+                }
+                Err(mpsc::error::TryRecvError::Empty) => break,
+                Err(mpsc::error::TryRecvError::Disconnected) => {
+                    finished = Some(Err("shell 任务异常退出".into()));
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        match finished {
+            Some(result) => self.finish_bash(result).await,
+            None => self.bash_events = Some(receiver),
+        }
+        changed
+    }
+
+    async fn finish_bash(&mut self, result: Result<ahx_shell::BashRun, String>) {
+        let duration_ms = self
+            .bash_started
+            .take()
+            .map_or(0, |started| started.elapsed().as_millis());
+        self.bash_task = None;
+        self.bash_cancel = None;
+        self.bash_events = None;
+        let excluded = std::mem::take(&mut self.bash_excluded);
+        let command = self.bash_command.take().unwrap_or_default();
+        let Some(index) = self.bash_line.take() else {
+            return;
+        };
+        match result {
+            Ok(run) => {
+                self.lines[index].text = run.output.clone();
+                self.lines[index].bash = Some(BashInfo {
+                    exit_code: run.exit_code,
+                    cancelled: run.cancelled,
+                    truncated: run.truncated,
+                    failed: false,
+                    duration_ms,
+                });
+                let message = BashExecutionMessage {
+                    command,
+                    output: run.output,
+                    exit_code: run.exit_code,
+                    cancelled: run.cancelled,
+                    truncated: run.truncated,
+                    full_output_path: run.full_output_path,
+                    full_output_error: run.full_output_error,
+                    exclude_from_context: excluded,
+                };
+                if self.busy {
+                    self.pending_bash.push(message);
+                } else {
+                    self.agent
+                        .lock()
+                        .await
+                        .record_message(Message::BashExecution(message));
+                }
+            }
+            Err(error) => {
+                self.lines[index].text = error;
+                self.lines[index].bash = Some(BashInfo {
+                    exit_code: None,
+                    cancelled: false,
+                    truncated: false,
+                    failed: true,
+                    duration_ms,
+                });
+            }
+        }
+        self.lines[index].rendered = None;
+    }
+
+    /// 忙时执行的 `!` 命令等整轮结束后再落进日志，避免打断工具调用与结果的对位。
+    pub(crate) async fn flush_pending_bash(&mut self) {
+        if self.busy || self.pending_bash.is_empty() {
+            return;
+        }
+        let mut agent = self.agent.lock().await;
+        for message in self.pending_bash.drain(..) {
+            agent.record_message(Message::BashExecution(message));
+        }
+    }
+
+    pub(crate) fn cancel_bash(&mut self) {
+        if let Some(cancellation) = &self.bash_cancel {
+            cancellation.cancel();
+        }
+    }
+
+    pub(crate) fn bash_running(&self) -> bool {
+        self.bash_task.is_some()
     }
 }
