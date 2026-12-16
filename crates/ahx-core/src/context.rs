@@ -1,4 +1,4 @@
-use crate::types::BashExecutionMessage;
+use crate::types::{BashExecutionMessage, Entry, EntryPayload};
 use crate::{
     AssistantMessage, ContentBlock, Message, StopReason, ToolCall, ToolResultMessage, UserMessage,
 };
@@ -75,6 +75,30 @@ fn estimate_message_tokens(message: &Message) -> u64 {
 
 fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
+}
+
+/// 条目投影：只取消息条目，再按消息规则补齐工具结果。
+pub fn project_entries(entries: &[Entry]) -> Vec<Message> {
+    let messages: Vec<Message> = entries
+        .iter()
+        .filter_map(|entry| match &entry.payload {
+            EntryPayload::Message(message) => Some(message.clone()),
+            EntryPayload::ModelChange { .. } | EntryPayload::ThinkingLevelChange { .. } => None,
+        })
+        .collect();
+    project_context(&messages)
+}
+
+/// 条目里的上下文占用：非消息条目不占 token。
+pub fn estimate_entries_tokens(entries: &[Entry]) -> u64 {
+    let messages: Vec<Message> = entries
+        .iter()
+        .filter_map(|entry| match &entry.payload {
+            EntryPayload::Message(message) => Some(message.clone()),
+            EntryPayload::ModelChange { .. } | EntryPayload::ThinkingLevelChange { .. } => None,
+        })
+        .collect();
+    estimate_context_tokens(&messages)
 }
 
 /// 将追加日志投影为模型上下文，并修复没有结果的工具调用。

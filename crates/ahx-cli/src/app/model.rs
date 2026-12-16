@@ -235,9 +235,11 @@ impl App {
         };
         let previous_thinking = self.thinking_level;
         let effective_thinking = previous_thinking.clamp(&switch.thinking.supported_levels());
+        let model_id = self.catalog.entries()[index].model.clone();
         let context_window = {
             let mut agent = self.agent.lock().await;
             agent.set_model(switch.model, switch.temperature, switch.max_tool_rounds);
+            agent.record_model_change(&provider, &model_id);
             agent.context_usage().context_window
         };
         self.context_usage.context_window = context_window;

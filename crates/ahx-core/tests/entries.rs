@@ -1,0 +1,196 @@
+//! 会话条目：线性链、投影、占用与恢复。
+
+use ahx_core::{
+    Agent, AgentConfig, AssistantMessage, CompletionRequest, ContentBlock, Entry, EntryPayload,
+    Message, Model, ModelError, StopReason, TextSink, ThinkingLevel, ToolRegistry, Usage,
+    UserMessage, estimate_context_tokens, estimate_entries_tokens, project_entries,
+};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+struct Script {
+    replies: VecDeque<AssistantMessage>,
+    requests: Vec<Vec<Message>>,
+}
+
+struct MockModel(Arc<Mutex<Script>>);
+
+#[async_trait::async_trait]
+impl Model for MockModel {
+    fn name(&self) -> &str {
+        "mock"
+    }
+
+    fn thinking_settings(&self) -> ahx_core::ThinkingSettings {
+        ahx_core::ThinkingSettings {
+            reasoning: true,
+            ..ahx_core::ThinkingSettings::default()
+        }
+    }
+
+    async fn complete(
+        &self,
+        request: CompletionRequest<'_>,
+        _: &mut TextSink<'_>,
+    ) -> Result<AssistantMessage, ModelError> {
+        let mut script = self.0.lock().unwrap();
+        script.requests.push(request.messages.to_vec());
+        Ok(script.replies.pop_front().expect("reply"))
+    }
+}
+
+fn reply(text: &str) -> AssistantMessage {
+    AssistantMessage {
+        content: vec![ContentBlock::Text { text: text.into() }],
+        usage: Usage {
+            input: 10,
+            output: 2,
+            total_tokens: 12,
+        },
+        stop_reason: StopReason::Stop,
+        error_message: None,
+    }
+}
+
+fn agent(replies: Vec<AssistantMessage>) -> Agent {
+    let script = Arc::new(Mutex::new(Script {
+        replies: replies.into(),
+        requests: Vec::new(),
+    }));
+    Agent::new(
+        MockModel(script),
+        ToolRegistry::new(),
+        AgentConfig {
+            system_prompt: "system".into(),
+            ..AgentConfig::default()
+        },
+    )
+}
+
+#[tokio::test]
+async fn entries_form_a_linear_chain_with_ids_and_timestamps() {
+    let model = MockModel(Arc::new(Mutex::new(Script {
+        replies: VecDeque::new(),
+        requests: Vec::new(),
+    })));
+    let script = model.0.clone();
+    script.lock().unwrap().replies.push_back(reply("hi"));
+    let mut agent = Agent::new(
+        model,
+        ToolRegistry::new(),
+        AgentConfig {
+            system_prompt: "system".into(),
+            ..AgentConfig::default()
+        },
+    );
+    agent
+        .run_turn("hello", ahx_core::CancellationToken::new(), |_| {})
+        .await;
+
+    let entries = agent.entries();
+    assert!(entries.len() >= 2, "{entries:#?}");
+    assert_eq!(entries[0].parent_id, None);
+    for (index, entry) in entries.iter().enumerate() {
+        assert_eq!(entry.id.len(), 8, "{}", entry.id);
+        assert!(
+            entry
+                .id
+                .chars()
+                .all(|character| character.is_ascii_hexdigit()),
+            "{}",
+            entry.id
+        );
+        assert_eq!(entry.timestamp.len(), 24, "{}", entry.timestamp);
+        assert!(entry.timestamp.ends_with('Z'), "{}", entry.timestamp);
+        assert_eq!(
+            entry.parent_id.as_deref(),
+            (index > 0).then(|| entries[index - 1].id.as_str())
+        );
+    }
+    assert_eq!(agent.history().len(), 2);
+    assert_eq!(
+        project_entries(agent.entries()),
+        ahx_core::project_context(&agent.history())
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|entry| matches!(entry.payload, EntryPayload::Message(Message::Assistant(_))))
+    );
+}
+
+#[tokio::test]
+async fn model_and_thinking_entries_are_not_projected() {
+    let mut agent = agent(Vec::new());
+    agent.set_thinking_level(ThinkingLevel::High);
+    agent.record_model_change("mock", "model-2");
+    agent.record_message(Message::User(UserMessage {
+        content: "hello".into(),
+    }));
+
+    let entries = agent.entries();
+    assert!(entries.len() >= 3);
+    assert!(matches!(
+        entries[entries.len() - 2].payload,
+        EntryPayload::ModelChange { .. }
+    ));
+    let projected = project_entries(entries);
+    assert_eq!(projected.len(), 1);
+    assert_eq!(projected, agent.history());
+    assert_eq!(
+        estimate_entries_tokens(entries),
+        estimate_context_tokens(&projected)
+    );
+}
+
+#[tokio::test]
+async fn restore_replays_entries_and_keeps_requests_identical() {
+    let first = MockModel(Arc::new(Mutex::new(Script {
+        replies: VecDeque::from([reply("first")]),
+        requests: Vec::new(),
+    })));
+    let first_script = first.0.clone();
+    let mut agent = Agent::new(
+        first,
+        ToolRegistry::new(),
+        AgentConfig {
+            system_prompt: "system".into(),
+            ..AgentConfig::default()
+        },
+    );
+    agent.set_thinking_level(ThinkingLevel::High);
+    agent
+        .run_turn("hello", ahx_core::CancellationToken::new(), |_| {})
+        .await;
+
+    let entries: Vec<Entry> = agent.entries().to_vec();
+    let thinking = agent.thinking_level();
+    let usage = agent.context_usage().used_tokens;
+    let projected = project_entries(&entries);
+    assert!(!projected.is_empty());
+    drop(first_script);
+
+    let second = MockModel(Arc::new(Mutex::new(Script {
+        replies: VecDeque::from([reply("second")]),
+        requests: Vec::new(),
+    })));
+    let second_script = second.0.clone();
+    let mut restored = Agent::restore(
+        second,
+        ToolRegistry::new(),
+        AgentConfig {
+            system_prompt: "system".into(),
+            ..AgentConfig::default()
+        },
+        entries.clone(),
+    );
+    assert_eq!(restored.entries(), entries.as_slice());
+    assert_eq!(restored.thinking_level(), thinking);
+    assert_eq!(restored.context_usage().used_tokens, usage);
+
+    restored
+        .run_turn("again", ahx_core::CancellationToken::new(), |_| {})
+        .await;
+    let request = &second_script.lock().unwrap().requests[0];
+    assert_eq!(&request[..projected.len()], projected.as_slice());
+}

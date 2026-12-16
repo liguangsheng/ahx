@@ -1,8 +1,8 @@
 use crate::{
-    AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, ContextUsage, Message, Model,
-    ModelError, SessionId, StopReason, StreamDelta, ThinkingLevel, ToolCall, ToolContext,
-    ToolError, ToolRegistry, ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage,
-    estimate_context_tokens,
+    AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, ContextUsage, Entry,
+    EntryPayload, Message, Model, ModelError, SessionId, StopReason, StreamDelta, ThinkingLevel,
+    ToolCall, ToolContext, ToolError, ToolRegistry, ToolResultMessage, TurnEndReason, TurnResult,
+    Usage, UserMessage, estimate_entries_tokens, new_entry_id, now_iso8601, project_entries,
 };
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -19,7 +19,8 @@ pub struct Agent {
     system_prompt: String,
     thinking_level: ThinkingLevel,
     context_usage: ContextUsage,
-    history: Vec<Message>,
+    entries: Vec<Entry>,
+    last_entry_id: Option<String>,
 }
 
 impl Agent {
@@ -40,8 +41,34 @@ impl Agent {
             system_prompt,
             thinking_level,
             context_usage,
-            history: Vec::new(),
+            entries: Vec::new(),
+            last_entry_id: None,
         }
+    }
+
+    /// 从条目恢复：历史、thinking 档位与占用；模型和工具由调用方提供。
+    pub fn restore(
+        model: impl Model + 'static,
+        tools: ToolRegistry,
+        config: AgentConfig,
+        entries: Vec<Entry>,
+    ) -> Self {
+        let mut agent = Self::new(model, tools, config);
+        if let Some(level) = entries.iter().rev().find_map(|entry| match &entry.payload {
+            EntryPayload::ThinkingLevelChange { level } => Some(*level),
+            _ => None,
+        }) {
+            agent.thinking_level = agent.model.thinking_settings().clamp(level);
+        }
+        agent.last_entry_id = entries.last().map(|entry| entry.id.clone());
+        agent.entries = entries;
+        agent.context_usage.used_tokens = estimate_entries_tokens(&agent.entries);
+        agent.context_usage.context_window = agent.model.context_window();
+        agent
+    }
+
+    pub fn entries(&self) -> &[Entry] {
+        &self.entries
     }
 
     pub fn model_name(&self) -> &str {
@@ -65,8 +92,20 @@ impl Agent {
     }
 
     pub fn set_thinking_level(&mut self, requested: ThinkingLevel) -> ThinkingLevel {
-        self.thinking_level = self.model.thinking_settings().clamp(requested);
+        let level = self.model.thinking_settings().clamp(requested);
+        if level != self.thinking_level {
+            self.thinking_level = level;
+            self.push_entry(EntryPayload::ThinkingLevelChange { level });
+        }
         self.thinking_level
+    }
+
+    /// 记录一次模型切换；投影时忽略这条条目。
+    pub fn record_model_change(&mut self, provider: &str, model_id: &str) {
+        self.push_entry(EntryPayload::ModelChange {
+            provider: provider.to_owned(),
+            model_id: model_id.to_owned(),
+        });
     }
 
     /// 换模型不清历史：已提交的对话原样交给新模型。`&mut self` 保证只在两轮之间发生。
@@ -87,17 +126,37 @@ impl Agent {
         &self.tools
     }
 
-    pub fn history(&self) -> &[Message] {
-        &self.history
+    /// 日志里的消息（不含模型/档位切换条目），供界面与测试使用。
+    pub fn history(&self) -> Vec<Message> {
+        self.entries
+            .iter()
+            .filter_map(|entry| match &entry.payload {
+                EntryPayload::Message(message) => Some(message.clone()),
+                EntryPayload::ModelChange { .. } | EntryPayload::ThinkingLevelChange { .. } => None,
+            })
+            .collect()
     }
 
     /// 记录一条不来自模型回合的消息（例如用户 `!` 命令）；下一轮投影时按规则带入。
     pub fn record_message(&mut self, message: Message) {
-        self.history.push(message);
+        self.push_entry(EntryPayload::Message(message));
+    }
+
+    fn push_entry(&mut self, payload: EntryPayload) -> Entry {
+        let entry = Entry {
+            id: new_entry_id(),
+            parent_id: self.last_entry_id.clone(),
+            timestamp: now_iso8601(),
+            payload,
+        };
+        self.last_entry_id = Some(entry.id.clone());
+        self.entries.push(entry.clone());
+        entry
     }
 
     pub fn clear_history(&mut self) {
-        self.history.clear();
+        self.entries.clear();
+        self.last_entry_id = None;
         self.session_id = SessionId::new_v4();
         self.context_usage.used_tokens = 0;
     }
@@ -133,7 +192,7 @@ impl Agent {
             let mut message = loop {
                 emit(AgentEvent::AssistantStarted);
                 emit(AgentEvent::ModelThinking { round: round + 1 });
-                let context = crate::project_context(&self.history);
+                let context = project_entries(&self.entries);
                 let request = CompletionRequest {
                     system_prompt: &self.system_prompt,
                     messages: &context,
@@ -420,8 +479,8 @@ impl Agent {
     }
 
     fn append_message(&mut self, message: Message, emit: &mut impl FnMut(AgentEvent)) {
-        self.history.push(message.clone());
-        self.context_usage.used_tokens = estimate_context_tokens(&self.history);
+        self.push_entry(EntryPayload::Message(message.clone()));
+        self.context_usage.used_tokens = estimate_entries_tokens(&self.entries);
         self.context_usage.context_window = self.model.context_window();
         emit(AgentEvent::MessageAdded { message });
         emit(AgentEvent::ContextUsageChanged {

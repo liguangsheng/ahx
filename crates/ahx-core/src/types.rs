@@ -136,6 +136,82 @@ impl ThinkingSettings {
 
 pub type SessionId = Uuid;
 
+/// 会话日志条目：消息、模型切换、thinking 档位切换。id/parentId 形成链，时间用 ISO 8601。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub timestamp: String,
+    pub payload: EntryPayload,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EntryPayload {
+    Message(Message),
+    ModelChange { provider: String, model_id: String },
+    ThinkingLevelChange { level: ThinkingLevel },
+}
+
+/// 条目 id：8 位十六进制，同 Pi 的常见形状。
+pub fn new_entry_id() -> String {
+    let hex = Uuid::new_v4().simple().to_string();
+    hex[..8].to_owned()
+}
+
+/// 当前时间的 ISO 8601 UTC 表示，精确到毫秒，例如 2026-12-16T05:38:39.424Z。
+pub fn now_iso8601() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let seconds = now.as_secs() as i64;
+    let days = seconds.div_euclid(86_400);
+    let rest = seconds.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rest / 3600,
+        (rest % 3600) / 60,
+        rest % 60,
+        now.subsec_millis()
+    )
+}
+
+/// Howard Hinnant 的 civil_from_days。
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+
+    #[test]
+    fn iso_timestamps_are_utc_with_milliseconds() {
+        let text = now_iso8601();
+        assert_eq!(text.len(), 24, "{text}");
+        assert!(text.ends_with('Z'), "{text}");
+        assert_eq!(&text[4..5], "-");
+        assert_eq!(&text[10..11], "T");
+        assert_eq!(&text[19..20], ".");
+    }
+
+    #[test]
+    fn entry_ids_are_eight_hex_characters() {
+        let id = new_entry_id();
+        assert_eq!(id.len(), 8);
+        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Message {
     User(UserMessage),
