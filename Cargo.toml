@@ -4,6 +4,7 @@ members = [
     "crates/ahx-core",
     "crates/ahx-openai",
     "crates/ahx-anthropic",
+    "crates/ahx-google",
     "crates/ahx-host",
     "crates/ahx-cli",
     "plugins/*",
@@ -19,6 +20,7 @@ rust-version = "1.88"
 ahx-core = { path = "crates/ahx-core" }
 ahx-openai = { path = "crates/ahx-openai" }
 ahx-anthropic = { path = "crates/ahx-anthropic" }
+ahx-google = { path = "crates/ahx-google" }
 ahx-host = { path = "crates/ahx-host" }
 ahx-shell = { path = "plugins/ahx-shell" }
 ahx-workspace = { path = "plugins/ahx-workspace" }

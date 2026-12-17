@@ -9,6 +9,7 @@ use ahx_core::{
     AssistantMessage, CompletionRequest, DeltaSink, Model, ModelError, TextSink, ThinkingLevel,
     ThinkingSettings, async_trait,
 };
+use ahx_google::{Google, GoogleConfig};
 use ahx_openai::{OpenAiCompatible, OpenAiConfig, OpenAiResponses};
 use anyhow::{Context, Result, bail};
 use std::{cmp::Reverse, time::Duration};
@@ -170,6 +171,25 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
                 )
             })?,
         ),
+        "google-generative-ai" => Box::new(
+            Google::new(GoogleConfig {
+                base_url: config.base_url.clone(),
+                api_key: config.resolve_api_key(),
+                provider: config.provider.clone(),
+                model: config.model.clone(),
+                display_name: Some(config.model_name.clone()),
+                context_window: config.context_window,
+                max_tokens: config.max_tokens,
+                idle_timeout: Duration::from_secs(config.timeout_seconds),
+                thinking: config.thinking.clone(),
+            })
+            .with_context(|| {
+                format!(
+                    "初始化模型 {} / {} 失败",
+                    config.provider_name, config.model_name
+                )
+            })?,
+        ),
         "anthropic-messages" => Box::new(
             Anthropic::new(AnthropicConfig {
                 base_url: config.base_url.clone(),
@@ -293,7 +313,10 @@ impl Catalog {
             (
                 !matches!(
                     self.entries[index].api.as_str(),
-                    "openai-completions" | "openai-responses" | "anthropic-messages"
+                    "openai-completions"
+                        | "openai-responses"
+                        | "anthropic-messages"
+                        | "google-generative-ai"
                 ),
                 Reverse(score),
             )
@@ -490,6 +513,47 @@ mod tests {
         assert_eq!(connected.provider(), Some("openai"));
         assert_eq!(connected.model_id(), Some("gpt-fixture"));
         assert!(connected.thinking_settings().reasoning);
+    }
+
+    #[test]
+    fn host_selects_google_generative_ai_adapter() {
+        let catalog = Catalog::new(
+            toml::from_str(
+                r#"
+                default_model = "gemini"
+                [providers.google]
+                api = "google-generative-ai"
+                [models.gemini]
+                provider = "google"
+                model = "gemini-3-flash-preview"
+                reasoning = true
+                "#,
+            )
+            .unwrap(),
+            Tuning::default(),
+        );
+        let entry = &catalog.entries()[0];
+        assert!(entry.problem.is_none());
+        let connected = catalog.connect(0).unwrap().model;
+        assert_eq!(connected.api(), Some("google-generative-ai"));
+        assert_eq!(connected.provider(), Some("google"));
+        assert_eq!(connected.model_id(), Some("gemini-3-flash-preview"));
+        assert!(connected.thinking_settings().reasoning);
+        assert_eq!(
+            connected
+                .thinking_settings()
+                .level_map
+                .get(&ThinkingLevel::Off),
+            Some(&None)
+        );
+        assert_eq!(
+            connected
+                .thinking_settings()
+                .level_map
+                .get(&ThinkingLevel::Minimal)
+                .and_then(Option::as_deref),
+            Some("minimal")
+        );
     }
 
     #[test]

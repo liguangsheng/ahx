@@ -1,0 +1,5 @@
+{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"thinking","thought":true,"thoughtSignature":"dGhvdWdodA=="}]}}]}
+{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":" prior","thought":true}]}}]}
+{"candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"answer","thoughtSignature":"dGV4dA=="}]}}]}
+{"candidates":[{"index":0,"content":{"role":"model","parts":[{"functionCall":{"name":"read","args":{"pattern":"hello"},"id":"call_current"},"thoughtSignature":"ZnVuY3Rpb24="}]}}]}
+{"candidates":[{"index":0,"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":15,"thoughtsTokenCount":5,"totalTokenCount":120,"cachedContentTokenCount":30}}

@@ -1,0 +1,278 @@
+use super::*;
+use ahx_core::{
+    AssistantMessage, CompletionRequest, ContentBlock, Message, ModelError, StopReason,
+    ThinkingLevel, ThinkingSettings, ToolCall, ToolDefinition, ToolResultMessage, UserMessage,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::Duration,
+};
+
+struct CapturedRequest {
+    line: String,
+    headers: HashMap<String, String>,
+    body: Value,
+}
+
+fn serve(
+    status: u16,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> (String, Receiver<CapturedRequest>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let headers: Vec<_> = headers
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let mut request_headers = HashMap::new();
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            if header == "\r\n" || header.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':') {
+                request_headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
+            }
+        }
+        let length = request_headers["content-length"].parse::<usize>().unwrap();
+        let mut request_body = vec![0; length];
+        reader.read_exact(&mut request_body).unwrap();
+        sender
+            .send(CapturedRequest {
+                line: line.trim().into(),
+                headers: request_headers,
+                body: serde_json::from_slice(&request_body).unwrap(),
+            })
+            .ok();
+        let reason = if status == 200 { "OK" } else { "Error" };
+        write!(
+            stream,
+            "HTTP/1.1 {status} {reason}\r\ncontent-length: {}\r\nconnection: close\r\n",
+            body.len()
+        )
+        .unwrap();
+        for (name, value) in headers {
+            write!(stream, "{name}: {value}\r\n").unwrap();
+        }
+        write!(stream, "\r\n").unwrap();
+        stream.write_all(&body).unwrap();
+    });
+    (format!("http://{address}/v1beta"), receiver)
+}
+
+fn scripted_sse() -> Vec<u8> {
+    include_str!("../tests/fixtures/google_scripted_sse.jsonl")
+        .lines()
+        .map(|line| format!("data: {line}\n\n"))
+        .collect::<String>()
+        .into_bytes()
+}
+
+fn config(base_url: String) -> GoogleConfig {
+    GoogleConfig {
+        base_url,
+        api_key: Some("fixture-key".into()),
+        provider: "google".into(),
+        model: "gemini-3-flash-preview".into(),
+        display_name: Some("Gemini 3 Flash Preview".into()),
+        context_window: 128_000,
+        max_tokens: 8192,
+        idle_timeout: Duration::from_secs(5),
+        thinking: ThinkingSettings {
+            reasoning: true,
+            level_map: std::collections::BTreeMap::from([
+                (ThinkingLevel::Off, None),
+                (ThinkingLevel::Minimal, Some("minimal".into())),
+                (ThinkingLevel::Low, Some("low".into())),
+                (ThinkingLevel::Medium, Some("medium".into())),
+                (ThinkingLevel::High, Some("high".into())),
+                (ThinkingLevel::XHigh, None),
+                (ThinkingLevel::Max, None),
+            ]),
+            ..ThinkingSettings::default()
+        },
+    }
+}
+
+fn history() -> Vec<Message> {
+    vec![
+        Message::User(UserMessage {
+            content: "old query".into(),
+        }),
+        Message::Assistant(AssistantMessage {
+            api: Some("google-generative-ai".into()),
+            provider: Some("google".into()),
+            model: Some("gemini-3-flash-preview".into()),
+            content: vec![
+                ContentBlock::Text {
+                    text: "old answer".into(),
+                    text_signature: Some("aGVsbG8=".into()),
+                },
+                ContentBlock::Thinking {
+                    thinking: "prior thought".into(),
+                    thinking_signature: Some("dGhvdWdodA==".into()),
+                    redacted: false,
+                },
+                ContentBlock::ToolCall(ToolCall {
+                    id: "call_prev".into(),
+                    name: "read".into(),
+                    arguments: json!({"path":"README.md"}),
+                    thought_signature: Some("ZnVuY3Rpb24=".into()),
+                }),
+            ],
+            usage: Default::default(),
+            stop_reason: StopReason::ToolUse,
+            error_message: None,
+        }),
+        Message::ToolResult(ToolResultMessage {
+            tool_call_id: "call_prev".into(),
+            tool_name: "read".into(),
+            content: "file read".into(),
+            details: None,
+            is_error: false,
+        }),
+        Message::User(UserMessage {
+            content: "look at current".into(),
+        }),
+    ]
+}
+
+fn request<'a>(messages: &'a [Message], tools: &'a [ToolDefinition]) -> CompletionRequest<'a> {
+    CompletionRequest {
+        system_prompt: "System instruction.",
+        messages,
+        tools,
+        temperature: Some(0.2),
+        thinking_level: ThinkingLevel::High,
+        max_output_tokens: Some(8192),
+        session_id: Some("fixture-session".into()),
+    }
+}
+
+// Pi Node supplied the captured request and result; the SSE is replayed by a local fixture server.
+#[tokio::test]
+async fn pi_node_request_history_and_scripted_stream_fixture_match() {
+    let (url, captured) = serve(
+        200,
+        &[("content-type", "text/event-stream")],
+        scripted_sse(),
+    );
+    let adapter = Google::new(config(url)).unwrap();
+    let messages = history();
+    let tools = [ToolDefinition {
+        name: "read".into(),
+        description: "Read a file".into(),
+        parameters: json!({
+            "type":"object",
+            "properties":{"path":{"type":"string"}},
+            "required":["path"],
+            "additionalProperties":false
+        }),
+    }];
+    let mut deltas = Vec::new();
+    let response = adapter
+        .complete_with_deltas(request(&messages, &tools), &mut |delta| deltas.push(delta))
+        .await
+        .unwrap();
+    let captured = captured.recv().unwrap();
+    let fixture: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/pi_google_golden.json")).unwrap();
+    assert_eq!(
+        captured.line,
+        "POST /v1beta/models/gemini-3-flash-preview:streamGenerateContent?alt=sse HTTP/1.1"
+    );
+    assert_eq!(captured.headers["x-goog-api-key"], "fixture-key");
+    assert_eq!(captured.headers["content-type"], "application/json");
+    assert_eq!(captured.body, fixture["request"]);
+    assert_eq!(response.api.as_deref(), Some("google-generative-ai"));
+    assert_eq!(response.provider.as_deref(), Some("google"));
+    assert_eq!(response.model.as_deref(), Some("gemini-3-flash-preview"));
+    assert_eq!(response.stop_reason, StopReason::ToolUse);
+    assert_eq!(response.usage.input, 70);
+    assert_eq!(response.usage.output, 20);
+    assert_eq!(response.usage.cache_read, 30);
+    assert_eq!(response.usage.total_tokens, 120);
+    match &response.content[0] {
+        ContentBlock::Thinking {
+            thinking,
+            thinking_signature: Some(signature),
+            redacted: false,
+        } => {
+            assert_eq!(thinking, "thinking prior");
+            assert_eq!(signature, "dGhvdWdodA==");
+        }
+        other => panic!("unexpected Google thinking block: {other:?}"),
+    }
+    match &response.content[1] {
+        ContentBlock::Text {
+            text,
+            text_signature: Some(signature),
+        } => {
+            assert_eq!(text, "answer");
+            assert_eq!(signature, "dGV4dA==");
+        }
+        other => panic!("unexpected Google text block: {other:?}"),
+    }
+    assert!(matches!(&response.content[2], ContentBlock::ToolCall(call)
+        if call.id == "call_current" && call.arguments == json!({"pattern":"hello"})
+            && call.thought_signature.as_deref() == Some("ZnVuY3Rpb24=")));
+    assert_eq!(deltas.len(), 3);
+}
+
+#[tokio::test]
+async fn retry_after_and_context_errors_are_classified() {
+    let (url, _) = serve(
+        429,
+        &[("retry-after", "2")],
+        br#"{"error":{"message":"rate limit"}}"#.to_vec(),
+    );
+    let adapter = Google::new(config(url)).unwrap();
+    let error = adapter
+        .complete(request(&[], &[]), &mut |_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ModelError::RetryableApi {
+            status: Some(429),
+            retry_after_ms: Some(2_000),
+            ..
+        }
+    ));
+
+    let (url, _) = serve(
+        400,
+        &[],
+        br#"{"error":{"message":"input exceeds the context window"}}"#.to_vec(),
+    );
+    let adapter = Google::new(config(url)).unwrap();
+    let error = adapter
+        .complete(request(&[], &[]), &mut |_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ModelError::Api(_)));
+}
+
+#[test]
+fn maps_finish_reasons_and_rejects_invalid_thought_signatures() {
+    assert_eq!(
+        reply::map_stop_reason("MAX_TOKENS").unwrap(),
+        StopReason::Length
+    );
+    assert_eq!(reply::map_stop_reason("SAFETY").unwrap(), StopReason::Error);
+    assert!(request::is_valid_thought_signature("dGhvdWdodA=="));
+    assert!(!request::is_valid_thought_signature("not base64!"));
+}

@@ -14,9 +14,11 @@ use std::{
 const DEFAULT_MODEL: &str = "gpt-4o-mini";
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
+const DEFAULT_GOOGLE_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 const OPENAI_API: &str = "openai-completions";
 const ANTHROPIC_API: &str = "anthropic-messages";
 const OPENAI_RESPONSES_API: &str = "openai-responses";
+const GOOGLE_API: &str = "google-generative-ai";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -290,6 +292,7 @@ impl Settings {
             .or_else(|| self.base_url.clone())
             .unwrap_or_else(|| match api.as_str() {
                 ANTHROPIC_API => DEFAULT_ANTHROPIC_BASE_URL.into(),
+                GOOGLE_API => DEFAULT_GOOGLE_BASE_URL.into(),
                 _ => DEFAULT_BASE_URL.into(),
             });
         let api_key_env = overrides
@@ -411,7 +414,7 @@ impl Config {
         }
         if !matches!(
             self.api.as_str(),
-            OPENAI_API | ANTHROPIC_API | OPENAI_RESPONSES_API
+            OPENAI_API | ANTHROPIC_API | OPENAI_RESPONSES_API | GOOGLE_API
         ) {
             bail!("{} 协议未支持", self.api);
         }
@@ -954,7 +957,24 @@ mod tests {
         responses.api = "openai-responses".into();
         assert!(responses.ensure_supported_api().is_ok());
         responses.api = "google-generative-ai".into();
-        assert!(responses.ensure_supported_api().is_err());
+        assert!(responses.ensure_supported_api().is_ok());
+        let google: Settings = toml::from_str(
+            r#"
+            default_provider = "google"
+            default_model = "gemini"
+            [providers.google]
+            api = "google-generative-ai"
+            [models.gemini]
+            model = "gemini-3-flash-preview"
+            "#,
+        )
+        .unwrap();
+        let google = google.resolve(Overrides::default()).unwrap();
+        assert_eq!(
+            google.base_url,
+            "https://generativelanguage.googleapis.com/v1beta"
+        );
+        assert!(google.ensure_supported_api().is_ok());
         assert!(
             Settings::default()
                 .resolve(Overrides::default())
