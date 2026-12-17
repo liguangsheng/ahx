@@ -82,6 +82,7 @@ fn provider_error(status: Option<u16>, message: String, retry_after_ms: Option<u
 pub struct OpenAiConfig {
     pub base_url: String,
     pub api_key: Option<String>,
+    pub headers: header::HeaderMap,
     pub model: String,
     pub provider: Option<String>,
     pub display_name: Option<String>,
@@ -457,6 +458,7 @@ impl Model for OpenAiCompatible {
             post = post.bearer_auth(key);
         }
         let response = post
+            .headers(self.config.headers.clone())
             .send()
             .await
             .map_err(|error| self.transport(error, Phase::Headers))?;
@@ -538,6 +540,7 @@ mod tests {
         let model = OpenAiCompatible::new(OpenAiConfig {
             base_url: "http://127.0.0.1:1/v1".into(),
             api_key: None,
+            headers: Default::default(),
             model: "gpt-fixture".into(),
             provider: Some("openai".into()),
             display_name: None,
@@ -715,6 +718,7 @@ mod tests {
         let model = OpenAiCompatible::new(OpenAiConfig {
             base_url: "http://127.0.0.1:1/v1".into(),
             api_key: Some("test-key".into()),
+            headers: Default::default(),
             model: "fixture".into(),
             provider: Some("fixture".into()),
             display_name: None,
@@ -761,6 +765,7 @@ mod tests {
             context_window: 128_000,
             max_tokens: 16_384,
             idle_timeout: Duration::from_secs(10),
+            headers: Default::default(),
             stream: true,
         })
         .unwrap();
@@ -789,6 +794,7 @@ mod tests {
             context_window: 128_000,
             max_tokens: 16_384,
             idle_timeout: Duration::from_secs(10),
+            headers: Default::default(),
             stream: false,
         })
         .unwrap();
@@ -922,6 +928,7 @@ mod tests {
         let model = OpenAiCompatible::new(OpenAiConfig {
             base_url: "http://localhost:8000/v1".into(),
             api_key: None,
+            headers: Default::default(),
             model: "vendor/model-id".into(),
             provider: Some("fixture".into()),
             display_name: Some("Friendly Model Name".into()),

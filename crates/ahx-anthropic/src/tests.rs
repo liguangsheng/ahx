@@ -97,6 +97,7 @@ fn config(base_url: String) -> AnthropicConfig {
     AnthropicConfig {
         base_url,
         api_key: Some("fixture-key".into()),
+        headers: Default::default(),
         provider: "anthropic".into(),
         model: "claude-fixture".into(),
         display_name: Some("Claude Fixture".into()),

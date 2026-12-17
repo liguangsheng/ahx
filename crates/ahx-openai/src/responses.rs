@@ -160,6 +160,7 @@ impl Model for OpenAiResponses {
             post = post.header(HeaderName::from_static("x-client-request-id"), value);
         }
         let response = post
+            .headers(self.config.headers.clone())
             .send()
             .await
             .map_err(|error| self.transport(error, Phase::Headers))?;

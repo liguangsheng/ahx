@@ -3,7 +3,8 @@ use ahx_core::{
     DEFAULT_CONTEXT_WINDOW, RetryConfig, ThinkingFormat, ThinkingLevel, ThinkingSettings,
 };
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use serde::{Deserialize, de};
 use std::{
     collections::BTreeMap,
     env, fs,
@@ -31,6 +32,8 @@ pub(crate) struct Settings {
     pub(crate) base_url: Option<String>,
     pub(crate) api_key: Option<String>,
     pub(crate) api_key_env: Option<String>,
+    #[serde(deserialize_with = "deserialize_headers")]
+    pub(crate) headers: HeaderMap,
     pub(crate) providers: BTreeMap<String, ProviderSettings>,
     /// 兼容旧配置；新配置应把模型写在 providers.<name>.models 下。
     pub(crate) models: BTreeMap<String, ModelSettings>,
@@ -127,6 +130,8 @@ pub(crate) struct ProviderSettings {
     pub(crate) api_key: Option<String>,
     pub(crate) api_key_env: Option<String>,
     pub(crate) timeout_seconds: Option<u64>,
+    #[serde(deserialize_with = "deserialize_headers")]
+    pub(crate) headers: HeaderMap,
     pub(crate) compat: CompatSettings,
     pub(crate) models: BTreeMap<String, ModelSettings>,
 }
@@ -163,6 +168,8 @@ pub(crate) struct ModelSettings {
     pub(crate) max_tokens: Option<u64>,
     pub(crate) reasoning: bool,
     pub(crate) thinking_level_map: Option<BTreeMap<String, ThinkingMapValue>>,
+    #[serde(deserialize_with = "deserialize_headers")]
+    pub(crate) headers: HeaderMap,
     pub(crate) compat: CompatSettings,
 }
 
@@ -191,6 +198,7 @@ pub(crate) struct Config {
     pub(crate) base_url: String,
     pub(crate) api_key: Option<String>,
     pub(crate) api_key_env: Option<String>,
+    pub(crate) headers: HeaderMap,
     pub(crate) workspace: PathBuf,
     pub(crate) max_tool_rounds: Option<usize>,
     pub(crate) timeout_seconds: u64,
@@ -315,6 +323,9 @@ impl Settings {
             .or(model_settings.api_key.clone())
             .or(provider_settings.api_key.clone())
             .or_else(|| self.api_key.clone());
+        let mut headers = self.headers.clone();
+        headers.extend(provider_settings.headers.clone());
+        headers.extend(model_settings.headers.clone());
         let workspace = overrides
             .workspace
             .or_else(|| self.workspace.clone())
@@ -389,6 +400,7 @@ impl Settings {
             base_url,
             api_key,
             api_key_env,
+            headers,
             workspace: expand_tilde(workspace),
             max_tool_rounds,
             timeout_seconds,
@@ -550,6 +562,26 @@ fn reject_removed_write_env(value: Option<std::ffi::OsString>) -> Result<()> {
     Ok(())
 }
 
+fn deserialize_headers<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<HeaderMap, D::Error> {
+    let entries = BTreeMap::<String, String>::deserialize(deserializer)?;
+    let mut headers = HeaderMap::new();
+    for (name, value) in entries {
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| de::Error::custom(format!("settings: 无效的 Header 名称 '{name}'")))?;
+        let mut value = HeaderValue::from_str(&value)
+            .map_err(|_| de::Error::custom(format!("settings: Header '{name}' 的值无效")))?;
+        value.set_sensitive(true);
+        if headers.insert(name.clone(), value).is_some() {
+            return Err(de::Error::custom(format!(
+                "settings: Header '{name}' 重复，名称不区分大小写"
+            )));
+        }
+    }
+    Ok(headers)
+}
+
 fn expand_tilde(path: PathBuf) -> PathBuf {
     let value = path.to_string_lossy();
     let Some(home) = dirs::home_dir() else {
@@ -652,6 +684,7 @@ mod tests {
         assert_eq!(config.model, DEFAULT_MODEL);
         assert_eq!(config.max_tool_rounds, None);
         assert_eq!(config.context_window, DEFAULT_CONTEXT_WINDOW);
+        assert!(config.headers.is_empty());
     }
 
     #[test]
@@ -714,6 +747,44 @@ mod tests {
         assert!(error.contains("AHX_ALLOW_WRITE 已移除"), "{error}");
         assert!(error.contains("defaultTools"), "{error}");
         assert!(error.contains("--tools"), "{error}");
+    }
+
+    #[test]
+    fn headers_reject_invalid_entries_at_every_scope() {
+        for headers in [
+            serde_json::json!({"Bad Header": "value"}),
+            serde_json::json!({"X-Test": "fixture-secret\r\nInjected: true"}),
+            serde_json::json!({"X-Test": 123}),
+            serde_json::json!({"X-Test": "first", "x-test": "second"}),
+        ] {
+            for settings in [
+                serde_json::json!({"headers": headers}),
+                serde_json::json!({"providers": {"test": {"headers": headers}}}),
+                serde_json::json!({"providers": {"test": {"models": {
+                    "test": {"headers": headers}
+                }}}}),
+                serde_json::json!({"models": {"test": {"headers": headers}}}),
+            ] {
+                let error = serde_json::from_value::<Settings>(settings)
+                    .unwrap_err()
+                    .to_string();
+                assert!(!error.contains("fixture-secret"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn configured_headers_are_redacted_in_debug_output() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"headers":{"Authorization":"Bearer fixture-secret","X-Token":"private-token"}}"#,
+        )
+        .unwrap();
+        let config = settings.resolve(Overrides::default()).unwrap();
+        assert_eq!(config.headers["authorization"], "Bearer fixture-secret");
+        assert_eq!(config.headers["x-token"], "private-token");
+        let debug = format!("{settings:?} {config:?}");
+        assert!(!debug.contains("fixture-secret"));
+        assert!(!debug.contains("private-token"));
     }
 
     #[test]

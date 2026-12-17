@@ -4,6 +4,7 @@ fn config() -> GoogleConfig {
     GoogleConfig {
         base_url: "http://localhost:1/v1beta".into(),
         api_key: Some("fixture".into()),
+        headers: Default::default(),
         provider: "google".into(),
         model: "gemini-3-flash-preview".into(),
         display_name: None,

@@ -159,7 +159,33 @@ provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示
 
 兼容端点可以在 provider 或单个 model 上覆盖 `baseUrl`。
 
-`model` 既可以是 `providers.<provider>.models.<alias>` 中的别名，也可以直接是 provider 接受的模型 ID。`apiKeyEnv` 只保存环境变量名，不保存密钥本身；优先级为模型、provider、顶层。命令行 `--api-key-env` 和 `AHX_API_KEY_ENV` 可覆盖配置；明文 `--api-key` / `AHX_API_KEY` 优先级最高。
+请求 Header 使用 `headers` 对象配置，键和值都必须是字符串。可写在顶层、provider 或 model 上；逐项合并，同名项按 model > provider > 顶层覆盖，名称不区分大小写。发送给上游前，合并后的值会覆盖协议自动生成的同名 Header，包括 `Authorization`、`x-api-key`、`x-goog-api-key`、`Content-Type` 和 `anthropic-version` 等。例如：
+
+```json
+{
+  "headers": {
+    "User-Agent": "my-ahx-client"
+  },
+  "providers": {
+    "hosted": {
+      "headers": {
+        "X-Project": "my-project"
+      },
+      "models": {
+        "hosted-coder": {
+          "headers": {
+            "X-Project": "coding"
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+上述片段合并到已有配置后，`hosted-coder` 请求中的 `X-Project` 为 `coding`，其他模型继承 provider 的 `my-project`；所有请求都使用顶层的 `User-Agent`。值按原样发送，不展开环境变量。同层大小写不同的重复 Header、非法名称或含换行的值会在加载配置时报错。直接在 `headers` 中提供认证信息时，无需另配 `apiKey` / `apiKeyEnv`：OpenAI 使用 `Authorization`，Anthropic 使用 `x-api-key` 或 `Authorization`，Google 使用 `x-goog-api-key` 或 `Authorization`。
+
+`model` 既可以是 `providers.<provider>.models.<alias>` 中的别名，也可以直接是 provider 接受的模型 ID。`apiKeyEnv` 只保存环境变量名，不保存密钥本身；优先级为模型、provider、顶层。命令行 `--api-key-env` 和 `AHX_API_KEY_ENV` 可覆盖配置；明文 `--api-key` / `AHX_API_KEY` 在 API key 配置中优先级最高。若 `headers` 显式设置了同名认证头，发送时仍以 `headers` 为准。
 
 `defaultThinkingLevel` 默认是 `medium`。`--thinking <level>` 为本次运行选择档位，非法值会报错；模型不支持所选档位时，AHX 收敛到最近的受支持档位并提示。交互界面可输入 `/thinking` 打开档位选择，或用 `/thinking high` 直接切换；`Shift+Tab` 在当前模型支持的档位间循环。模型级 `reasoning` 默认 `false`；`thinkingLevelMap` 接受字符串或 `false`（隐藏档位）。未配置的 `off` 到 `high` 使用同名值，`xhigh`、`max` 只有显式映射字符串后才可选。provider 和模型都可设 `compat`，模型级覆盖 provider 级；目前支持 `thinkingFormat: "openai"`（默认）与 `"zai"`、`supportsReasoningEffort`（默认 `true`）及 `requiresReasoningContentOnAssistantMessages`（默认 `false`）。其他 thinking 格式的模型仍列在 `/model` 中，但标为不可用。
 

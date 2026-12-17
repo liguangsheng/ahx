@@ -233,6 +233,202 @@ fn settings(
     .to_string()
 }
 
+fn assert_header(captured: &Captured, name: &str, expected: &str) {
+    let values: Vec<_> = captured
+        .headers
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim())
+        .collect();
+    assert_eq!(values, [expected], "Header {name}");
+}
+
+#[tokio::test]
+async fn settings_headers_override_defaults_across_protocols_and_model_switches() {
+    let endpoints = [
+        (
+            "openai",
+            "openai-completions",
+            "Authorization",
+            MockEndpoint::start(Protocol::Completions, 2),
+        ),
+        (
+            "anthropic",
+            "anthropic-messages",
+            "X-Api-Key",
+            MockEndpoint::start(Protocol::Anthropic, 1),
+        ),
+        (
+            "responses",
+            "openai-responses",
+            "Authorization",
+            MockEndpoint::start(Protocol::Responses, 1),
+        ),
+        (
+            "google",
+            "google-generative-ai",
+            "X-Goog-Api-Key",
+            MockEndpoint::start(Protocol::Google, 1),
+        ),
+    ];
+    let mut providers = serde_json::Map::new();
+    for (provider, api, auth_header, endpoint) in &endpoints {
+        let mut provider_settings = json!({
+            "api": api,
+            "baseUrl": endpoint.url,
+            "apiKey": "built-in-key",
+            "headers": {
+                "x-order": "provider",
+                "X-Provider-Order": "provider"
+            },
+            "models": {
+                "selected": {
+                    "model": "fixture-model",
+                    "headers": {
+                        "X-ORDER": "model",
+                        "X-Model": provider,
+                        "Anthropic-Version": "2099-01-01",
+                        "Anthropic-Dangerous-Direct-Browser-Access": "false",
+                        "X-Client-Request-Id": "configured-session"
+                    }
+                }
+            }
+        });
+        provider_settings["headers"][*auth_header] = json!("provider-key");
+        provider_settings["models"]["selected"]["headers"][auth_header.to_ascii_lowercase()] =
+            json!(format!("override-{provider}"));
+        providers.insert((*provider).into(), provider_settings);
+    }
+    let settings_root = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let config = settings_root.path().join("settings.json");
+    fs::write(
+        &config,
+        json!({
+            "defaultProvider": "openai",
+            "defaultModel": "selected",
+            "headers": {
+                "X-Global": "global",
+                "X-Order": "global",
+                "x-provider-order": "global",
+                "Content-Type": "application/ahx+json",
+                "Accept": "application/vnd.ahx+json"
+            },
+            "providers": providers
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut prepared = prepare(
+        StartupOptions {
+            config_path: Some(config),
+            workspace: Some(workspace.path().to_path_buf()),
+            no_session: true,
+            no_tools: true,
+            no_context_files: true,
+            ..StartupOptions::default()
+        },
+        &mut NoProjectTrust,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    for (turn, index) in [0, 1, 2, 3, 0].into_iter().enumerate() {
+        let (provider, _, auth_header, endpoint) = &endpoints[index];
+        if turn > 0 {
+            let index = prepared
+                .catalog
+                .position(provider, "fixture-model")
+                .unwrap();
+            let switch = prepared.catalog.connect(index).unwrap();
+            prepared
+                .agent
+                .set_model(switch.model, switch.temperature, switch.max_tool_rounds);
+        }
+        let result = prepared
+            .agent
+            .run_turn("hi", CancellationToken::new(), |_| {})
+            .await;
+        assert_eq!(
+            result.end_reason,
+            TurnEndReason::Completed,
+            "{provider}: {}",
+            result.response
+        );
+        let captured = endpoint.take();
+        assert_header(&captured, "x-global", "global");
+        assert_header(&captured, "x-order", "model");
+        assert_header(&captured, "x-provider-order", "provider");
+        assert_header(&captured, "x-model", provider);
+        assert_header(&captured, "content-type", "application/ahx+json");
+        assert_header(&captured, "accept", "application/vnd.ahx+json");
+        assert_header(&captured, auth_header, &format!("override-{provider}"));
+        assert_header(&captured, "anthropic-version", "2099-01-01");
+        assert_header(
+            &captured,
+            "anthropic-dangerous-direct-browser-access",
+            "false",
+        );
+        assert_header(&captured, "x-client-request-id", "configured-session");
+        assert!(!captured.headers.contains("built-in-key"));
+        assert!(!captured.headers.contains("provider-key"));
+    }
+}
+
+#[tokio::test]
+async fn authentication_headers_work_without_a_separate_api_key() {
+    for (protocol, api, auth_header) in [
+        (Protocol::Completions, "openai-completions", "Authorization"),
+        (Protocol::Responses, "openai-responses", "Authorization"),
+        (Protocol::Anthropic, "anthropic-messages", "X-Api-Key"),
+        (Protocol::Anthropic, "anthropic-messages", "Authorization"),
+        (Protocol::Google, "google-generative-ai", "X-Goog-Api-Key"),
+        (Protocol::Google, "google-generative-ai", "Authorization"),
+    ] {
+        let endpoint = MockEndpoint::start(protocol, 1);
+        let settings_root = tempdir().unwrap();
+        let workspace = tempdir().unwrap();
+        let config = settings_root.path().join("settings.json");
+        fs::write(
+            &config,
+            json!({
+                "defaultProvider": "test",
+                "headers": {(auth_header): "header-only-key"},
+                "providers": {"test": {"api": api, "baseUrl": endpoint.url}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mut prepared = prepare(
+            StartupOptions {
+                config_path: Some(config),
+                workspace: Some(workspace.path().to_path_buf()),
+                no_session: true,
+                no_tools: true,
+                no_context_files: true,
+                ..StartupOptions::default()
+            },
+            &mut NoProjectTrust,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        let result = prepared
+            .agent
+            .run_turn("hi", CancellationToken::new(), |_| {})
+            .await;
+        assert_eq!(
+            result.end_reason,
+            TurnEndReason::Completed,
+            "{api} with {auth_header}: {}",
+            result.response
+        );
+        assert_header(&endpoint.take(), auth_header, "header-only-key");
+    }
+}
+
 #[tokio::test]
 async fn one_agent_session_switches_across_all_four_protocol_adapters() {
     let completions = MockEndpoint::start(Protocol::Completions, 2);

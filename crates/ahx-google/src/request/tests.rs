@@ -6,6 +6,7 @@ fn config(model: &str) -> GoogleConfig {
     GoogleConfig {
         base_url: "http://localhost:1/v1beta".into(),
         api_key: Some("test".into()),
+        headers: Default::default(),
         provider: "google".into(),
         model: model.into(),
         display_name: None,

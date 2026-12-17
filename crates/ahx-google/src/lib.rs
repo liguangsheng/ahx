@@ -61,6 +61,7 @@ fn default_thinking_level_map(
 pub struct GoogleConfig {
     pub base_url: String,
     pub api_key: Option<String>,
+    pub headers: header::HeaderMap,
     pub provider: String,
     pub model: String,
     pub display_name: Option<String>,
@@ -256,16 +257,23 @@ impl Model for Google {
         request: CompletionRequest<'_>,
         on_delta: &mut ahx_core::DeltaSink<'_>,
     ) -> Result<AssistantMessage, ModelError> {
-        let api_key = self.config.api_key.as_deref().ok_or_else(|| {
-            ModelError::Api(format!("No API key for provider: {}", self.config.provider))
-        })?;
+        let api_key = self.config.api_key.as_deref();
+        if api_key.is_none()
+            && !self.config.headers.contains_key("x-goog-api-key")
+            && !self.config.headers.contains_key(header::AUTHORIZATION)
+        {
+            return Err(ModelError::Api(format!(
+                "No API key for provider: {}",
+                self.config.provider
+            )));
+        }
         let body = request::body(&self.config, &request).map_err(ModelError::Request)?;
-        let post = self
-            .client
-            .post(self.endpoint.clone())
-            .header("x-goog-api-key", api_key)
-            .json(&body);
+        let mut post = self.client.post(self.endpoint.clone()).json(&body);
+        if let Some(api_key) = api_key {
+            post = post.header("x-goog-api-key", api_key);
+        }
         let response = post
+            .headers(self.config.headers.clone())
             .send()
             .await
             .map_err(|error| self.transport(error, Phase::Headers))?;

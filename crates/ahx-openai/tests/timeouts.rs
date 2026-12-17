@@ -62,6 +62,7 @@ async fn complete(base_url: String) -> Result<ahx_core::AssistantMessage, ModelE
     let model = OpenAiCompatible::new(OpenAiConfig {
         base_url,
         api_key: None,
+        headers: Default::default(),
         model: "test".into(),
         provider: Some("test".into()),
         display_name: None,

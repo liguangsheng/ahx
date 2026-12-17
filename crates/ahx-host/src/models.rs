@@ -138,6 +138,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
             OpenAiCompatible::new(OpenAiConfig {
                 base_url: config.base_url.clone(),
                 api_key: config.resolve_api_key(),
+                headers: config.headers.clone(),
                 model: config.model.clone(),
                 provider: Some(config.provider.clone()),
                 display_name: Some(config.model_name.clone()),
@@ -158,6 +159,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
             OpenAiResponses::new(OpenAiConfig {
                 base_url: config.base_url.clone(),
                 api_key: config.resolve_api_key(),
+                headers: config.headers.clone(),
                 model: config.model.clone(),
                 provider: Some(config.provider.clone()),
                 display_name: Some(config.model_name.clone()),
@@ -178,6 +180,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
             Google::new(GoogleConfig {
                 base_url: config.base_url.clone(),
                 api_key: config.resolve_api_key(),
+                headers: config.headers.clone(),
                 provider: config.provider.clone(),
                 model: config.model.clone(),
                 display_name: Some(config.model_name.clone()),
@@ -197,6 +200,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
             Anthropic::new(AnthropicConfig {
                 base_url: config.base_url.clone(),
                 api_key: config.resolve_api_key(),
+                headers: config.headers.clone(),
                 provider: config.provider.clone(),
                 model: config.model.clone(),
                 display_name: Some(config.model_name.clone()),

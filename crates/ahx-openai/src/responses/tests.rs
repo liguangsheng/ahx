@@ -88,6 +88,7 @@ fn config(base_url: String) -> OpenAiConfig {
     OpenAiConfig {
         base_url,
         api_key: Some("fixture-key".into()),
+        headers: Default::default(),
         model: "gpt-fixture".into(),
         provider: Some("openai".into()),
         display_name: Some("GPT Fixture".into()),

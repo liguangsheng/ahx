@@ -249,6 +249,7 @@ mod tests {
         let config = OpenAiConfig {
             base_url: "http://127.0.0.1:1/v1".into(),
             api_key: None,
+            headers: Default::default(),
             model: "gpt-fixture".into(),
             provider: Some("openai".into()),
             display_name: None,

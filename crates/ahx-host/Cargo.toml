@@ -15,6 +15,7 @@ ahx-workspace.workspace = true
 anyhow.workspace = true
 dirs.workspace = true
 nucleo-matcher = "0.3"
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

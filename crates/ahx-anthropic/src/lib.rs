@@ -18,6 +18,7 @@ const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 pub struct AnthropicConfig {
     pub base_url: String,
     pub api_key: Option<String>,
+    pub headers: header::HeaderMap,
     pub provider: String,
     pub model: String,
     pub display_name: Option<String>,
@@ -173,21 +174,29 @@ impl Model for Anthropic {
         request: CompletionRequest<'_>,
         on_delta: &mut DeltaSink<'_>,
     ) -> Result<AssistantMessage, ModelError> {
-        let Some(api_key) = self.config.api_key.as_deref().filter(|key| !key.is_empty()) else {
+        let api_key = self.config.api_key.as_deref().filter(|key| !key.is_empty());
+        if api_key.is_none()
+            && !self.config.headers.contains_key("x-api-key")
+            && !self.config.headers.contains_key(header::AUTHORIZATION)
+        {
             return Err(ModelError::Api(format!(
                 "No API key for provider: {}",
                 self.config.provider
             )));
-        };
-        let response = self
+        }
+        let mut post = self
             .client
             .post(self.endpoint.clone())
-            .header("x-api-key", api_key)
             .header("anthropic-version", ANTHROPIC_API_VERSION)
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/json")
             .header("anthropic-dangerous-direct-browser-access", "true")
-            .json(&self.body(request))
+            .json(&self.body(request));
+        if let Some(api_key) = api_key {
+            post = post.header("x-api-key", api_key);
+        }
+        let response = post
+            .headers(self.config.headers.clone())
             .send()
             .await
             .map_err(|error| ModelError::RetryableRequest {

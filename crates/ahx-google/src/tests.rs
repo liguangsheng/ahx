@@ -85,6 +85,7 @@ fn config(base_url: String) -> GoogleConfig {
     GoogleConfig {
         base_url,
         api_key: Some("fixture-key".into()),
+        headers: Default::default(),
         provider: "google".into(),
         model: "gemini-3-flash-preview".into(),
         display_name: Some("Gemini 3 Flash Preview".into()),
