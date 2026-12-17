@@ -6,6 +6,11 @@ impl App {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.handle_key(key).await,
             Event::Paste(_) if self.thinking_picker.is_some() => {}
+            Event::Paste(text) if self.tree_picker.is_some() => {
+                if let Some(picker) = &mut self.tree_picker {
+                    picker.append_filter(&text);
+                }
+            }
             Event::Paste(text) if self.session_picker.is_some() => {
                 let text: String = text
                     .chars()
@@ -25,6 +30,19 @@ impl App {
                 // 同 Pi：粘贴关闭补全菜单。
                 self.completion = None;
             }
+            Event::Mouse(mouse) if self.tree_picker.is_some() => match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    if let Some(picker) = &mut self.tree_picker {
+                        picker.move_selection(-1)
+                    }
+                }
+                MouseEventKind::ScrollDown => {
+                    if let Some(picker) = &mut self.tree_picker {
+                        picker.move_selection(1)
+                    }
+                }
+                _ => {}
+            },
             Event::Mouse(mouse) if self.picker.is_some() => match mouse.kind {
                 MouseEventKind::ScrollUp => self.picker_move(-1),
                 MouseEventKind::ScrollDown => self.picker_move(1),
@@ -47,6 +65,10 @@ impl App {
         }
         if self.thinking_picker.is_some() {
             self.thinking_picker_key(key);
+            return;
+        }
+        if self.tree_picker.is_some() {
+            self.tree_picker_key(key).await;
             return;
         }
         if self.session_picker.is_some() {
@@ -198,6 +220,14 @@ impl App {
                 let instructions = command["/compact".len()..].trim();
                 self.start_compaction((!instructions.is_empty()).then(|| instructions.to_owned()))
                     .await;
+            }
+            "/tree" => {
+                self.open_tree_picker(crate::app::tree::TreePickerMode::Navigate)
+                    .await
+            }
+            "/fork" => {
+                self.open_tree_picker(crate::app::tree::TreePickerMode::Fork)
+                    .await
             }
             "/resume" if self.busy || self.compacting => self.notify("请求进行中"),
             "/resume" => self.open_resume_picker(),

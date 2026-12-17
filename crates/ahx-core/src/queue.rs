@@ -100,15 +100,6 @@ impl AgentQueue {
         }
         message
     }
-
-    pub(crate) fn pop_next(&self) -> Option<String> {
-        let mut state = self.state.lock().expect("agent queue poisoned");
-        let message = state.steering.pop_front().or_else(|| state.follow_up.pop_front());
-        if message.is_some() {
-            self.changes.send_replace(state.snapshot());
-        }
-        message
-    }
 }
 
 #[cfg(test)]
@@ -132,9 +123,9 @@ mod tests {
                 follow_up: vec!["after".into()]
             }
         );
-        assert_eq!(queue.pop_next().as_deref(), Some("guide"));
+        assert_eq!(queue.pop_steering().as_deref(), Some("guide"));
         assert_eq!(queue.pop_steering(), None);
-        assert_eq!(queue.pop_next().as_deref(), Some("after"));
+        assert_eq!(queue.pop_follow_up().as_deref(), Some("after"));
         assert!(!queue.has_items());
         queue.steer("restore");
         assert_eq!(queue.clear().steering, ["restore"]);

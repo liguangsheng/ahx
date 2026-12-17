@@ -4,10 +4,12 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::cmp::Reverse;
 
 // 内置命令；顺序即空查询时的菜单顺序。/exit 是 /quit 的别名，不单列。
-const COMMANDS: [(&str, &str); 11] = [
+const COMMANDS: [(&str, &str); 13] = [
     ("/model", "[词] 切换模型"),
     ("/thinking", "[档位] thinking 设置"),
     ("/resume", "选择会话"),
+    ("/tree", "浏览会话分支"),
+    ("/fork", "从消息分叉会话"),
     ("/new", "开启新会话"),
     ("/session", "会话信息"),
     ("/name", "[名称] 命名会话"),

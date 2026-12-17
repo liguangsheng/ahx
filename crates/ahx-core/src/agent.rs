@@ -40,6 +40,7 @@ pub struct Agent {
     thinking_level: ThinkingLevel,
     context_usage: ContextUsage,
     entries: Vec<Entry>,
+    active_leaf_id: Option<String>,
     last_entry_id: Option<String>,
     entry_sink: Option<EntrySink>,
     queue: AgentQueue,
@@ -64,6 +65,7 @@ impl Agent {
             thinking_level,
             context_usage,
             entries: Vec::new(),
+            active_leaf_id: None,
             last_entry_id: None,
             entry_sink: None,
             queue: AgentQueue::default(),
@@ -111,7 +113,8 @@ impl Agent {
     /// 同 `restore`，并沿用会话文件里的 id。
     pub fn replace_session(&mut self, session_id: SessionId, entries: Vec<Entry>) {
         self.queue.clear();
-        if let Some(system) = entries.iter().rev().find_map(|entry| match &entry.payload {
+        let active = crate::context::active_branch_entries(&entries);
+        if let Some(system) = active.iter().rev().find_map(|entry| match &entry.payload {
             EntryPayload::Compaction(compaction) => compaction
                 .system_message
                 .as_ref()
@@ -121,17 +124,17 @@ impl Agent {
         }) {
             self.system_prompt = system;
         }
-        if let Some(level) = entries.iter().rev().find_map(|entry| match &entry.payload {
+        if let Some(level) = active.iter().rev().find_map(|entry| match &entry.payload {
             EntryPayload::ThinkingLevelChange { level } => Some(*level),
             _ => None,
         }) {
             self.thinking_level = self.model.thinking_settings().clamp(level);
         }
         self.session_id = session_id;
-        self.last_entry_id = entries.last().map(|entry| entry.id.clone());
+        self.active_leaf_id = entries.last().map(|entry| entry.id.clone());
+        self.last_entry_id = self.active_leaf_id.clone();
         self.entries = entries;
-        self.context_usage =
-            crate::context::context_usage(&self.entries, self.model.context_window());
+        self.context_usage = crate::context::context_usage(&active, self.model.context_window());
     }
 
     pub fn clear_entry_sink(&mut self) {
@@ -155,6 +158,7 @@ impl Agent {
         self.queue.clear();
         self.session_id = session_id;
         self.entries.clear();
+        self.active_leaf_id = None;
         self.last_entry_id = None;
         self.context_usage.used_tokens = 0;
         self.begin_session();
@@ -168,6 +172,43 @@ impl Agent {
 
     pub fn entries(&self) -> &[Entry] {
         &self.entries
+    }
+
+    pub fn active_entries(&self) -> Vec<Entry> {
+        crate::context::branch_entries(&self.entries, self.active_leaf_id.as_deref())
+    }
+
+    pub fn active_leaf_id(&self) -> Option<&str> {
+        self.active_leaf_id.as_deref()
+    }
+
+    pub fn navigate_to(&mut self, leaf_id: Option<&str>) -> Result<(), String> {
+        if let Some(id) = leaf_id
+            && !self.entries.iter().any(|entry| entry.id == id)
+        {
+            return Err(format!("Entry {id} not found"));
+        }
+        self.active_leaf_id = leaf_id.map(str::to_owned);
+        self.last_entry_id = self.active_leaf_id.clone();
+        let active = self.active_entries();
+        if let Some(system) = active.iter().rev().find_map(|entry| match &entry.payload {
+            EntryPayload::Compaction(compaction) => compaction
+                .system_message
+                .as_ref()
+                .map(|system| system.content.clone()),
+            EntryPayload::Message(Message::System(system)) => Some(system.content.clone()),
+            _ => None,
+        }) {
+            self.system_prompt = system;
+        }
+        if let Some(level) = active.iter().rev().find_map(|entry| match &entry.payload {
+            EntryPayload::ThinkingLevelChange { level } => Some(*level),
+            _ => None,
+        }) {
+            self.thinking_level = self.model.thinking_settings().clamp(level);
+        }
+        self.context_usage = crate::context::context_usage(&active, self.model.context_window());
+        Ok(())
     }
 
     pub fn model_name(&self) -> &str {
@@ -231,8 +272,11 @@ impl Agent {
     ) -> Result<crate::CompactionResult, String> {
         if reason != crate::CompactionReason::Manual
             && (!self.config.compaction.enabled
-                || crate::compaction::prepare_compaction(&self.entries, self.config.compaction)
-                    .is_none())
+                || crate::compaction::prepare_compaction(
+                    &self.active_entries(),
+                    self.config.compaction,
+                )
+                .is_none())
         {
             return Err("Nothing to compact (session too small)".into());
         }
@@ -261,8 +305,10 @@ impl Agent {
                     from_hook: Some(false),
                     system_message,
                 }));
-                self.context_usage =
-                    crate::context::context_usage(&self.entries, self.model.context_window());
+                self.context_usage = crate::context::context_usage(
+                    &self.active_entries(),
+                    self.model.context_window(),
+                );
                 result.estimated_tokens_after = self.context_usage.used_tokens;
                 emit(AgentEvent::ContextUsageChanged {
                     context_usage: self.context_usage,
@@ -273,7 +319,7 @@ impl Agent {
                     aborted: false,
                     will_retry,
                     error_message: None,
-                    entries: self.entries.clone(),
+                    entries: self.active_entries(),
                 });
                 Ok(result)
             }
@@ -311,18 +357,18 @@ impl Agent {
         if cancellation.is_cancelled() {
             return Err("Compaction cancelled".into());
         }
-        let preparation =
-            crate::compaction::prepare_compaction(&self.entries, self.config.compaction)
-                .ok_or_else(|| {
-                    if matches!(
-                        self.entries.last().map(|entry| &entry.payload),
-                        Some(EntryPayload::Compaction(_))
-                    ) {
-                        "Already compacted".to_owned()
-                    } else {
-                        "Nothing to compact (session too small)".to_owned()
-                    }
-                })?;
+        let active = self.active_entries();
+        let preparation = crate::compaction::prepare_compaction(&active, self.config.compaction)
+            .ok_or_else(|| {
+                if matches!(
+                    active.last().map(|entry| &entry.payload),
+                    Some(EntryPayload::Compaction(_))
+                ) {
+                    "Already compacted".to_owned()
+                } else {
+                    "Nothing to compact (session too small)".to_owned()
+                }
+            })?;
         let mut usage = Usage::default();
         let history_summary = if preparation.is_split_turn {
             if preparation.messages_to_summarize.is_empty() {
@@ -452,7 +498,7 @@ impl Agent {
 
     /// 日志里的消息（不含模型/档位切换条目），供界面与测试使用。
     pub fn history(&self) -> Vec<Message> {
-        self.entries
+        self.active_entries()
             .iter()
             .filter_map(|entry| match &entry.payload {
                 EntryPayload::Message(Message::System(_)) => None,
@@ -474,12 +520,13 @@ impl Agent {
     fn push_entry(&mut self, payload: EntryPayload) -> Entry {
         let entry = Entry {
             id: new_entry_id(),
-            parent_id: self.last_entry_id.clone(),
+            parent_id: self.active_leaf_id.clone(),
             timestamp: now_iso8601(),
             timestamp_ms: now_unix_ms(),
             payload,
         };
         self.last_entry_id = Some(entry.id.clone());
+        self.active_leaf_id = self.last_entry_id.clone();
         self.entries.push(entry.clone());
         if let Some(sink) = &self.entry_sink {
             sink(&entry);
@@ -490,9 +537,10 @@ impl Agent {
     pub fn clear_history(&mut self) {
         self.queue.clear();
         self.entries.clear();
+        self.active_leaf_id = None;
         self.last_entry_id = None;
         self.session_id = SessionId::new_v4();
-        self.context_usage.used_tokens = estimate_entries_tokens(&self.entries);
+        self.context_usage.used_tokens = estimate_entries_tokens(&self.active_entries());
         self.context_usage.unknown = false;
     }
 
@@ -502,7 +550,7 @@ impl Agent {
         });
         emit(AgentEvent::EntryAppended { entry });
         self.context_usage =
-            crate::context::context_usage(&self.entries, self.model.context_window());
+            crate::context::context_usage(&self.active_entries(), self.model.context_window());
     }
 
     pub async fn run_queued(
@@ -519,7 +567,10 @@ impl Agent {
             (self.queue.pop_follow_up()?, false)
         };
         self.emit_queue_update(&mut emit);
-        Some(self.run_prompt(&input, skip_initial_steering, cancellation, emit).await)
+        Some(
+            self.run_prompt(&input, skip_initial_steering, cancellation, emit)
+                .await,
+        )
     }
 
     /// 追加所有完成的消息；取消只停止等待，不回滚日志或工具副作用。
@@ -551,7 +602,7 @@ impl Agent {
                 &mut emit,
             );
         }
-        if !self.entries.is_empty()
+        if !self.active_entries().is_empty()
             && !self.context_usage.unknown
             && crate::compaction::should_compact(
                 self.context_usage.used_tokens,
@@ -601,7 +652,8 @@ impl Agent {
                 let mut message = loop {
                     emit(AgentEvent::AssistantStarted);
                     emit(AgentEvent::ModelThinking { round: round + 1 });
-                    let context = project_entries(&self.entries);
+                    let active = self.active_entries();
+                    let context = project_entries(&active);
                     let request = CompletionRequest {
                         system_prompt: &self.system_prompt,
                         messages: &context,
@@ -919,11 +971,11 @@ impl Agent {
                             self.model.context_window(),
                             self.config.compaction,
                         ))
-                        && crate::compaction::prepare_compaction(
-                            &self.entries,
-                            self.config.compaction,
-                        )
-                        .is_some();
+                        && {
+                            let active = self.active_entries();
+                            crate::compaction::prepare_compaction(&active, self.config.compaction)
+                                .is_some()
+                        };
                     if should_compact {
                         let completed_run =
                             finish_run(text, usage, round + 1, TurnEndReason::Completed, &mut emit);
@@ -1053,7 +1105,7 @@ impl Agent {
     fn append_message(&mut self, message: Message, emit: &mut impl FnMut(AgentEvent)) {
         self.push_entry(EntryPayload::Message(message.clone()));
         self.context_usage =
-            crate::context::context_usage(&self.entries, self.model.context_window());
+            crate::context::context_usage(&self.active_entries(), self.model.context_window());
         emit(AgentEvent::MessageAdded { message });
         emit(AgentEvent::ContextUsageChanged {
             context_usage: self.context_usage,

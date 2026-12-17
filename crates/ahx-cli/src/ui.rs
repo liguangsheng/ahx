@@ -68,6 +68,9 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     if let Some(picker) = &app.session_picker {
         panels::sessions(frame, picker);
     }
+    if let Some(picker) = &app.tree_picker {
+        panels::tree(frame, picker);
+    }
     if app.thinking_picker.is_some() {
         panels::thinking(frame, app);
     }
@@ -163,7 +166,10 @@ fn status_dot(app: &App) -> Span<'static> {
 
 /// 圆角输入框：没有标题和占位说明。提示嵌在底边，历史阅读时右上角一个 ↓。
 fn composer(frame: &mut Frame, area: Rect, app: &mut App) {
-    let overlay = app.show_help || app.picker.is_some() || app.thinking_picker.is_some();
+    let overlay = app.show_help
+        || app.picker.is_some()
+        || app.tree_picker.is_some()
+        || app.thinking_picker.is_some();
     let color = if app.busy {
         mix(BORDER, MINT, 0.25 + app.motion.pulse(0.0) * 0.45)
     } else if app.input.is_empty() || overlay {

@@ -95,6 +95,81 @@ pub(super) fn sessions(frame: &mut Frame, picker: &crate::app::SessionPicker) {
     frame.render_widget(Paragraph::new(lines), inside);
 }
 
+pub(super) fn tree(frame: &mut Frame, picker: &crate::app::tree::TreePicker) {
+    use crate::app::tree::{TreePickerMode, entry_kind, entry_text};
+    let screen = frame.area();
+    let width = screen.width.saturating_sub(8).min(92);
+    let visible = picker.visible();
+    let height = (visible.len().min(14) as u16 + 6).min(screen.height.saturating_sub(2));
+    let area = Rect::new(
+        screen.x + screen.width.saturating_sub(width) / 2,
+        screen.y + screen.height.saturating_sub(height) / 3,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, area);
+    let title = if picker.mode == TreePickerMode::Fork {
+        " Fork from message "
+    } else {
+        " Session Tree "
+    };
+    let card = panel()
+        .border_style(style(BLUE))
+        .title_top(Line::styled(title, bold(BLUE)));
+    let inside = card.inner(area);
+    frame.render_widget(card, area);
+    let mut lines = vec![Line::styled(
+        format!("Filter: {}", picker.filter),
+        style(MUTED),
+    )];
+    let row_count = height.saturating_sub(5) as usize;
+    let start = picker.selected.saturating_sub(row_count.saturating_sub(1));
+    for (index, entry) in visible.iter().enumerate().skip(start).take(row_count) {
+        let selected = index == picker.selected;
+        let depth = entry_depth(&picker.entries, entry);
+        let row = format!(
+            "{}{}{}: {}",
+            "  ".repeat(depth.min(8)),
+            if selected { "› " } else { "  " },
+            entry_kind(entry),
+            entry_text(entry).replace(['\n', '\r'], " ")
+        );
+        lines.push(Line::styled(
+            fit(&row, inside.width),
+            if selected { bold(MINT) } else { style(TEXT) },
+        ));
+    }
+    if visible.is_empty() {
+        lines.push(Line::styled("No matching entries", style(DIM)));
+    }
+    lines.push(Line::styled(
+        "↑↓ select  Enter choose  Esc close",
+        style(DIM),
+    ));
+    frame.render_widget(Paragraph::new(lines), inside);
+}
+
+fn entry_depth(entries: &[ahx_core::Entry], entry: &ahx_core::Entry) -> usize {
+    let by_id: std::collections::HashMap<_, _> = entries
+        .iter()
+        .map(|item| (item.id.as_str(), item))
+        .collect();
+    let mut depth = 0;
+    let mut parent = entry.parent_id.as_deref();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = parent {
+        if !seen.insert(id) {
+            break;
+        }
+        let Some(entry) = by_id.get(id) else {
+            break;
+        };
+        depth += 1;
+        parent = entry.parent_id.as_deref();
+    }
+    depth
+}
+
 pub(super) fn thinking(frame: &mut Frame, app: &App) {
     let Some(picker) = &app.thinking_picker else {
         return;
@@ -139,7 +214,7 @@ pub(super) fn help(frame: &mut Frame, app: &App) {
     let screen = frame.area();
     // 边框两行、空行、命令行。
     let command_lines = [
-        "/model /thinking /compact /resume",
+        "/model /thinking /compact /resume /tree /fork",
         "/new /session /name /plugins /motion /quit",
     ];
     let height =

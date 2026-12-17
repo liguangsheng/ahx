@@ -8,6 +8,9 @@ mod queue_tests;
 mod sessions;
 #[cfg(test)]
 mod tests;
+pub(crate) mod tree;
+#[cfg(test)]
+mod tree_tests;
 
 use crate::motion::Motion;
 use ahx_host::{
@@ -213,6 +216,7 @@ pub(crate) struct App {
     pub(crate) session_enabled: bool,
     pub(crate) resume_on_start: bool,
     pub(crate) session_picker: Option<SessionPicker>,
+    pub(crate) tree_picker: Option<tree::TreePicker>,
     pub(crate) compacting: bool,
     pub(super) run_active: bool,
     pub(crate) agent_queue: AgentQueue,
@@ -287,6 +291,7 @@ impl App {
             session_enabled: true,
             resume_on_start: false,
             session_picker: None,
+            tree_picker: None,
             compacting: false,
             run_active: false,
             bash_line: None,

@@ -80,6 +80,34 @@ fn utf16_len(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
+/// 从叶节点沿 parentId 回溯，返回 root-first 的真实分支。
+pub fn branch_entries(entries: &[Entry], leaf_id: Option<&str>) -> Vec<Entry> {
+    let by_id: std::collections::HashMap<_, _> = entries
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry))
+        .collect();
+    let mut branch = Vec::new();
+    let mut visited = HashSet::new();
+    let mut current = leaf_id.and_then(|id| by_id.get(id).copied());
+    while let Some(entry) = current {
+        if !visited.insert(entry.id.as_str()) {
+            break;
+        }
+        branch.push(entry.clone());
+        current = entry
+            .parent_id
+            .as_deref()
+            .and_then(|parent| by_id.get(parent).copied());
+    }
+    branch.reverse();
+    branch
+}
+
+/// 最新追加条目作为叶节点，供持久化会话恢复时选择活动分支。
+pub fn active_branch_entries(entries: &[Entry]) -> Vec<Entry> {
+    branch_entries(entries, entries.last().map(|entry| entry.id.as_str()))
+}
+
 /// 最新检查点、保留的尾部以及检查点之后的条目。
 pub fn context_entries(entries: &[Entry]) -> Vec<&Entry> {
     let Some(index) = entries
@@ -144,7 +172,8 @@ pub(crate) fn projected_entries(entries: &[Entry]) -> Vec<(&Entry, Vec<Message>)
 }
 
 pub fn project_entries(entries: &[Entry]) -> Vec<Message> {
-    let messages = projected_entries(entries)
+    let branch = active_branch_entries(entries);
+    let messages = projected_entries(&branch)
         .into_iter()
         .flat_map(|(_, messages)| messages)
         .collect::<Vec<_>>();
@@ -152,12 +181,13 @@ pub fn project_entries(entries: &[Entry]) -> Vec<Message> {
 }
 
 pub fn estimate_entries_tokens(entries: &[Entry]) -> u64 {
-    let projected = projected_entries(entries);
+    let branch = active_branch_entries(entries);
+    let projected = projected_entries(&branch);
     let messages = projected
         .iter()
         .flat_map(|(_, messages)| messages.iter().cloned())
         .collect::<Vec<_>>();
-    let invalidating = entries.iter().rposition(|entry| {
+    let invalidating = branch.iter().rposition(|entry| {
         matches!(
             entry.payload,
             EntryPayload::Compaction(_) | EntryPayload::ContextOmission { .. }
@@ -166,7 +196,7 @@ pub fn estimate_entries_tokens(entries: &[Entry]) -> u64 {
     if let Some(boundary) = invalidating {
         let usage_source = projected.iter().rev().find(|(_, messages)| messages.iter().any(|message| matches!(message, Message::Assistant(assistant) if assistant_usage_tokens(assistant).is_some())));
         if usage_source.is_none_or(|(source, _)| {
-            !entries[boundary + 1..]
+            !branch[boundary + 1..]
                 .iter()
                 .any(|entry| entry.id == source.id)
         }) {
@@ -177,14 +207,15 @@ pub fn estimate_entries_tokens(entries: &[Entry]) -> u64 {
 }
 
 pub(crate) fn context_usage(entries: &[Entry], context_window: u64) -> crate::ContextUsage {
-    let unknown = entries.iter().rposition(|entry| matches!(entry.payload, EntryPayload::Compaction(_))).is_some_and(|boundary| {
-        !projected_entries(entries).iter().any(|(entry, messages)| {
-            entries[boundary + 1..].iter().any(|candidate| candidate.id == entry.id)
+    let branch = active_branch_entries(entries);
+    let unknown = branch.iter().rposition(|entry| matches!(entry.payload, EntryPayload::Compaction(_))).is_some_and(|boundary| {
+        !projected_entries(&branch).iter().any(|(entry, messages)| {
+            branch[boundary + 1..].iter().any(|candidate| candidate.id == entry.id)
                 && messages.iter().any(|message| matches!(message, Message::Assistant(assistant) if assistant_usage_tokens(assistant).is_some()))
         })
     });
     crate::ContextUsage {
-        used_tokens: estimate_entries_tokens(entries),
+        used_tokens: estimate_entries_tokens(&branch),
         context_window,
         unknown,
     }

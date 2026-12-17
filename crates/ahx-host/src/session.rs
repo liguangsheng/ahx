@@ -294,6 +294,25 @@ impl SessionStore {
         Ok((header, SessionWriter { recorder }))
     }
 
+    pub fn fork_branch(
+        &self,
+        source: Option<&Path>,
+        branch: &[Entry],
+    ) -> anyhow::Result<(LoadedSession, SessionWriter)> {
+        let parent = source.map(|path| path.display().to_string());
+        let (_header, writer) = self.create_with_parent(parent.as_deref())?;
+        let path = writer.path().to_path_buf();
+        let mut parent_id = None;
+        for original in branch {
+            let mut entry = original.clone();
+            entry.parent_id = parent_id.clone();
+            parent_id = Some(entry.id.clone());
+            writer.append(&entry);
+        }
+        let loaded = load_session(&path)?;
+        Ok((loaded, writer))
+    }
+
     /// Fork 完整复制 source 条目，写入新 header 并将 source 路径记为 parentSession。
     pub fn fork(&self, source: &Path) -> anyhow::Result<(LoadedSession, SessionWriter)> {
         let loaded = load_session(source)?;
@@ -359,7 +378,8 @@ fn load_session(path: &Path) -> anyhow::Result<LoadedSession> {
             all_entries.push(entry);
         }
     }
-    let entries = active_branch(&all_entries);
+    let entries = all_entries;
+    let active_entries = active_branch(&entries);
     let raw_by_id: std::collections::HashMap<_, _> = raw
         .iter()
         .skip(1)
@@ -368,7 +388,7 @@ fn load_session(path: &Path) -> anyhow::Result<LoadedSession> {
     let mut provider = None;
     let mut model_id = None;
     let mut thinking_level = None;
-    for entry in &entries {
+    for entry in &active_entries {
         match &entry.payload {
             EntryPayload::ModelChange {
                 provider: value,
@@ -966,15 +986,77 @@ mod tests {
         assert_eq!(loaded.provider.as_deref(), Some("active"));
         assert_eq!(loaded.model_id.as_deref(), Some("model-b"));
         assert_eq!(loaded.thinking_level, Some(ahx_core::ThinkingLevel::High));
-        let messages: Vec<_> = loaded
-            .entries
+        assert_eq!(loaded.entries.len(), entries.len());
+        assert!(loaded.entries.iter().any(|entry| matches!(
+            &entry.payload,
+            EntryPayload::Message(Message::User(user)) if user.content == "abandoned branch"
+        )));
+        let messages: Vec<_> = active_branch(&loaded.entries)
             .iter()
             .filter_map(|entry| match &entry.payload {
-                EntryPayload::Message(Message::User(user)) => Some(user.content.as_str()),
+                EntryPayload::Message(Message::User(user)) => Some(user.content.clone()),
                 _ => None,
             })
             .collect();
         assert_eq!(messages, ["active branch"]);
+    }
+
+    #[test]
+    fn fork_branch_copies_only_selected_path_and_rechains_parents() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("workspace");
+        fs::create_dir_all(&cwd).unwrap();
+        let store = SessionStore::new(root.path(), &cwd, None);
+        let (_header, source_writer) = store.create().unwrap();
+        let source = source_writer.path().to_path_buf();
+        let original = vec![
+            entry(
+                "00000001",
+                None,
+                EntryPayload::Message(Message::User(ahx_core::UserMessage {
+                    content: "root".into(),
+                })),
+            ),
+            entry(
+                "00000002",
+                Some("00000001"),
+                EntryPayload::Message(Message::Assistant(ahx_core::AssistantMessage {
+                    content: vec![ahx_core::ContentBlock::Text {
+                        text: "reply".into(),
+                    }],
+                    usage: Default::default(),
+                    stop_reason: ahx_core::StopReason::Stop,
+                    error_message: None,
+                })),
+            ),
+            entry(
+                "00000003",
+                Some("00000002"),
+                EntryPayload::Message(Message::User(ahx_core::UserMessage {
+                    content: "other branch".into(),
+                })),
+            ),
+        ];
+        for item in &original {
+            source_writer.append(item);
+        }
+
+        let (forked, fork_writer) = store.fork_branch(Some(&source), &original[..2]).unwrap();
+        assert_ne!(
+            forked.id,
+            uuid::Uuid::parse_str(
+                load_raw_entries(&source).unwrap()[0]["id"]
+                    .as_str()
+                    .unwrap()
+            )
+            .unwrap()
+        );
+        assert_eq!(forked.header["parentSession"], source.display().to_string());
+        assert_eq!(forked.entries.len(), 2);
+        assert_eq!(forked.entries[0].parent_id, None);
+        assert_eq!(forked.entries[1].parent_id.as_deref(), Some("00000001"));
+        assert_eq!(load_raw_entries(&source).unwrap().len(), 4);
+        assert_eq!(store.load(fork_writer.path()).unwrap().entries.len(), 2);
     }
 
     #[test]

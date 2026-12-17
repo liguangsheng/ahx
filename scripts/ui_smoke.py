@@ -758,6 +758,29 @@ def main():
                 for message in summary_request["messages"]
             ), summary_request["messages"]
 
+            # /tree 回到旧用户消息，再 /fork 复制它之前的路径并保留源会话。
+            start = screen.mark()
+            send(b"/tree\r")
+            expect("Session Tree", start)
+            send(b"after switch")
+            expect("Filter: after switch", start)
+            send(b"\r")
+            expect("Navigated to selected point", start)
+            expect("after switch", start)
+            send(b"\x7f" * len("after switch"))
+            start = screen.mark()
+            send(b"/fork\r")
+            expect("Fork from message", start)
+            send(b"after switch")
+            expect("Filter: after switch", start)
+            send(b"\r")
+            expect("Forked to new session", start)
+            expect("after switch", start)
+            send(b"\x7f" * len("after switch"))
+            active_model[0] = "beta-model-id"
+            models = turn(b"after fork\r")
+            assert models == ["beta-model-id"] * len(models), models
+
             start = screen.mark()
             send(b"/new\r")
             expect("已新建会话", start)
@@ -783,7 +806,7 @@ def main():
             assert json.loads(trust_file.read_text()) == {os.path.realpath(workspace): True}
             assert trust_file.stat().st_mode & 0o777 == 0o600
             session_files = list(Path(ahx_home, "sessions").rglob("*.jsonl"))
-            assert len(session_files) == 2, session_files
+            assert len(session_files) == 3, session_files
             sessions = [
                 [json.loads(line) for line in path.read_text().splitlines()]
                 for path in session_files
@@ -792,6 +815,15 @@ def main():
                 assert session_entries[0]["type"] == "session"
                 assert session_entries[0]["version"] == 3
                 assert session_entries[1]["message"]["role"] == "system"
+            forked_sessions = [session for session in sessions if "parentSession" in session[0]]
+            assert len(forked_sessions) == 1, forked_sessions
+            assert len(forked_sessions[0]) < max(len(session) for session in sessions if "parentSession" not in session[0])
+            seen_ids = set()
+            for entry in forked_sessions[0][1:]:
+                parent = entry.get("parentId")
+                assert parent is None or parent in seen_ids, (entry, seen_ids)
+                seen_ids.add(entry["id"])
+            assert not any(entry.get("message", {}).get("content") == "after switch" for entry in forked_sessions[0])
             assert any(
                 entry.get("type") == "compaction"
                 for session_entries in sessions
@@ -807,7 +839,7 @@ def main():
                 "echo SMOKE_BASH_MARKER", "echo SMOKE_EXCLUDED_MARKER"
             }, bash_entries
             assert {message["excludeFromContext"] for message in bash_entries} == {False, True}, bash_entries
-            print("PASS: 信任对话框、会话落盘与压缩、忙时引导/后续队列送达与Esc取回、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复")
+            print("PASS: 信任对话框、会话落盘与压缩、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复")
     finally:
         if process and process.poll() is None:
             process.kill()

@@ -160,21 +160,23 @@ impl App {
 
         let session_id = loaded.id;
         let entries = loaded.entries;
+        let active_entries;
         {
             let mut agent = self.agent.lock().await;
-            agent.replace_session(session_id, entries.clone());
+            agent.replace_session(session_id, entries);
             if let Some(writer) = writer {
                 agent.set_entry_sink(move |entry| writer.append(entry));
             }
             self.context_usage = agent.context_usage();
             self.thinking_level = agent.thinking_level();
+            active_entries = agent.active_entries();
         }
         self.session_path = self.session_enabled.then(|| path.to_path_buf());
         self.session_name = loaded.name;
         if let Some(name) = self.session_name_override.take() {
             self.set_session_name(Some(name)).await;
         }
-        self.rebuild_session_lines(&entries);
+        self.rebuild_session_lines(&active_entries);
         self.outcome = Outcome::Done;
         self.scroll.offset = None;
         self.notify("已续接会话");

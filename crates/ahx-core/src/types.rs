@@ -136,7 +136,7 @@ impl ThinkingSettings {
 
 pub type SessionId = Uuid;
 
-/// 会话日志条目：消息、模型切换、thinking 档位切换。id/parentId 形成链，时间用 ISO 8601。
+/// 会话日志条目：消息、模型切换、thinking 档位切换。parentId 形成分支树，时间用 ISO 8601。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub id: String,

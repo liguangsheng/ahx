@@ -1,4 +1,4 @@
-//! 会话条目：线性链、投影、占用与恢复。
+//! 会话条目：分支树、投影、占用与恢复。
 
 use ahx_core::{
     Agent, AgentConfig, AssistantMessage, CompletionRequest, ContentBlock, Entry, EntryPayload,
@@ -141,6 +141,102 @@ async fn model_and_thinking_entries_are_not_projected() {
         estimate_entries_tokens(entries),
         estimate_context_tokens(&projected)
     );
+}
+
+#[tokio::test]
+async fn navigating_to_earlier_entry_keeps_abandoned_branch_and_forks_parent_chain() {
+    let model = MockModel(Arc::new(Mutex::new(Script {
+        replies: VecDeque::from([
+            reply("root reply"),
+            reply("old branch"),
+            reply("new branch"),
+        ]),
+        requests: Vec::new(),
+    })));
+    let script = model.0.clone();
+    let mut agent = Agent::new(
+        model,
+        ToolRegistry::new(),
+        AgentConfig {
+            system_prompt: "system".into(),
+            ..AgentConfig::default()
+        },
+    );
+    agent
+        .run_turn("root", ahx_core::CancellationToken::new(), |_| {})
+        .await;
+    let root_reply_id = agent.entries().last().unwrap().id.clone();
+    agent
+        .run_turn(
+            "old branch prompt",
+            ahx_core::CancellationToken::new(),
+            |_| {},
+        )
+        .await;
+    let old_branch_ids: Vec<_> = agent.entries()[2..]
+        .iter()
+        .map(|entry| entry.id.clone())
+        .collect();
+
+    agent.navigate_to(Some(&root_reply_id)).unwrap();
+    agent
+        .run_turn(
+            "new branch prompt",
+            ahx_core::CancellationToken::new(),
+            |_| {},
+        )
+        .await;
+
+    let entries = agent.entries();
+    assert!(
+        old_branch_ids
+            .iter()
+            .all(|id| entries.iter().any(|entry| &entry.id == id))
+    );
+    let new_user = entries
+        .iter()
+        .find(|entry| {
+            matches!(&entry.payload,
+                EntryPayload::Message(Message::User(user)) if user.content == "new branch prompt"
+            )
+        })
+        .unwrap();
+    assert_eq!(new_user.parent_id.as_deref(), Some(root_reply_id.as_str()));
+    let history: Vec<_> = agent
+        .history()
+        .into_iter()
+        .filter_map(|message| match message {
+            Message::User(user) => Some(user.content),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(history, ["root", "new branch prompt"]);
+    assert_eq!(
+        agent.active_leaf_id(),
+        entries.last().map(|entry| entry.id.as_str())
+    );
+
+    let requests = &script.lock().unwrap().requests;
+    assert!(requests[2].iter().any(|message| matches!(message,
+        Message::User(user) if user.content == "new branch prompt"
+    )));
+    assert!(!requests[2].iter().any(|message| matches!(message,
+        Message::User(user) if user.content == "old branch prompt"
+    )));
+
+    let restored = Agent::restore(
+        MockModel(Arc::new(Mutex::new(Script {
+            replies: VecDeque::new(),
+            requests: Vec::new(),
+        }))),
+        ToolRegistry::new(),
+        AgentConfig {
+            system_prompt: "system".into(),
+            ..AgentConfig::default()
+        },
+        entries.to_vec(),
+    );
+    assert_eq!(restored.history(), agent.history());
 }
 
 #[tokio::test]
