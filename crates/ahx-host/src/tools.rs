@@ -12,7 +12,7 @@ const CANONICAL_ORDER: [&str; 7] = ["read", "bash", "edit", "write", "grep", "fi
 /// 各处给出的选择；列表条目已按逗号拆开、去掉空白。
 #[derive(Default)]
 pub(crate) struct Choice<'a> {
-    /// settings.toml 的 `default_tools`；None 表示没配。
+    /// settings.json 的 `defaultTools`；None 表示没配。
     pub(crate) default_tools: Option<&'a [String]>,
     /// `-t` / `--tools`。
     pub(crate) tools: Option<&'a [String]>,
@@ -94,7 +94,7 @@ pub(crate) fn select(
     }
     check(registered, "--exclude-tools", choice.exclude)?;
     if let Some(entries) = choice.default_tools {
-        check(registered, "default_tools", entries)?;
+        check(registered, "defaultTools", entries)?;
     }
 
     let base = if choice.no_tools {
@@ -347,7 +347,7 @@ mod tests {
                 ..Choice::default()
             }),
             Err(SelectError::Pattern {
-                source: "default_tools",
+                source: "defaultTools",
                 ..
             })
         ));
@@ -380,7 +380,7 @@ mod tests {
                 },
             ),
             (
-                "default_tools",
+                "defaultTools",
                 Choice {
                     default_tools: Some(&nope),
                     ..Choice::default()

@@ -45,29 +45,38 @@ pub(crate) fn app() -> App {
 
 pub(crate) async fn catalog() -> ModelCatalog {
     catalog_from_settings(
-        r#"
-            default_model = "glm"
-            [providers.compat]
-            api = "openai-completions"
-            base_url = "http://compat.invalid/v1"
-            api_key_env = "AHX_TEST_KEY_THAT_IS_NEVER_SET"
-            [providers.messages]
-            api = "anthropic-messages"
-            base_url = "http://messages.invalid"
-            [models.glm]
-            name = "GLM-5.4"
-            provider = "compat"
-            model = "glm-5.4"
-            [models.flash]
-            name = "GLM 5.3 Flash"
-            provider = "compat"
-            model = "glm-5.3-flash"
-            temperature = 0.3
-            [models.opus]
-            name = "Claude Opus 5.5"
-            provider = "messages"
-            model = "claude-opus-5-5"
-        "#,
+        r#"{
+    "defaultModel": "glm",
+    "providers": {
+        "compat": {
+            "api": "openai-completions",
+            "baseUrl": "http://compat.invalid/v1",
+            "apiKeyEnv": "AHX_TEST_KEY_THAT_IS_NEVER_SET"
+        },
+        "messages": {
+            "api": "anthropic-messages",
+            "baseUrl": "http://messages.invalid"
+        }
+    },
+    "models": {
+        "glm": {
+            "name": "GLM-5.4",
+            "provider": "compat",
+            "model": "glm-5.4"
+        },
+        "flash": {
+            "name": "GLM 5.3 Flash",
+            "provider": "compat",
+            "model": "glm-5.3-flash",
+            "temperature": 0.3
+        },
+        "opus": {
+            "name": "Claude Opus 5.5",
+            "provider": "messages",
+            "model": "claude-opus-5-5"
+        }
+    }
+}"#,
     )
     .await
 }
@@ -76,7 +85,7 @@ pub(crate) async fn catalog_from_settings(contents: &str) -> ModelCatalog {
     let root = tempdir().unwrap();
     let workspace = root.path().join("workspace");
     fs::create_dir(&workspace).unwrap();
-    let config = root.path().join("settings.toml");
+    let config = root.path().join("settings.json");
     fs::write(&config, contents).unwrap();
     let mut decider = NoTrust;
     prepare(

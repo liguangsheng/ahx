@@ -453,11 +453,11 @@ def startup_errors(binary, env, workspace):
         removed_setting.returncode, removed_setting.stderr
     )
     with tempfile.TemporaryDirectory(prefix="ahx-home-") as home:
-        Path(home, "settings.toml").write_text('allow_write = true\n')
-        fails([], "allow_write 已移除", home)
+        Path(home, "settings.json").write_text('{"allowWrite": true}\n')
+        fails([], "allowWrite 已移除", home)
     with tempfile.TemporaryDirectory(prefix="ahx-home-") as home:
-        Path(home, "settings.toml").write_text('default_tools = ["nope"]\n')
-        fails([], "default_tools：未知工具 'nope'", home)
+        Path(home, "settings.json").write_text('{"defaultTools": ["nope"]}\n')
+        fails([], "defaultTools：未知工具 'nope'", home)
 
 
 def main():
@@ -570,15 +570,20 @@ def main():
             (project / "SYSTEM.md").write_text("PROJECT-SYSTEM-MARKER\n")
             (project / "APPEND_SYSTEM.md").write_text("PROJECT-APPEND-MARKER\n")
             # /model 的目录：两个模型都指向本地模拟服务，用请求里的 model 字段确认切换生效。
-            Path(ahx_home, "settings.toml").write_text(
-                "[providers.mock]\n"
-                'api = "openai-completions"\n'
-                f'base_url = "http://127.0.0.1:{server.server_port}/v1"\n'
-                '[models.alpha]\nname = "Alpha Mock"\nprovider = "mock"\nmodel = "alpha-model-id"\ncontext_window = 1024\n'
-                '[models.beta]\nname = "Beta Mock"\nprovider = "mock"\nmodel = "beta-model-id"\ncontext_window = 2048\n'
-                '[compaction]\nenabled = true\nreserve_tokens = 0\nkeep_recent_tokens = 1\n'
-            )
-            # 不读用户的 ~/.ahx/settings.toml 和 AHX_* 变量：结果只取决于脚本参数。
+            Path(ahx_home, "settings.json").write_text(json.dumps({
+                "providers": {
+                    "mock": {
+                        "api": "openai-completions",
+                        "baseUrl": f"http://127.0.0.1:{server.server_port}/v1",
+                    }
+                },
+                "models": {
+                    "alpha": {"name": "Alpha Mock", "provider": "mock", "model": "alpha-model-id", "contextWindow": 1024},
+                    "beta": {"name": "Beta Mock", "provider": "mock", "model": "beta-model-id", "contextWindow": 2048},
+                },
+                "compaction": {"enabled": True, "reserveTokens": 0, "keepRecentTokens": 1},
+            }, ensure_ascii=False))
+            # 不读用户的 ~/.ahx/settings.json 和 AHX_* 变量：结果只取决于脚本参数。
             env = {k: v for k, v in os.environ.items() if not k.startswith("AHX_")}
             env.update(TERM="xterm-256color", COLORTERM="truecolor", AHX_HOME=ahx_home)
             startup_errors(binary, env, workspace)
@@ -806,7 +811,8 @@ def main():
             assert json.loads(trust_file.read_text()) == {os.path.realpath(workspace): True}
             assert trust_file.stat().st_mode & 0o777 == 0o600
             session_files = list(Path(ahx_home, "sessions").rglob("*.jsonl"))
-            assert len(session_files) == 3, session_files
+            # Pi creates a session file only after its first conversational message; the final /new is empty.
+            assert len(session_files) == 2, session_files
             sessions = [
                 [json.loads(line) for line in path.read_text().splitlines()]
                 for path in session_files
@@ -815,6 +821,11 @@ def main():
                 assert session_entries[0]["type"] == "session"
                 assert session_entries[0]["version"] == 3
                 assert session_entries[1]["message"]["role"] == "system"
+                assert any(
+                    entry.get("type") == "message"
+                    and entry.get("message", {}).get("role") in {"user", "assistant"}
+                    for entry in session_entries
+                ), session_entries
             forked_sessions = [session for session in sessions if "parentSession" in session[0]]
             assert len(forked_sessions) == 1, forked_sessions
             assert len(forked_sessions[0]) < max(len(session) for session in sessions if "parentSession" not in session[0])

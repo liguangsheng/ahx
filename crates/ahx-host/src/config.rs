@@ -21,7 +21,7 @@ const OPENAI_RESPONSES_API: &str = "openai-responses";
 const GOOGLE_API: &str = "google-generative-ai";
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct Settings {
     pub(crate) default_provider: Option<String>,
     pub(crate) default_model: Option<String>,
@@ -32,13 +32,14 @@ pub(crate) struct Settings {
     pub(crate) api_key: Option<String>,
     pub(crate) api_key_env: Option<String>,
     pub(crate) providers: BTreeMap<String, ProviderSettings>,
+    /// 兼容旧配置；新配置应把模型写在 providers.<name>.models 下。
     pub(crate) models: BTreeMap<String, ModelSettings>,
     pub(crate) workspace: Option<PathBuf>,
     pub(crate) max_tool_rounds: Option<usize>,
     pub(crate) timeout_seconds: Option<u64>,
     /// 旧键，只用来报错。系统提示词已移到 SYSTEM.md，忽略它会让旧配置惄悄失效。
-    #[serde(alias = "system_prompt")]
-    pub(crate) system: Option<toml::Value>,
+    #[serde(alias = "systemPrompt")]
+    pub(crate) system: Option<serde_json::Value>,
     /// 对应 Pi 的 defaultProjectTrust：ask、always 或 never。
     pub(crate) default_project_trust: Option<DefaultTrust>,
     pub(crate) temperature: Option<f32>,
@@ -54,7 +55,7 @@ pub(crate) struct Settings {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct CompactionSettingsConfig {
     pub(crate) enabled: bool,
     pub(crate) reserve_tokens: u64,
@@ -83,7 +84,7 @@ impl From<CompactionSettingsConfig> for ahx_core::CompactionSettings {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct RetrySettings {
     pub(crate) enabled: bool,
     pub(crate) max_retries: usize,
@@ -106,7 +107,7 @@ impl Default for RetrySettings {
 impl RetrySettings {
     fn resolve(&self) -> Result<RetryConfig> {
         if self.base_delay_ms > self.max_delay_ms && self.max_delay_ms != 0 {
-            bail!("settings: retry.base_delay_ms 不能超过 retry.max_delay_ms");
+            bail!("settings: retry.baseDelayMs 不能超过 retry.maxDelayMs");
         }
         Ok(RetryConfig {
             enabled: self.enabled,
@@ -118,7 +119,7 @@ impl RetrySettings {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct ProviderSettings {
     pub(crate) name: Option<String>,
     pub(crate) api: Option<String>,
@@ -127,10 +128,11 @@ pub(crate) struct ProviderSettings {
     pub(crate) api_key_env: Option<String>,
     pub(crate) timeout_seconds: Option<u64>,
     pub(crate) compat: CompatSettings,
+    pub(crate) models: BTreeMap<String, ModelSettings>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct CompatSettings {
     pub(crate) thinking_format: Option<String>,
     pub(crate) supports_reasoning_effort: Option<bool>,
@@ -145,7 +147,7 @@ pub(crate) enum ThinkingMapValue {
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub(crate) struct ModelSettings {
     pub(crate) name: Option<String>,
     pub(crate) api: Option<String>,
@@ -190,7 +192,7 @@ pub(crate) struct Config {
     pub(crate) api_key: Option<String>,
     pub(crate) api_key_env: Option<String>,
     pub(crate) workspace: PathBuf,
-    pub(crate) max_tool_rounds: usize,
+    pub(crate) max_tool_rounds: Option<usize>,
     pub(crate) timeout_seconds: u64,
     pub(crate) context_window: u64,
     pub(crate) max_tokens: u64,
@@ -216,7 +218,7 @@ impl Settings {
     }
 
     pub(crate) fn default_path() -> Option<PathBuf> {
-        Some(Self::home()?.join("settings.toml"))
+        Some(Self::home()?.join("settings.json"))
     }
 
     pub(crate) fn load(path: Option<&Path>, required: bool) -> Result<Self> {
@@ -233,15 +235,14 @@ impl Settings {
                 return Err(error).with_context(|| format!("读取设置文件 {} 失败", path.display()));
             }
         };
-        let value: toml::Value = toml::from_str(&contents)
+        let value: serde_json::Value = serde_json::from_str(&contents)
             .with_context(|| format!("解析设置文件 {} 失败", path.display()))?;
-        if value.get("allow_write").is_some() {
+        if value.get("allow_write").is_some() || value.get("allowWrite").is_some() {
             bail!(
-                "settings: allow_write 已移除；请使用 default_tools = [\"+write\"]，或命令行 --tools read,write"
+                "settings: allowWrite 已移除；请使用 defaultTools: [\"+write\"]，或命令行 --tools read,write"
             );
         }
-        value
-            .try_into()
+        serde_json::from_value(value)
             .with_context(|| format!("解析设置文件 {} 失败", path.display()))
     }
 
@@ -252,11 +253,17 @@ impl Settings {
             .or_else(|| self.model.clone())
             .or_else(|| self.default_model.clone())
             .unwrap_or_else(|| DEFAULT_MODEL.into());
-        let model_settings = self.models.get(&model_ref).cloned().unwrap_or_default();
+        let provider_hint = overrides
+            .provider
+            .as_deref()
+            .or(self.provider.as_deref())
+            .or(self.default_provider.as_deref());
+        let (model_settings, model_provider) = self.model_settings(&model_ref, provider_hint)?;
 
         let provider = overrides
             .provider
             .clone()
+            .or(model_provider)
             .or_else(|| model_settings.provider.clone())
             .or_else(|| self.provider.clone())
             .or_else(|| self.default_provider.clone())
@@ -272,14 +279,17 @@ impl Settings {
             || self.base_url.is_some()
             || overrides.base_url.is_some();
 
+        let model_fallback = model_ref
+            .strip_prefix(&format!("{provider}/"))
+            .unwrap_or(&model_ref);
         let model = model_settings
             .model
             .clone()
-            .unwrap_or_else(|| model_ref.clone());
+            .unwrap_or_else(|| model_fallback.to_owned());
         let model_name = model_settings
             .name
             .clone()
-            .unwrap_or_else(|| model_ref.clone());
+            .unwrap_or_else(|| model_fallback.to_owned());
         let api = model_settings
             .api
             .clone()
@@ -312,8 +322,7 @@ impl Settings {
         let max_tool_rounds = overrides
             .max_tool_rounds
             .or(model_settings.max_tool_rounds)
-            .or(self.max_tool_rounds)
-            .unwrap_or(8);
+            .or(self.max_tool_rounds);
         let timeout_seconds = overrides
             .timeout_seconds
             .or(model_settings.timeout_seconds)
@@ -334,7 +343,7 @@ impl Settings {
             .as_deref()
             .map(str::parse)
             .transpose()
-            .map_err(|error| anyhow::anyhow!("settings: default_thinking_level 无效：{error}"))?;
+            .map_err(|error| anyhow::anyhow!("settings: defaultThinkingLevel 无效：{error}"))?;
         let thinking_level = overrides
             .thinking_level
             .or(configured_thinking_level)
@@ -355,23 +364,20 @@ impl Settings {
             bail!("settings: provider 不能为空");
         }
         if !provider_configured {
-            bail!("settings: provider '{provider}' 未定义；请在 [providers.{provider}] 中配置它");
+            bail!("settings: provider '{provider}' 未定义；请在 providers.{provider} 中配置它");
         }
         if base_url.trim().is_empty() {
-            bail!("settings: base_url 不能为空");
-        }
-        if max_tool_rounds > 64 {
-            bail!("settings: max_tool_rounds 不能超过 64");
+            bail!("settings: baseUrl 不能为空");
         }
         if timeout_seconds == 0 || timeout_seconds > 3600 {
-            bail!("settings: timeout_seconds 必须在 1..=3600 内");
+            bail!("settings: timeoutSeconds 必须在 1..=3600 内");
         }
         if context_window == 0 {
-            bail!("settings: model.context_window 必须大于 0");
+            bail!("settings: model.contextWindow 必须大于 0");
         }
 
         if max_tokens == 0 {
-            bail!("settings: model.max_tokens 必须大于 0");
+            bail!("settings: model.maxTokens 必须大于 0");
         }
 
         Ok(Config {
@@ -403,6 +409,52 @@ impl Settings {
             retry,
             compaction: self.compaction.clone().into(),
         })
+    }
+
+    fn model_settings(
+        &self,
+        model_ref: &str,
+        provider_hint: Option<&str>,
+    ) -> Result<(ModelSettings, Option<String>)> {
+        // 顶层 models 是旧格式，保持其原有行为。
+        if let Some(model) = self.models.get(model_ref) {
+            return Ok((model.clone(), None));
+        }
+
+        if let Some(provider) = provider_hint
+            && let Some(model) = self
+                .providers
+                .get(provider)
+                .and_then(|settings| settings.models.get(model_ref))
+        {
+            return Ok((model.clone(), Some(provider.to_owned())));
+        }
+
+        // provider/alias 是嵌套模型的明确引用。
+        for (provider, settings) in &self.providers {
+            let Some(alias) = model_ref.strip_prefix(&format!("{provider}/")) else {
+                continue;
+            };
+            if let Some(model) = settings.models.get(alias) {
+                return Ok((model.clone(), Some(provider.clone())));
+            }
+        }
+
+        let mut matches = self.providers.iter().filter_map(|(provider, settings)| {
+            settings
+                .models
+                .get(model_ref)
+                .map(|model| (model.clone(), provider.clone()))
+        });
+        let Some(found) = matches.next() else {
+            return Ok((ModelSettings::default(), None));
+        };
+        if matches.next().is_some() {
+            bail!(
+                "settings: 模型别名 '{model_ref}' 在多个 provider 中重复；请指定 defaultProvider 或使用 provider/{model_ref}"
+            );
+        }
+        Ok((found.0, Some(found.1)))
     }
 }
 
@@ -456,13 +508,13 @@ fn resolve_thinking(
     if let Some(map) = &model.thinking_level_map {
         for (name, value) in map {
             let level: ThinkingLevel = name.parse().map_err(|error: String| {
-                anyhow::anyhow!("settings: thinking_level_map 键无效：{error}")
+                anyhow::anyhow!("settings: thinkingLevelMap 键无效：{error}")
             })?;
             let value = match value {
                 ThinkingMapValue::Value(value) => Some(value.clone()),
                 ThinkingMapValue::Hidden(false) => None,
                 ThinkingMapValue::Hidden(true) => {
-                    bail!("settings: thinking_level_map 的 false 表示隐藏档位；不接受 true")
+                    bail!("settings: thinkingLevelMap 的 false 表示隐藏档位；不接受 true")
                 }
             };
             level_map.insert(level, value);
@@ -492,7 +544,7 @@ fn resolve_thinking(
 fn reject_removed_write_env(value: Option<std::ffi::OsString>) -> Result<()> {
     if value.is_some() {
         bail!(
-            "环境变量 AHX_ALLOW_WRITE 已移除；请在 settings.toml 使用 default_tools = [\"+write\"]，或用 --tools read,write"
+            "环境变量 AHX_ALLOW_WRITE 已移除；请在 settings.json 使用 defaultTools: [\"+write\"]，或用 --tools read,write"
         );
     }
     Ok(())
@@ -522,8 +574,14 @@ mod tests {
         let defaults = Settings::default().resolve(Overrides::default()).unwrap();
         assert_eq!(defaults.compaction, ahx_core::CompactionSettings::default());
 
-        let settings: Settings = toml::from_str(
-            "[compaction]\nenabled = false\nreserve_tokens = 123\nkeep_recent_tokens = 456\n",
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "compaction": {
+        "enabled": false,
+        "reserveTokens": 123,
+        "keepRecentTokens": 456
+    }
+}"#,
         )
         .unwrap();
         let config = settings.resolve(Overrides::default()).unwrap();
@@ -539,7 +597,16 @@ mod tests {
 
     #[test]
     fn summary_max_tokens_are_per_model_and_positive() {
-        let settings: Settings = toml::from_str("[models.compact]\nmax_tokens = 2048\n").unwrap();
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "models": {
+        "compact": {
+            "maxTokens": 2048
+        }
+    }
+}"#,
+        )
+        .unwrap();
         let config = settings
             .resolve(Overrides {
                 model: Some("compact".into()),
@@ -549,7 +616,16 @@ mod tests {
         assert_eq!(config.max_tokens, 2048);
         let defaults = Settings::default().resolve(Overrides::default()).unwrap();
         assert_eq!(defaults.max_tokens, 16_384);
-        let invalid: Settings = toml::from_str("[models.invalid]\nmax_tokens = 0\n").unwrap();
+        let invalid: Settings = serde_json::from_str(
+            r#"{
+    "models": {
+        "invalid": {
+            "maxTokens": 0
+        }
+    }
+}"#,
+        )
+        .unwrap();
         assert!(
             invalid
                 .resolve(Overrides {
@@ -558,48 +634,53 @@ mod tests {
                 })
                 .unwrap_err()
                 .to_string()
-                .contains("max_tokens")
+                .contains("maxTokens")
         );
     }
 
     #[test]
     fn default_path_uses_ahx_directory() {
         let path = Settings::default_path().unwrap();
-        assert!(path.ends_with(".ahx/settings.toml"));
+        assert!(path.ends_with(".ahx/settings.json"));
     }
     #[test]
     fn missing_default_file_is_optional() {
         let directory = tempdir().unwrap();
         let settings =
-            Settings::load(Some(&directory.path().join("settings.toml")), false).unwrap();
+            Settings::load(Some(&directory.path().join("settings.json")), false).unwrap();
         let config = settings.resolve(Overrides::default()).unwrap();
         assert_eq!(config.model, DEFAULT_MODEL);
-        assert_eq!(config.max_tool_rounds, 8);
+        assert_eq!(config.max_tool_rounds, None);
         assert_eq!(config.context_window, DEFAULT_CONTEXT_WINDOW);
     }
 
     #[test]
     fn shell_settings_expand_tilde_and_keep_command_prefix() {
-        let settings: Settings =
-            toml::from_str("shell_path = '~/bin/bash'\nshell_command_prefix = 'set -e'\n").unwrap();
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "shellPath": "~/bin/bash",
+    "shellCommandPrefix": "set -e"
+}"#,
+        )
+        .unwrap();
         let config = settings.resolve(Overrides::default()).unwrap();
         let home = dirs::home_dir().unwrap();
         assert_eq!(config.shell_path, Some(home.join("bin/bash")));
         assert_eq!(config.shell_command_prefix.as_deref(), Some("set -e"));
 
-        let settings: Settings = toml::from_str("").unwrap();
+        let settings: Settings = serde_json::from_str(r#"{}"#).unwrap();
         let config = settings.resolve(Overrides::default()).unwrap();
         assert!(config.shell_path.is_none());
         assert!(config.shell_command_prefix.is_none());
     }
 
     #[test]
-    fn toml_values_are_overridden_by_explicit_values() {
+    fn json_values_are_overridden_by_explicit_values() {
         let directory = tempdir().unwrap();
-        let path = directory.path().join("settings.toml");
+        let path = directory.path().join("settings.json");
         fs::write(
             &path,
-            "model = 'from-file'\nmax_tool_rounds = 3\nworkspace = '~/project'\n",
+            r#"{"model":"from-file","maxToolRounds":128,"workspace":"~/project"}"#,
         )
         .unwrap();
         let settings = Settings::load(Some(&path), true).unwrap();
@@ -610,18 +691,18 @@ mod tests {
             })
             .unwrap();
         assert_eq!(config.model, "from-cli");
-        assert_eq!(config.max_tool_rounds, 3);
+        assert_eq!(config.max_tool_rounds, Some(128));
         assert!(config.workspace.ends_with("project"));
     }
 
     #[test]
     fn removed_allow_write_setting_explains_tool_selection() {
         let directory = tempdir().unwrap();
-        let path = directory.path().join("settings.toml");
-        fs::write(&path, "allow_write = true\n").unwrap();
+        let path = directory.path().join("settings.json");
+        fs::write(&path, r#"{"allowWrite":true}"#).unwrap();
         let error = Settings::load(Some(&path), true).unwrap_err().to_string();
-        assert!(error.contains("allow_write 已移除"), "{error}");
-        assert!(error.contains("default_tools"), "{error}");
+        assert!(error.contains("allowWrite 已移除"), "{error}");
+        assert!(error.contains("defaultTools"), "{error}");
         assert!(error.contains("--tools"), "{error}");
     }
 
@@ -631,28 +712,34 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("AHX_ALLOW_WRITE 已移除"), "{error}");
-        assert!(error.contains("default_tools"), "{error}");
+        assert!(error.contains("defaultTools"), "{error}");
         assert!(error.contains("--tools"), "{error}");
     }
 
     #[test]
     fn provider_and_model_alias_resolve_api_key_environment_name() {
-        let settings: Settings = toml::from_str(
-            r#"
-            default_provider = "local"
-            default_model = "coding"
-            [providers.local]
-            name = "Local Gateway"
-            api = "openai-completions"
-            base_url = "http://local/v1"
-            api_key_env = "LOCAL_KEY"
-            timeout_seconds = 600
-            [models.coding]
-            name = "Coding Large"
-            provider = "local"
-            model = "vendor/coding"
-            context_window = 200000
-        "#,
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "defaultProvider": "local",
+    "defaultModel": "coding",
+    "providers": {
+        "local": {
+            "name": "Local Gateway",
+            "api": "openai-completions",
+            "baseUrl": "http://local/v1",
+            "apiKeyEnv": "LOCAL_KEY",
+            "timeoutSeconds": 600
+        }
+    },
+    "models": {
+        "coding": {
+            "name": "Coding Large",
+            "provider": "local",
+            "model": "vendor/coding",
+            "contextWindow": 200000
+        }
+    }
+}"#,
         )
         .unwrap();
         let config = settings.resolve(Overrides::default()).unwrap();
@@ -668,15 +755,98 @@ mod tests {
     }
 
     #[test]
+    fn nested_models_inherit_their_provider_and_default_alias() {
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "defaultProvider": "hosted",
+    "defaultModel": "coder",
+    "providers": {
+        "hosted": {
+            "api": "openai-responses",
+            "baseUrl": "http://hosted/v1",
+            "apiKeyEnv": "HOSTED_KEY",
+            "timeoutSeconds": 600,
+            "models": {
+                "coder": {
+                    "name": "Coder",
+                    "model": "vendor/coder",
+                    "contextWindow": 200000
+                }
+            }
+        }
+    }
+}"#,
+        )
+        .unwrap();
+
+        let config = settings.resolve(Overrides::default()).unwrap();
+        assert_eq!(config.provider, "hosted");
+        assert_eq!(config.api, "openai-responses");
+        assert_eq!(config.model, "vendor/coder");
+        assert_eq!(config.model_name, "Coder");
+        assert_eq!(config.base_url, "http://hosted/v1");
+        assert_eq!(config.api_key_env.as_deref(), Some("HOSTED_KEY"));
+        assert_eq!(config.timeout_seconds, 600);
+        assert_eq!(config.context_window, 200_000);
+
+        let qualified = settings
+            .resolve(Overrides {
+                model: Some("hosted/coder".into()),
+                ..Overrides::default()
+            })
+            .unwrap();
+        assert_eq!(qualified.provider, "hosted");
+        assert_eq!(qualified.model, "vendor/coder");
+    }
+
+    #[test]
+    fn duplicate_nested_alias_requires_provider_scope_without_a_default() {
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "providers": {
+        "first": {"models": {"coder": {"model": "first-model"}}},
+        "second": {"models": {"coder": {"model": "second-model"}}}
+    }
+}"#,
+        )
+        .unwrap();
+        assert!(
+            settings
+                .resolve(Overrides {
+                    model: Some("coder".into()),
+                    ..Overrides::default()
+                })
+                .unwrap_err()
+                .to_string()
+                .contains("多个 provider")
+        );
+
+        let selected = settings
+            .resolve(Overrides {
+                model: Some("second/coder".into()),
+                ..Overrides::default()
+            })
+            .unwrap();
+        assert_eq!(selected.provider, "second");
+        assert_eq!(selected.model, "second-model");
+    }
+
+    #[test]
     fn zero_context_window_is_rejected() {
-        let settings: Settings = toml::from_str(
-            r#"
-            [providers.local]
-            base_url = "http://local/v1"
-            [models.small]
-            provider = "local"
-            context_window = 0
-            "#,
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "providers": {
+        "local": {
+            "baseUrl": "http://local/v1"
+        }
+    },
+    "models": {
+        "small": {
+            "provider": "local",
+            "contextWindow": 0
+        }
+    }
+}"#,
         )
         .unwrap();
         assert!(
@@ -687,27 +857,34 @@ mod tests {
                 })
                 .unwrap_err()
                 .to_string()
-                .contains("context_window")
+                .contains("contextWindow")
         );
     }
 
     #[test]
     fn cli_provider_selects_provider_while_model_alias_selects_model_id() {
-        let settings: Settings = toml::from_str(
-            r#"
-            default_provider = "primary"
-            default_model = "coder"
-            [providers.primary]
-            base_url = "https://primary.example/v1"
-            api_key_env = "PRIMARY_KEY"
-            [providers.secondary]
-            base_url = "http://secondary/v1"
-            api_key_env = "SECONDARY_KEY"
-            [models.coder]
-            provider = "primary"
-            model = "vendor/coder-large"
-            api_key_env = "CODER_KEY"
-        "#,
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "defaultProvider": "primary",
+    "defaultModel": "coder",
+    "providers": {
+        "primary": {
+            "baseUrl": "https://primary.example/v1",
+            "apiKeyEnv": "PRIMARY_KEY"
+        },
+        "secondary": {
+            "baseUrl": "http://secondary/v1",
+            "apiKeyEnv": "SECONDARY_KEY"
+        }
+    },
+    "models": {
+        "coder": {
+            "provider": "primary",
+            "model": "vendor/coder-large",
+            "apiKeyEnv": "CODER_KEY"
+        }
+    }
+}"#,
         )
         .unwrap();
 
@@ -741,16 +918,22 @@ mod tests {
 
     #[test]
     fn api_key_env_is_resolved_without_storing_secret_in_config() {
-        let settings: Settings = toml::from_str(
-            r#"
-            api_key_env = "GLOBAL_KEY"
-            [providers.remote]
-            base_url = "https://remote.example/v1"
-            [models.secure]
-            provider = "remote"
-            model = "secure-model"
-            api_key_env = "MODEL_KEY"
-        "#,
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "apiKeyEnv": "GLOBAL_KEY",
+    "providers": {
+        "remote": {
+            "baseUrl": "https://remote.example/v1"
+        }
+    },
+    "models": {
+        "secure": {
+            "provider": "remote",
+            "model": "secure-model",
+            "apiKeyEnv": "MODEL_KEY"
+        }
+    }
+}"#,
         )
         .unwrap();
         let config = settings
@@ -772,23 +955,34 @@ mod tests {
 
     #[test]
     fn thinking_config_merges_compat_and_preserves_hidden_and_opt_in_levels() {
-        let settings: Settings = toml::from_str(
-            r#"
-            default_provider = "gateway"
-            default_model = "reasoner"
-            default_thinking_level = "high"
-            [providers.gateway]
-            base_url = "http://gateway/v1"
-            [providers.gateway.compat]
-            thinking_format = "zai"
-            supports_reasoning_effort = true
-            requires_reasoning_content_on_assistant_messages = true
-            [models.reasoner]
-            reasoning = true
-            thinking_level_map = { minimal = false, xhigh = "extended" }
-            [models.reasoner.compat]
-            supports_reasoning_effort = false
-        "#,
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "defaultProvider": "gateway",
+    "defaultModel": "reasoner",
+    "defaultThinkingLevel": "high",
+    "providers": {
+        "gateway": {
+            "baseUrl": "http://gateway/v1",
+            "compat": {
+                "thinkingFormat": "zai",
+                "supportsReasoningEffort": true,
+                "requiresReasoningContentOnAssistantMessages": true
+            }
+        }
+    },
+    "models": {
+        "reasoner": {
+            "reasoning": true,
+            "thinkingLevelMap": {
+                "minimal": false,
+                "xhigh": "extended"
+            },
+            "compat": {
+                "supportsReasoningEffort": false
+            }
+        }
+    }
+}"#,
         )
         .unwrap();
         let config = settings.resolve(Overrides::default()).unwrap();
@@ -824,19 +1018,27 @@ mod tests {
             })
             .unwrap();
         assert_eq!(selected_level.thinking_level, ThinkingLevel::Max);
-        let model_override: Settings = toml::from_str(
-            r#"
-            default_provider = "gateway"
-            default_model = "reasoner"
-            [providers.gateway]
-            base_url = "http://gateway/v1"
-            [providers.gateway.compat]
-            thinking_format = "openai"
-            [models.reasoner]
-            reasoning = true
-            [models.reasoner.compat]
-            thinking_format = "zai"
-        "#,
+        let model_override: Settings = serde_json::from_str(
+            r#"{
+    "defaultProvider": "gateway",
+    "defaultModel": "reasoner",
+    "providers": {
+        "gateway": {
+            "baseUrl": "http://gateway/v1",
+            "compat": {
+                "thinkingFormat": "openai"
+            }
+        }
+    },
+    "models": {
+        "reasoner": {
+            "reasoning": true,
+            "compat": {
+                "thinkingFormat": "zai"
+            }
+        }
+    }
+}"#,
         )
         .unwrap();
         assert_eq!(
@@ -851,17 +1053,24 @@ mod tests {
 
     #[test]
     fn unsupported_thinking_format_is_reported_without_rejecting_model_listing() {
-        let settings: Settings = toml::from_str(
-            r#"
-            default_provider = "gateway"
-            default_model = "reasoner"
-            [providers.gateway]
-            base_url = "http://gateway/v1"
-            [providers.gateway.compat]
-            thinking_format = "vendor"
-            [models.reasoner]
-            reasoning = true
-        "#,
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "defaultProvider": "gateway",
+    "defaultModel": "reasoner",
+    "providers": {
+        "gateway": {
+            "baseUrl": "http://gateway/v1",
+            "compat": {
+                "thinkingFormat": "vendor"
+            }
+        }
+    },
+    "models": {
+        "reasoner": {
+            "reasoning": true
+        }
+    }
+}"#,
         )
         .unwrap();
         let config = settings.resolve(Overrides::default()).unwrap();
@@ -879,17 +1088,23 @@ mod tests {
     }
     #[test]
     fn model_can_override_provider_protocol_and_keep_it_visible() {
-        let settings: Settings = toml::from_str(
-            r#"
-            default_provider = "mixed"
-            default_model = "responses-model"
-            [providers.mixed]
-            api = "openai-completions"
-            base_url = "http://gateway/v1"
-            [models.responses-model]
-            api = "openai-responses"
-            model = "gpt-6.3-astra"
-        "#,
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "defaultProvider": "mixed",
+    "defaultModel": "responses-model",
+    "providers": {
+        "mixed": {
+            "api": "openai-completions",
+            "baseUrl": "http://gateway/v1"
+        }
+    },
+    "models": {
+        "responses-model": {
+            "api": "openai-responses",
+            "model": "gpt-6.3-astra"
+        }
+    }
+}"#,
         )
         .unwrap();
         let config = settings.resolve(Overrides::default()).unwrap();
@@ -898,16 +1113,22 @@ mod tests {
     }
     #[test]
     fn anthropic_models_default_to_the_official_messages_endpoint() {
-        let settings: Settings = toml::from_str(
-            r#"
-            default_provider = "anthropic"
-            default_model = "claude"
-            [providers.anthropic]
-            api = "anthropic-messages"
-            api_key = "key"
-            [models.claude]
-            model = "claude-fixture"
-            "#,
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "defaultProvider": "anthropic",
+    "defaultModel": "claude",
+    "providers": {
+        "anthropic": {
+            "api": "anthropic-messages",
+            "apiKey": "key"
+        }
+    },
+    "models": {
+        "claude": {
+            "model": "claude-fixture"
+        }
+    }
+}"#,
         )
         .unwrap();
         let config = settings.resolve(Overrides::default()).unwrap();
@@ -917,20 +1138,27 @@ mod tests {
 
     #[test]
     fn anthropic_completions_and_responses_are_supported() {
-        let settings: Settings = toml::from_str(
-            r#"
-            default_provider = "messages"
-            default_model = "claude"
-            [providers.messages]
-            api = "anthropic-messages"
-            base_url = "http://gateway"
-            [providers.compat]
-            api = "openai-completions"
-            base_url = "http://gateway/v1"
-            [models.claude]
-            provider = "messages"
-            model = "claude-opus-5-5"
-        "#,
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "defaultProvider": "messages",
+    "defaultModel": "claude",
+    "providers": {
+        "messages": {
+            "api": "anthropic-messages",
+            "baseUrl": "http://gateway"
+        },
+        "compat": {
+            "api": "openai-completions",
+            "baseUrl": "http://gateway/v1"
+        }
+    },
+    "models": {
+        "claude": {
+            "provider": "messages",
+            "model": "claude-opus-5-5"
+        }
+    }
+}"#,
         )
         .unwrap();
         let listed = settings.resolve(Overrides::default()).unwrap();
@@ -958,15 +1186,21 @@ mod tests {
         assert!(responses.ensure_supported_api().is_ok());
         responses.api = "google-generative-ai".into();
         assert!(responses.ensure_supported_api().is_ok());
-        let google: Settings = toml::from_str(
-            r#"
-            default_provider = "google"
-            default_model = "gemini"
-            [providers.google]
-            api = "google-generative-ai"
-            [models.gemini]
-            model = "gemini-3-flash-preview"
-            "#,
+        let google: Settings = serde_json::from_str(
+            r#"{
+    "defaultProvider": "google",
+    "defaultModel": "gemini",
+    "providers": {
+        "google": {
+            "api": "google-generative-ai"
+        }
+    },
+    "models": {
+        "gemini": {
+            "model": "gemini-3-flash-preview"
+        }
+    }
+}"#,
         )
         .unwrap();
         let google = google.resolve(Overrides::default()).unwrap();
@@ -986,8 +1220,9 @@ mod tests {
 
     #[test]
     fn legacy_system_key_is_rejected_with_migration_hint() {
-        for key in ["system", "system_prompt"] {
-            let settings: Settings = toml::from_str(&format!("{key} = 'old prompt'")).unwrap();
+        for key in ["system", "systemPrompt"] {
+            let settings: Settings =
+                serde_json::from_value(serde_json::json!({key: "old prompt"})).unwrap();
             let error = settings.resolve(Overrides::default()).unwrap_err();
             assert!(error.to_string().contains("SYSTEM.md"), "{error}");
         }
@@ -997,14 +1232,15 @@ mod tests {
     fn retry_settings_use_pi_defaults_and_parse_nested_table() {
         let defaults = Settings::default().resolve(Overrides::default()).unwrap();
         assert_eq!(defaults.retry, RetryConfig::default());
-        let settings: Settings = toml::from_str(
-            r#"
-            [retry]
-            enabled = false
-            max_retries = 5
-            base_delay_ms = 7
-            max_delay_ms = 19
-            "#,
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "retry": {
+        "enabled": false,
+        "maxRetries": 5,
+        "baseDelayMs": 7,
+        "maxDelayMs": 19
+    }
+}"#,
         )
         .unwrap();
         let config = settings.resolve(Overrides::default()).unwrap();
@@ -1017,21 +1253,36 @@ mod tests {
     fn default_project_trust_follows_pi_values() {
         let ask = Settings::default().resolve(Overrides::default()).unwrap();
         assert_eq!(ask.project_trust, DefaultTrust::Ask);
-        let always: Settings = toml::from_str("default_project_trust = 'always'").unwrap();
+        let always: Settings = serde_json::from_str(
+            r#"{
+    "defaultProjectTrust": "always"
+}"#,
+        )
+        .unwrap();
         assert_eq!(
             always.resolve(Overrides::default()).unwrap().project_trust,
             DefaultTrust::Always
         );
-        assert!(toml::from_str::<Settings>("default_project_trust = 'sometimes'").is_err());
+        assert!(
+            serde_json::from_str::<Settings>(
+                r#"{
+    "defaultProjectTrust": "sometimes"
+}"#
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn malformed_or_missing_explicit_file_is_rejected() {
         let directory = tempdir().unwrap();
-        let missing = directory.path().join("missing.toml");
+        let missing = directory.path().join("missing.json");
         assert!(Settings::load(Some(&missing), true).is_err());
-        let invalid = directory.path().join("invalid.toml");
-        fs::write(&invalid, "model = [").unwrap();
-        assert!(Settings::load(Some(&invalid), true).is_err());
+        let invalid = directory.path().join("invalid.json");
+        fs::write(&invalid, r#"{"model": [}"#).unwrap();
+        let error = Settings::load(Some(&invalid), true)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("解析设置文件"), "{error}");
     }
 }

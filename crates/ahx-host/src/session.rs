@@ -14,7 +14,13 @@ pub(crate) struct Recorder {
 
 struct RecorderInner {
     path: PathBuf,
-    file: Mutex<Option<File>>,
+    state: Mutex<RecorderState>,
+}
+
+enum RecorderState {
+    Pending(Vec<Value>),
+    Open(File),
+    Disabled,
 }
 
 impl Recorder {
@@ -27,30 +33,78 @@ impl Recorder {
         Ok(Self {
             inner: Arc::new(RecorderInner {
                 path: path.to_path_buf(),
-                file: Mutex::new(Some(file)),
+                state: Mutex::new(RecorderState::Open(file)),
             }),
         })
     }
 
-    pub(crate) fn append(&self, entry: &Entry) {
-        let Ok(line) = serde_json::to_vec(&entry_value(entry)) else {
-            return;
-        };
-        let mut guard = self.inner.file.lock().expect("session file lock");
-        let Some(file) = guard.as_mut() else {
-            return;
-        };
-        let failed = file.write_all(&line).is_err()
-            || file.write_all(b"\n").is_err()
-            || file.flush().is_err();
-        if failed {
-            eprintln!(
-                "Warning: 会话写入失败（{}），后续条目不再写入",
-                self.inner.path.display()
-            );
-            *guard = None;
+    fn pending(path: PathBuf, header: Value) -> Self {
+        Self {
+            inner: Arc::new(RecorderInner {
+                path,
+                state: Mutex::new(RecorderState::Pending(vec![header])),
+            }),
         }
     }
+
+    pub(crate) fn append(&self, entry: &Entry) {
+        self.append_value(entry_value(entry));
+    }
+
+    fn append_value(&self, value: Value) {
+        let starts_conversation = value["type"] == "message"
+            && matches!(
+                value["message"]["role"].as_str(),
+                Some("user" | "assistant")
+            );
+        let mut state = self.inner.state.lock().expect("session file lock");
+        let result = match &mut *state {
+            RecorderState::Open(file) => write_entry(file, &value),
+            RecorderState::Pending(pending) => {
+                pending.push(value);
+                if !starts_conversation {
+                    return;
+                }
+                let result = (|| {
+                    let parent = self.inner.path.parent().ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "session path has no parent")
+                    })?;
+                    fs::create_dir_all(parent)?;
+                    let mut file = OpenOptions::new()
+                        .create_new(true)
+                        .append(true)
+                        .open(&self.inner.path)?;
+                    for entry in pending.iter() {
+                        write_entry(&mut file, entry)?;
+                    }
+                    file.flush()?;
+                    Ok(file)
+                })();
+                match result {
+                    Ok(file) => {
+                        *state = RecorderState::Open(file);
+                        return;
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            RecorderState::Disabled => return,
+        };
+        if let Err(error) = result {
+            eprintln!(
+                "Warning: 会话写入失败（{}），后续条目不再写入：{error}",
+                self.inner.path.display()
+            );
+            *state = RecorderState::Disabled;
+        }
+    }
+}
+
+fn write_entry(file: &mut File, entry: &Value) -> io::Result<()> {
+    let line = serde_json::to_vec(entry).map_err(io::Error::other)?;
+    file.write_all(&line)?;
+    file.write_all(b"\n")?;
+    file.flush()
 }
 
 pub(crate) fn start(
@@ -62,24 +116,10 @@ pub(crate) fn start(
     let directory = session_dir
         .map(expand_tilde)
         .unwrap_or_else(|| default_dir(home, cwd));
-    fs::create_dir_all(&directory)?;
     let timestamp = header["timestamp"].as_str().unwrap_or_default();
     let id = header["id"].as_str().unwrap_or_default();
     let filename = format!("{}_{}.jsonl", timestamp.replace([':', '.'], "-"), id);
-    let path = directory.join(filename);
-    let mut file = OpenOptions::new()
-        .create_new(true)
-        .append(true)
-        .open(&path)?;
-    serde_json::to_writer(&mut file, header)?;
-    file.write_all(b"\n")?;
-    file.flush()?;
-    Ok(Recorder {
-        inner: Arc::new(RecorderInner {
-            path,
-            file: Mutex::new(Some(file)),
-        }),
-    })
+    Ok(Recorder::pending(directory.join(filename), header.clone()))
 }
 
 fn default_dir(home: &Path, cwd: &Path) -> PathBuf {
@@ -301,46 +341,35 @@ impl SessionStore {
         branch: &[Entry],
     ) -> anyhow::Result<(LoadedSession, SessionWriter)> {
         let parent = source.map(|path| path.display().to_string());
-        let (_header, writer) = self.create_with_parent(parent.as_deref())?;
-        let path = writer.path().to_path_buf();
+        let (header, writer) = self.create_with_parent(parent.as_deref())?;
+        let mut raw = vec![header];
         let mut parent_id = None;
         for original in branch {
             let mut entry = original.clone();
             entry.parent_id = parent_id.clone();
             parent_id = Some(entry.id.clone());
+            raw.push(entry_value(&entry));
             writer.append(&entry);
         }
-        let loaded = load_session(&path)?;
+        let loaded = load_session_entries(raw)?;
         Ok((loaded, writer))
     }
 
     /// Fork 完整复制 source 条目，写入新 header 并将 source 路径记为 parentSession。
     pub fn fork(&self, source: &Path) -> anyhow::Result<(LoadedSession, SessionWriter)> {
-        let loaded = load_session(source)?;
-        let (header, empty_writer) =
-            self.create_with_parent(Some(&source.display().to_string()))?;
-        let path = empty_writer.path().to_path_buf();
-        drop(empty_writer);
+        let mut forked = load_session(source)?;
+        let (header, writer) = self.create_with_parent(Some(&source.display().to_string()))?;
         let copied = load_raw_entries(source)?;
-        let mut file = OpenOptions::new().append(true).open(&path)?;
         for entry in copied
             .into_iter()
             .filter(|entry| entry["type"] != "session")
         {
-            serde_json::to_writer(&mut file, &entry)?;
-            file.write_all(b"\n")?;
+            writer.recorder.append_value(entry);
         }
-        file.flush()?;
-        let mut forked = loaded;
         forked.header = header;
         forked.id = uuid::Uuid::parse_str(forked.header["id"].as_str().unwrap_or_default())?;
         forked.cwd = self.cwd.clone();
-        Ok((
-            forked,
-            SessionWriter {
-                recorder: Recorder::open_existing(&path)?,
-            },
-        ))
+        Ok((forked, writer))
     }
 }
 
@@ -353,12 +382,15 @@ fn load_raw_entries(path: &Path) -> anyhow::Result<Vec<Value>> {
 }
 
 fn load_session(path: &Path) -> anyhow::Result<LoadedSession> {
-    let raw = load_raw_entries(path)?;
+    load_session_entries(load_raw_entries(path)?)
+}
+
+fn load_session_entries(raw: Vec<Value>) -> anyhow::Result<LoadedSession> {
     let header = raw
         .first()
         .filter(|value| value["type"] == "session")
         .cloned()
-        .ok_or_else(|| anyhow::anyhow!("Invalid session file: {}", path.display()))?;
+        .ok_or_else(|| anyhow::anyhow!("Invalid session data"))?;
     let id = uuid::Uuid::parse_str(
         header["id"]
             .as_str()
@@ -946,7 +978,7 @@ mod tests {
     }
 
     #[test]
-    fn writes_header_and_flushes_entries_immediately() {
+    fn session_file_is_created_on_first_user_message_and_flushes_pending_entries() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("home");
         let cwd = root.path().join("repo");
@@ -967,22 +999,48 @@ mod tests {
                 .to_string_lossy()
                 .starts_with("2026-12-16T05-38-39-424Z_")
         );
+        assert!(!path.exists());
+        assert!(!path.parent().unwrap().exists());
+        recorder.append(&entry(
+            "00000001",
+            None,
+            EntryPayload::ModelChange {
+                provider: "fixture".into(),
+                model_id: "fixture-model".into(),
+            },
+        ));
+        recorder.append(&entry(
+            "00000002",
+            Some("00000001"),
+            EntryPayload::SessionInfo {
+                name: Some("pending name".into()),
+            },
+        ));
+        assert!(!path.exists());
+        assert!(!path.parent().unwrap().exists());
         recorder.append(&entry(
             "abcd1234",
-            None,
+            Some("00000002"),
             EntryPayload::Message(Message::User(ahx_core::UserMessage {
                 content: "hi".into(),
             })),
         ));
+        assert!(path.parent().unwrap().is_dir());
         let lines: Vec<Value> = fs::read_to_string(&path)
             .unwrap()
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        assert_eq!(lines.len(), 2);
+        assert_eq!(lines.len(), 4);
         assert_eq!(lines[0], header);
-        assert_eq!(lines[1]["type"], "message");
-        assert_eq!(lines[1]["message"]["role"], "user");
+        assert_eq!(lines[1]["type"], "model_change");
+        assert_eq!(lines[2]["type"], "session_info");
+        assert_eq!(lines[3]["type"], "message");
+        assert_eq!(lines[3]["message"]["role"], "user");
+        assert_eq!(
+            load_session(&path).unwrap().name.as_deref(),
+            Some("pending name")
+        );
     }
 
     #[test]

@@ -415,7 +415,7 @@ pub struct AgentConfig {
     /// 拼在插件说明之后，用户可以覆盖前面的约定。
     pub append_system_prompt: Option<String>,
     pub working_dir: PathBuf,
-    pub max_tool_rounds: usize,
+    pub max_tool_rounds: Option<usize>,
     pub temperature: Option<f32>,
     pub thinking_level: ThinkingLevel,
     pub retry: RetryConfig,
@@ -430,7 +430,7 @@ impl Default for AgentConfig {
                     .to_owned(),
             append_system_prompt: None,
             working_dir: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-            max_tool_rounds: 8,
+            max_tool_rounds: None,
             temperature: None,
             thinking_level: ThinkingLevel::default(),
             retry: RetryConfig::default(),

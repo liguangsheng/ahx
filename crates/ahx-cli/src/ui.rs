@@ -17,9 +17,6 @@ use ratatui::{
 };
 use theme::*;
 
-// 内容列的最大宽度：宽屏上居中，一行字不会拉得太长。
-const COLUMN: u16 = 112;
-
 /// 三段：一行顶栏、对话、输入框。没有侧栏和底栏。
 pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     let screen = frame.area();
@@ -32,7 +29,8 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         return;
     }
     let margin = if screen.width >= 80 { 2 } else { 1 };
-    let width = screen.width.saturating_sub(margin * 2).min(COLUMN);
+    // 主内容区随终端宽度伸缩，保留边距，避免内容贴边。
+    let width = screen.width.saturating_sub(margin * 2);
     let column = Rect::new(
         screen.x + (screen.width - width) / 2,
         screen.y,

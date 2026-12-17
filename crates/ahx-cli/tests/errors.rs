@@ -45,14 +45,14 @@ fn startup_error_prints_without_backtrace() {
 #[test]
 fn error_chain_keeps_context_and_cause_without_backtrace() {
     let dir = tempfile::tempdir().unwrap();
-    let config = dir.path().join("settings.toml");
-    std::fs::write(&config, "model = [\n").unwrap();
+    let config = dir.path().join("settings.json");
+    std::fs::write(&config, r#"{"model": [}"#).unwrap();
     let output = ahx(&["--config", config.to_str().unwrap()]);
     let text = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{text}");
     // 外层说明和底层原因写在同一条里，同界面中的 {error:#}；不是 Debug 格式的 "Caused by"。
     assert!(text.contains("解析设置文件"), "{text}");
-    assert!(text.contains("TOML parse error"), "{text}");
+    assert!(text.contains("expected value"), "{text}");
     assert!(!text.contains("Caused by"), "{text}");
     assert!(!text.to_lowercase().contains("backtrace"), "{text}");
 }

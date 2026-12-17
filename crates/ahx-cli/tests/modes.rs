@@ -219,8 +219,8 @@ fn print_length_error_and_tool_round_limit_have_distinct_exit_contracts() {
 
     let error_server = MockServer::start(Scenario::StreamError);
     fs::write(
-        home.path().join("settings.toml"),
-        "[retry]\nenabled = false\n",
+        home.path().join("settings.json"),
+        "{\n    \"retry\": {\n        \"enabled\": false\n    }\n}",
     )
     .unwrap();
     let error = invoke(
@@ -361,8 +361,8 @@ fn noninteractive_trust_uses_flags_saved_choice_and_default_policy() {
         fs::create_dir(&project).unwrap();
         fs::write(project.join("SYSTEM.md"), "PROJECT-TRUST-MARKER").unwrap();
         fs::write(
-            home.path().join("settings.toml"),
-            format!("default_project_trust = \"{policy}\"\n"),
+            home.path().join("settings.json"),
+            json!({"defaultProjectTrust": policy}).to_string(),
         )
         .unwrap();
         if let Some(saved) = saved {
@@ -441,8 +441,8 @@ fn retry_events_skip_failed_replies_and_reset_after_success() {
     let server = MockServer::start(Scenario::Flaky503);
     let (home, workspace) = layout();
     fs::write(
-        home.path().join("settings.toml"),
-        "[retry]\nbase_delay_ms = 1\nmax_delay_ms = 10\nmax_retries = 3\n",
+        home.path().join("settings.json"),
+        "{\n    \"retry\": {\n        \"baseDelayMs\": 1,\n        \"maxDelayMs\": 10,\n        \"maxRetries\": 3\n    }\n}",
     )
     .unwrap();
     let output = invoke(
@@ -496,8 +496,8 @@ fn stream_failure_is_retried_and_then_emits_final_error() {
     let server = MockServer::start(Scenario::StreamError);
     let (home, workspace) = layout();
     fs::write(
-        home.path().join("settings.toml"),
-        "[retry]\nbase_delay_ms = 1\nmax_delay_ms = 2\nmax_retries = 2\n",
+        home.path().join("settings.json"),
+        "{\n    \"retry\": {\n        \"baseDelayMs\": 1,\n        \"maxDelayMs\": 2,\n        \"maxRetries\": 2\n    }\n}",
     )
     .unwrap();
     let output = invoke(
@@ -524,8 +524,8 @@ fn retry_exhaustion_emits_final_error_after_configured_attempts() {
     let server = MockServer::start(Scenario::Always503);
     let (home, workspace) = layout();
     fs::write(
-        home.path().join("settings.toml"),
-        "[retry]\nbase_delay_ms = 1\nmax_delay_ms = 2\nmax_retries = 3\n",
+        home.path().join("settings.json"),
+        "{\n    \"retry\": {\n        \"baseDelayMs\": 1,\n        \"maxDelayMs\": 2,\n        \"maxRetries\": 3\n    }\n}",
     )
     .unwrap();
     let output = invoke(
@@ -562,8 +562,8 @@ fn retry_policy_covers_disabled_auth_bad_request_and_quota() {
         let server = MockServer::start(scenario);
         let (home, workspace) = layout();
         fs::write(
-            home.path().join("settings.toml"),
-            "[retry]\nbase_delay_ms = 1\nmax_delay_ms = 2\nmax_retries = 3\n",
+            home.path().join("settings.json"),
+            "{\n    \"retry\": {\n        \"baseDelayMs\": 1,\n        \"maxDelayMs\": 2,\n        \"maxRetries\": 3\n    }\n}",
         )
         .unwrap();
         let output = invoke(
@@ -585,8 +585,8 @@ fn retry_policy_covers_disabled_auth_bad_request_and_quota() {
     let server = MockServer::start(Scenario::Flaky503);
     let (home, workspace) = layout();
     fs::write(
-        home.path().join("settings.toml"),
-        "[retry]\nenabled = false\nbase_delay_ms = 1\nmax_delay_ms = 2\n",
+        home.path().join("settings.json"),
+        "{\n    \"retry\": {\n        \"enabled\": false,\n        \"baseDelayMs\": 1,\n        \"maxDelayMs\": 2\n    }\n}",
     )
     .unwrap();
     let output = invoke(
@@ -610,8 +610,8 @@ fn ordinary_429_is_retryable_but_quota_429_is_not() {
     let server = MockServer::start(Scenario::Rate429);
     let (home, workspace) = layout();
     fs::write(
-        home.path().join("settings.toml"),
-        "[retry]\nbase_delay_ms = 1\nmax_delay_ms = 2\nmax_retries = 1\n",
+        home.path().join("settings.json"),
+        "{\n    \"retry\": {\n        \"baseDelayMs\": 1,\n        \"maxDelayMs\": 2,\n        \"maxRetries\": 1\n    }\n}",
     )
     .unwrap();
     let output = invoke(
@@ -634,15 +634,24 @@ fn ordinary_429_is_retryable_but_quota_429_is_not() {
 fn thinking_level_maps_streaming_json_and_print_output() {
     let (home, workspace) = layout();
     fs::write(
-        home.path().join("settings.toml"),
-        r#"
-            default_thinking_level = "high"
-            [models.test-model]
-            reasoning = true
-            thinking_level_map = { off = "none", minimal = false, high = "deep", xhigh = "xhigh-provider" }
-            [models.test-model.compat]
-            supports_reasoning_effort = true
-        "#,
+        home.path().join("settings.json"),
+        r#"{
+    "defaultThinkingLevel": "high",
+    "models": {
+        "test-model": {
+            "reasoning": true,
+            "thinkingLevelMap": {
+                "off": "none",
+                "minimal": false,
+                "high": "deep",
+                "xhigh": "xhigh-provider"
+            },
+            "compat": {
+                "supportsReasoningEffort": true
+            }
+        }
+    }
+}"#,
     )
     .unwrap();
 
@@ -703,12 +712,19 @@ fn thinking_level_maps_streaming_json_and_print_output() {
 fn hidden_and_unsupported_thinking_levels_clamp_with_a_notice() {
     let (home, workspace) = layout();
     fs::write(
-        home.path().join("settings.toml"),
-        r#"
-            [models.test-model]
-            reasoning = true
-            thinking_level_map = { off = "none", minimal = false, xhigh = "extended" }
-        "#,
+        home.path().join("settings.json"),
+        r#"{
+    "models": {
+        "test-model": {
+            "reasoning": true,
+            "thinkingLevelMap": {
+                "off": "none",
+                "minimal": false,
+                "xhigh": "extended"
+            }
+        }
+    }
+}"#,
     )
     .unwrap();
     let server = MockServer::start(Scenario::Thinking);
@@ -724,7 +740,7 @@ fn hidden_and_unsupported_thinking_levels_clamp_with_a_notice() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("已切换到 off"));
 
     let no_reasoning = MockServer::start(Scenario::Thinking);
-    fs::write(home.path().join("settings.toml"), "").unwrap();
+    fs::write(home.path().join("settings.json"), "{}").unwrap();
     let output = invoke(
         &no_reasoning,
         home.path(),
@@ -741,15 +757,19 @@ fn hidden_and_unsupported_thinking_levels_clamp_with_a_notice() {
 fn zai_thinking_replay_obeys_compatibility_settings() {
     let (home, workspace) = layout();
     fs::write(
-        home.path().join("settings.toml"),
-        r#"
-            [models.test-model]
-            reasoning = true
-            [models.test-model.compat]
-            thinking_format = "zai"
-            supports_reasoning_effort = true
-            requires_reasoning_content_on_assistant_messages = true
-        "#,
+        home.path().join("settings.json"),
+        r#"{
+    "models": {
+        "test-model": {
+            "reasoning": true,
+            "compat": {
+                "thinkingFormat": "zai",
+                "supportsReasoningEffort": true,
+                "requiresReasoningContentOnAssistantMessages": true
+            }
+        }
+    }
+}"#,
     )
     .unwrap();
     let server = MockServer::start(Scenario::Thinking);
@@ -785,8 +805,8 @@ fn retry_after_delay_is_honored_and_capped_by_policy() {
     let server = MockServer::start(Scenario::RetryAfter503);
     let (home, workspace) = layout();
     fs::write(
-        home.path().join("settings.toml"),
-        "[retry]\nbase_delay_ms = 1\nmax_delay_ms = 1100\nmax_retries = 1\n",
+        home.path().join("settings.json"),
+        "{\n    \"retry\": {\n        \"baseDelayMs\": 1,\n        \"maxDelayMs\": 1100,\n        \"maxRetries\": 1\n    }\n}",
     )
     .unwrap();
     let started = Instant::now();

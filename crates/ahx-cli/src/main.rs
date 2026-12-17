@@ -154,7 +154,7 @@ struct Args {
     no_tools: bool,
     #[arg(long, env = "AHX_NO_MOTION", action = clap::ArgAction::SetTrue, help = "Disable decorative motion")]
     no_motion: bool,
-    #[arg(long, env = "AHX_CONFIG", help = "Use a specific settings.toml")]
+    #[arg(long, env = "AHX_CONFIG", help = "Use a specific settings.json")]
     config: Option<PathBuf>,
     #[arg(short = 'p', long, help = "Print the final assistant reply and exit")]
     print: bool,

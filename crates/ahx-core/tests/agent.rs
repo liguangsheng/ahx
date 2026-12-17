@@ -1272,7 +1272,7 @@ async fn switching_model_keeps_committed_history() {
             script: Arc::clone(&second),
         },
         Some(0.2),
-        3,
+        Some(3),
     );
     let result = agent
         .run_turn("two", CancellationToken::new(), |_| {})
@@ -1368,7 +1368,7 @@ async fn context_usage_tracks_the_latest_successful_reply() {
             script: Arc::clone(&next_model),
         },
         None,
-        8,
+        Some(8),
     );
     assert_eq!(
         agent.context_usage(),
@@ -1849,7 +1849,7 @@ async fn max_tool_rounds_records_error_results_and_allows_a_followup_turn() {
         },
         registry,
         AgentConfig {
-            max_tool_rounds: 1,
+            max_tool_rounds: Some(1),
             ..AgentConfig::default()
         },
     );
@@ -1891,6 +1891,50 @@ async fn max_tool_rounds_records_error_results_and_allows_a_followup_turn() {
     );
     assert!(projected.iter().all(|message| !matches!(message,
         Message::ToolResult(result) if result.content == "No result provided")));
+}
+
+#[tokio::test]
+async fn default_tool_rounds_are_unlimited() {
+    let mut replies: Vec<_> = (0..9)
+        .map(|round| {
+            Ok(response(
+                "",
+                vec![ToolCall {
+                    thought_signature: None,
+                    id: format!("call-{round}"),
+                    name: "echo".into(),
+                    arguments: json!({"value": format!("round-{round}")}),
+                }],
+            ))
+        })
+        .collect();
+    replies.push(Ok(response("done", vec![])));
+    let script = scripted(replies);
+
+    let mut registry = ToolRegistry::new();
+    registry.register_plugin(TestPlugin).unwrap();
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        registry,
+        AgentConfig::default(),
+    );
+
+    let result = agent
+        .run_turn("work", CancellationToken::new(), |_| {})
+        .await;
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    assert_eq!(result.response, "done");
+    assert_eq!(script.lock().unwrap().requests.len(), 10);
+    assert_eq!(
+        agent
+            .history()
+            .iter()
+            .filter(|message| matches!(message, Message::ToolResult(_)))
+            .count(),
+        9
+    );
 }
 
 #[tokio::test]

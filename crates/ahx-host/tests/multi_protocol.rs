@@ -194,42 +194,43 @@ fn settings(
     responses: &MockEndpoint,
     google: &MockEndpoint,
 ) -> String {
-    format!(
-        r#"
-        default_provider = "openai"
-        default_model = "openai"
-        [providers.openai]
-        api = "openai-completions"
-        base_url = "{}"
-        api_key = "fixture-key"
-        [providers.anthropic]
-        api = "anthropic-messages"
-        base_url = "{}"
-        api_key = "fixture-key"
-        [providers.responses]
-        api = "openai-responses"
-        base_url = "{}"
-        api_key = "fixture-key"
-        [providers.google]
-        api = "google-generative-ai"
-        base_url = "{}"
-        api_key = "fixture-key"
-        [models.openai]
-        provider = "openai"
-        model = "gpt-fixture"
-        [models.anthropic]
-        provider = "anthropic"
-        model = "claude-fixture"
-        [models.responses]
-        provider = "responses"
-        model = "gpt-responses-fixture"
-        [models.google]
-        provider = "google"
-        model = "gemini-3-flash-preview"
-        reasoning = true
-        "#,
-        completions.url, anthropic.url, responses.url, google.url
-    )
+    json!({
+        "defaultProvider": "openai",
+        "defaultModel": "openai",
+        "providers": {
+            "openai": {
+                "api": "openai-completions",
+                "baseUrl": completions.url,
+                "apiKey": "fixture-key"
+            },
+            "anthropic": {
+                "api": "anthropic-messages",
+                "baseUrl": anthropic.url,
+                "apiKey": "fixture-key"
+            },
+            "responses": {
+                "api": "openai-responses",
+                "baseUrl": responses.url,
+                "apiKey": "fixture-key"
+            },
+            "google": {
+                "api": "google-generative-ai",
+                "baseUrl": google.url,
+                "apiKey": "fixture-key"
+            }
+        },
+        "models": {
+            "openai": { "provider": "openai", "model": "gpt-fixture" },
+            "anthropic": { "provider": "anthropic", "model": "claude-fixture" },
+            "responses": { "provider": "responses", "model": "gpt-responses-fixture" },
+            "google": {
+                "provider": "google",
+                "model": "gemini-3-flash-preview",
+                "reasoning": true
+            }
+        }
+    })
+    .to_string()
 }
 
 #[tokio::test]
@@ -240,7 +241,7 @@ async fn one_agent_session_switches_across_all_four_protocol_adapters() {
     let google = MockEndpoint::start(Protocol::Google, 1);
     let settings_root = tempdir().unwrap();
     let workspace = tempdir().unwrap();
-    let config = settings_root.path().join("settings.toml");
+    let config = settings_root.path().join("settings.json");
     fs::write(
         &config,
         settings(&completions, &anthropic, &responses, &google),

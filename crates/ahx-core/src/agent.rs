@@ -488,7 +488,7 @@ impl Agent {
         &mut self,
         model: impl Model + 'static,
         temperature: Option<f32>,
-        max_tool_rounds: usize,
+        max_tool_rounds: Option<usize>,
     ) {
         self.model = Box::new(model);
         self.config.temperature = temperature;
@@ -1032,7 +1032,7 @@ impl Agent {
                     }
                     return finish_run(text, usage, round + 1, TurnEndReason::Completed, &mut emit);
                 }
-                if round == self.config.max_tool_rounds {
+                if self.config.max_tool_rounds == Some(round) {
                     for call in &calls {
                         self.reject_tool_call(
                             call,

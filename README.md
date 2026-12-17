@@ -37,11 +37,11 @@ ahx --no-tools --tools +read  # 默认选择变为空，--tools 照常生效
 
 - `--tools` 里的名字不能和 `+名字` / `-名字` 混用；`+` / `-` 条目只接受确切名字，不接受模式。
 - `--exclude-tools` 没有增删语义，带 `+` / `-` 前缀的条目直接报错。
-- 求值顺序：默认选择（`default_tools` 或内置默认）→ `--tools` → `--exclude-tools`。`--no-tools` 只清空默认选择，之后的 `--tools` 仍生效。
+- 求值顺序：默认选择（`defaultTools` 或内置默认）→ `--tools` → `--exclude-tools`。`--no-tools` 只清空默认选择，之后的 `--tools` 仍生效。
 - 每个工具是否可用只由最终工具选择决定。未选择的工具不会声明给模型；即使模型直接调用，也按未知工具拒绝。
 - 顺序同 Pi：白名单里的确切名字按给出的顺序排在前，随后是模式命中的工具（按 Pi 注册顺序 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls`）；`+名字` 追加到末尾，`-名字` 就地删除。
-- 旧设置键 `allow_write` 与环境变量 `AHX_ALLOW_WRITE` 会启动时报错，并提示改用 `default_tools` 或 `--tools`。
-- 未知的确切名字在启动时报错并指出名字，`--tools`、`--exclude-tools`、`default_tools` 都检查；Pi 是静默忽略。模式不匹配任何工具不算错。
+- 旧设置键 `allowWrite` 与环境变量 `AHX_ALLOW_WRITE` 会启动时报错，并提示改用 `defaultTools` 或 `--tools`。
+- 未知的确切名字在启动时报错并指出名字，`--tools`、`--exclude-tools`、`defaultTools` 都检查；Pi 是静默忽略。模式不匹配任何工具不算错。
 - 不提供 Pi 的 `--no-builtin-tools` 和短参数 `-xt`、`-nt`。
 
 ```sh
@@ -66,72 +66,74 @@ export PATH="$HOME/.local/bin:$PATH"
 ahx 默认读取用户设置：
 
 ```text
-~/.ahx/settings.toml
+~/.ahx/settings.json
 ```
 
-也可以通过 `AHX_HOME` 指定配置目录，或用 `--config path/to/settings.toml` 指定文件。`--config` 指向的文件必须存在；默认文件不存在时使用内置默认值。
+也可以通过 `AHX_HOME` 指定配置目录，或用 `--config path/to/settings.json` 指定文件。`--config` 指向的文件必须存在；默认文件不存在时使用内置默认值。配置使用标准 JSON，键名与 Pi 一样使用 camelCase；`providers` 与各 provider 下的 `models` 键名是用户自定义别名。
 
-示例：
+示例（未列出的值使用内置默认值）：
 
-```toml
-# 默认选择
-# default_provider = "hosted"
-# default_model = "hosted-coder"
-
-# 根级配置必须放在 [providers] / [models] 表之前。
-workspace = "~/Projects"
-max_tool_rounds = 8
-# 默认 thinking 档位：off、minimal、low、medium、high、xhigh、max
-# default_thinking_level = "medium"
-# 默认工具同 Pi：read、bash、edit、write；这里用 default_tools 调整：
-# default_tools = ["+grep", "-bash"]
-# bash 用的 shell：默认 /bin/bash，否则 PATH 里的 bash，最后 sh
-# shell_path = "~/bin/bash"
-# 每条命令前先执行这段；用换行拼接，例如开启 alias：
-# shell_command_prefix = "shopt -s expand_aliases\nsource ~/.bash_aliases"
-no_motion = false
-
-[providers.hosted]
-api = "openai-completions"
-base_url = "https://api.example.com/v1"
-api_key_env = "HOSTED_API_KEY"
-timeout_seconds = 120
-
-[providers.hosted.compat]
-thinking_format = "openai"
-supports_reasoning_effort = true
-requires_reasoning_content_on_assistant_messages = false
-
-[providers.local]
-api = "openai-completions"
-base_url = "http://127.0.0.1:8000/v1"
-api_key_env = "LOCAL_API_KEY"
-timeout_seconds = 600
-
-[models.hosted-coder]
-provider = "hosted"
-model = "vendor/coder-model"
-context_window = 200000
-
-[models.hosted-reasoner]
-provider = "hosted"
-model = "vendor/reasoning-model"
-reasoning = true
-# false 隐藏档位；未列出的 off..high 使用同名值，xhigh/max 必须显式映射
-thinking_level_map = { off = "none", minimal = false, xhigh = "xhigh", max = "max" }
-
-[models.hosted-reasoner.compat]
-# 模型级值覆盖 provider 级的对应字段
-requires_reasoning_content_on_assistant_messages = true
-
-[models.local-coder]
-provider = "local"
-model = "qwen3-coder"
-# 可针对单模型指定密钥环境变量、超时或温度
-# api_key_env = "CODER_API_KEY"
-# timeout_seconds = 900
-# temperature = 0.2
+```json
+{
+  "defaultProvider": "hosted",
+  "defaultModel": "hosted-coder",
+  "workspace": "~/Projects",
+  "maxToolRounds": 8,
+  "defaultThinkingLevel": "medium",
+  "defaultTools": ["+grep", "-bash"],
+  "shellPath": "~/bin/bash",
+  "shellCommandPrefix": "shopt -s expand_aliases\nsource ~/.bash_aliases",
+  "noMotion": false,
+  "providers": {
+    "hosted": {
+      "api": "openai-completions",
+      "baseUrl": "https://api.example.com/v1",
+      "apiKeyEnv": "HOSTED_API_KEY",
+      "timeoutSeconds": 120,
+      "compat": {
+        "thinkingFormat": "openai",
+        "supportsReasoningEffort": true,
+        "requiresReasoningContentOnAssistantMessages": false
+      },
+      "models": {
+        "hosted-coder": {
+          "model": "vendor/coder-model",
+          "contextWindow": 200000
+        },
+        "hosted-reasoner": {
+          "model": "vendor/reasoning-model",
+          "reasoning": true,
+          "thinkingLevelMap": {
+            "off": "none",
+            "minimal": false,
+            "xhigh": "xhigh",
+            "max": "max"
+          },
+          "compat": {
+            "requiresReasoningContentOnAssistantMessages": true
+          }
+        }
+      }
+    },
+    "local": {
+      "api": "openai-completions",
+      "baseUrl": "http://127.0.0.1:8000/v1",
+      "apiKeyEnv": "LOCAL_API_KEY",
+      "timeoutSeconds": 600,
+      "models": {
+        "local-coder": {
+          "model": "qwen3-coder",
+          "apiKeyEnv": "CODER_API_KEY",
+          "timeoutSeconds": 900,
+          "temperature": 0.2
+        }
+      }
+    }
+  }
+}
 ```
+
+`maxToolRounds` 可选；省略时不限制工具轮数，显式值为非负整数。`defaultThinkingLevel` 支持 off、minimal、low、medium、high、xhigh、max。`defaultTools` 可用普通名称取代默认工具，也可用 `+名字` / `-名字` 按顺序增删。`shellPath` 默认使用 `/bin/bash`，否则查找 PATH 中的 bash，最后回退到 sh；`shellCommandPrefix` 会在每条命令前执行，支持用 `\n` 分隔多条命令。
 
 模型和 provider 的选择：
 
@@ -142,46 +144,49 @@ ahx --model hosted-reasoner --thinking high
 ahx --api-key-env PROJECT_LLM_KEY
 ```
 
-provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示名，`api` 是协议类型，`baseUrl` 对应 `base_url`，模型的 `id` 对应 `model`；`api` 和 `base_url` 既可以写在 provider 上，也可以写在单个模型上。价格等元数据 ahx 尚未使用；`context_window` 与 thinking 配置见下文。密钥只以 `api_key_env` 引用环境变量：Pi 里写成 `"$NAME"` 的 `apiKey` 对应 `api_key_env = "NAME"`，不要把明文密钥抄进配置文件。
+provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示名，`api` 是协议类型，`baseUrl` 与 Pi 使用相同名称，模型的 `id` 对应 `model`；模型放在所属 provider 的 `models` 对象中，`api` 和 `baseUrl` 既可以写在 provider 上，也可以写在单个模型上。`defaultModel` 指默认 provider 下的模型别名。价格等元数据 ahx 尚未使用；`contextWindow` 与 thinking 配置见下文。密钥使用 `apiKeyEnv` 引用环境变量：Pi 里写成 `"$NAME"` 的 `apiKey` 对应 `apiKeyEnv: "NAME"`，不要把明文密钥抄进配置文件。旧配置中顶层 `models` 仍可读取，但建议迁移到 `providers.<provider>.models`；旧模型的 `provider` 字段迁移时不再需要。
 
-同一个模型 ID 出现在多个 provider 时，别名带 provider 前缀来区分，例如 `local` 也提供 `vendor/coder-model` 时写成 `[models."local/vendor/coder-model"]`（含 `/` 的键要加引号）。`api` 决定使用的 adapter；目前支持 `openai-completions`、`anthropic-messages`、`openai-responses` 和 `google-generative-ai`。未支持的协议会在启动前报错，不会把请求发到错误端点；`/model` 中暂未支持的模型会标为不可用。
+同一个别名出现在多个 provider 时，选择器用 `provider/别名` 区分；同一个模型 ID 出现在多个 provider 时，也可直接用 `provider/模型ID` 查找。`api` 决定使用的 adapter；目前支持 `openai-completions`、`anthropic-messages`、`openai-responses` 和 `google-generative-ai`。未支持的协议会在启动前报错，不会把请求发到错误端点；`/model` 中暂未支持的模型会标为不可用。
 
 各协议的默认服务地址与认证方式：
 
-| `api` | 默认 `base_url` | 认证 |
+| `api` | 默认 `baseUrl` | 认证 |
 | --- | --- | --- |
 | `openai-completions` | `https://api.openai.com/v1` | `Authorization: Bearer` |
 | `anthropic-messages` | `https://api.anthropic.com` | `x-api-key` |
 | `openai-responses` | `https://api.openai.com/v1` | `Authorization: Bearer` |
 | `google-generative-ai` | `https://generativelanguage.googleapis.com/v1beta` | `x-goog-api-key` |
 
-兼容端点可以在 provider 或单个 model 上覆盖 `base_url`。
+兼容端点可以在 provider 或单个 model 上覆盖 `baseUrl`。
 
-`model` 既可以是 `[models.<alias>]` 中的别名，也可以直接是 provider 接受的模型 ID。`api_key_env` 只保存环境变量名，不保存密钥本身；优先级为模型、provider、顶层。命令行 `--api-key-env` 和 `AHX_API_KEY_ENV` 可覆盖配置；明文 `--api-key` / `AHX_API_KEY` 优先级最高。
+`model` 既可以是 `providers.<provider>.models.<alias>` 中的别名，也可以直接是 provider 接受的模型 ID。`apiKeyEnv` 只保存环境变量名，不保存密钥本身；优先级为模型、provider、顶层。命令行 `--api-key-env` 和 `AHX_API_KEY_ENV` 可覆盖配置；明文 `--api-key` / `AHX_API_KEY` 优先级最高。
 
-`default_thinking_level` 默认是 `medium`。`--thinking <level>` 为本次运行选择档位，非法值会报错；模型不支持所选档位时，AHX 收敛到最近的受支持档位并提示。交互界面可输入 `/thinking` 打开档位选择，或用 `/thinking high` 直接切换；`Shift+Tab` 在当前模型支持的档位间循环。模型级 `reasoning` 默认 `false`；`thinking_level_map` 接受字符串或 `false`（隐藏档位）。未配置的 `off` 到 `high` 使用同名值，`xhigh`、`max` 只有显式映射字符串后才可选。provider 和模型都可设 `[...compat]`，模型级覆盖 provider 级；目前支持 `thinking_format = "openai"`（默认）与 `"zai"`、`supports_reasoning_effort`（默认 `true`）及 `requires_reasoning_content_on_assistant_messages`（默认 `false`）。其他 thinking 格式的模型仍列在 `/model` 中，但标为不可用。
+`defaultThinkingLevel` 默认是 `medium`。`--thinking <level>` 为本次运行选择档位，非法值会报错；模型不支持所选档位时，AHX 收敛到最近的受支持档位并提示。交互界面可输入 `/thinking` 打开档位选择，或用 `/thinking high` 直接切换；`Shift+Tab` 在当前模型支持的档位间循环。模型级 `reasoning` 默认 `false`；`thinkingLevelMap` 接受字符串或 `false`（隐藏档位）。未配置的 `off` 到 `high` 使用同名值，`xhigh`、`max` 只有显式映射字符串后才可选。provider 和模型都可设 `compat`，模型级覆盖 provider 级；目前支持 `thinkingFormat: "openai"`（默认）与 `"zai"`、`supportsReasoningEffort`（默认 `true`）及 `requiresReasoningContentOnAssistantMessages`（默认 `false`）。其他 thinking 格式的模型仍列在 `/model` 中，但标为不可用。
 
-`context_window` 是模型级元数据，省略时为 `128000`；不会作为 `max_tokens` 发给服务端。空闲顶栏显示上下文占用，例如 `12k/128k (9.4%)`；数字缩写与百分比格式对齐 Pi，超过 70% 用琥珀色，超过 90% 用红色。占用从日志末尾查找最近一条有效 assistant 用量：优先 `total_tokens`，为 0 时用输入加输出；之后的日志消息按字符数除以 4 向上估算。没有有效用量时估算全部日志；错误和中断回复不提供用量，但其内容仍参与估算。启动时和 `/clear` 后显示零占用。切换模型会更新窗口并保留占用。当前不执行上下文压缩或显示费用。
+`contextWindow` 是模型级元数据，省略时为 `128000`；不会作为 `maxTokens` 发给服务端。空闲顶栏显示上下文占用，例如 `12k/128k (9.4%)`；数字缩写与百分比格式对齐 Pi，超过 70% 用琥珀色，超过 90% 用红色。占用从日志末尾查找最近一条有效 assistant 用量：优先 `total_tokens`，为 0 时用输入加输出；之后的日志消息按字符数除以 4 向上估算。没有有效用量时估算全部日志；错误和中断回复不提供用量，但其内容仍参与估算。启动时和 `/clear` 后显示零占用。切换模型会更新窗口并保留占用。当前不执行上下文压缩或显示费用。
 
 `openai` 格式在启用 reasoning effort 时发送映射值作为 `reasoning_effort`；`off` 仅在映射了值时发送，例如 `"none"`。`zai` 格式发送 `thinking = {type = "enabled", clear_thinking = false}` 或 `{type = "disabled"}`，并在支持时一并发送 `reasoning_effort`。不支持 reasoning 的模型不会发送推理参数。历史 assistant 的 thinking 块不会回放给 completions；若兼容项要求且推理已启用，回放消息会补空 `reasoning_content`。
 
-`timeout_seconds` 是空闲超时，不是总时限：等响应头的最长时间，以及流式响应相邻两段数据之间的最长间隔。只要数据还在来，长回复和推理模型就不会被切断。默认 300 秒，同 Pi 的 `httpIdleTimeoutMs`；取值 1–3600，优先级为模型、provider、顶层，`--timeout-seconds` / `AHX_TIMEOUT_SECONDS` 可覆盖。连接超时固定 30 秒，地址不通时不必等满空闲超时。超时的报错写明是哪一种、多少秒，例如 `timed out waiting for stream data after 300s (idle timeout)`。
+`timeoutSeconds` 是空闲超时，不是总时限：等响应头的最长时间，以及流式响应相邻两段数据之间的最长间隔。只要数据还在来，长回复和推理模型就不会被切断。默认 300 秒，同 Pi 的 `httpIdleTimeoutMs`；取值 1–3600，优先级为模型、provider、顶层，`--timeout-seconds` / `AHX_TIMEOUT_SECONDS` 可覆盖。连接超时固定 30 秒，地址不通时不必等满空闲超时。超时的报错写明是哪一种、多少秒，例如 `timed out waiting for stream data after 300s (idle timeout)`。
 
-模型请求失败时，Agent 默认按 Pi 的规则自动重试 transient 错误：最多 3 次，初始等待 2 秒，按 2 倍指数退避，单次最多 60 秒。失败 assistant 会保留在日志中，但不会进入下一次请求的上下文。可用 `[retry]` 调整：
+模型请求失败时，Agent 默认按 Pi 的规则自动重试 transient 错误：最多 3 次，初始等待 2 秒，按 2 倍指数退避，单次最多 60 秒。失败 assistant 会保留在日志中，但不会进入下一次请求的上下文。可用 `retry` 调整：
 
-```toml
-[retry]
-enabled = true
-max_retries = 3
-base_delay_ms = 2000
-max_delay_ms = 60000
+```json
+{
+  "retry": {
+    "enabled": true,
+    "maxRetries": 3,
+    "baseDelayMs": 2000,
+    "maxDelayMs": 60000
+  }
+}
 ```
 
-HTTP 429、500、502、503、504、520、524、525、网络错误、流中断和超时可重试；认证、参数、额度/账单耗尽和上下文溢出不会重试。服务端的 `Retry-After` 会与指数退避取较大值，但仍受 `max_delay_ms` 限制。重试等待可被 Esc 或 SIGINT 取消；全屏界面显示状态，打印模式写 stderr，JSON 模式发 `auto_retry_start` / `auto_retry_end` 事件。
+HTTP 429、500、502、503、504、520、524、525、网络错误、流中断和超时可重试；认证、参数、额度/账单耗尽和上下文溢出不会重试。服务端的 `Retry-After` 会与指数退避取较大值，但仍受 `maxDelayMs` 限制。重试等待可被 Esc 或 SIGINT 取消；全屏界面显示状态，打印模式写 stderr，JSON 模式发 `auto_retry_start` / `auto_retry_end` 事件。
 
-`default_tools` 对应 Pi 的 `defaultTools`，决定启动时的默认工具选择：
+`defaultTools` 对应 Pi 的 `defaultTools`，决定启动时的默认工具选择：
 
-- `default_tools` 的普通名字（也可以是 `*` 模式）组成选择，取代内置默认 `read`、`bash`、`edit`、`write`；随后 `+名字` / `-名字` 按顺序增删，例如 `["grep", "+find"]` 得到 `grep`、`find`。
+- `defaultTools` 的普通名字（也可以是 `*` 模式）组成选择，取代内置默认 `read`、`bash`、`edit`、`write`；随后 `+名字` / `-名字` 按顺序增删，例如 `["grep", "+find"]` 得到 `grep`、`find`。
 - 只有增删条目时在内置默认上修改，例如 `["-bash", "+grep"]` 得到 `read`、`edit`、`write`、`grep`。
 - 空列表 `[]` 表示全部禁用。
 - 未知的确切名字启动即报错；`+` / `-` 条目不接受模式。
@@ -190,10 +195,10 @@ HTTP 429、500、502、503、504、520、524、525、网络错误、流中断和
 配置优先级：
 
 ```text
-命令行参数 > AHX_* 环境变量 > ~/.ahx/settings.toml > 内置默认值
+命令行参数 > AHX_* 环境变量 > ~/.ahx/settings.json > 内置默认值
 ```
 
-密钥通过 `api_key_env` 或 `AHX_API_KEY` 显式指定，不会自动读取其他 provider 的环境变量。配置文件中的 `workspace = "~"` 会展开为当前用户的 home 目录。
+密钥通过 `apiKeyEnv` 或 `AHX_API_KEY` 显式指定，不会自动读取其他 provider 的环境变量。配置文件中的 `"workspace": "~"` 会展开为当前用户的 home 目录。
 
 ## 系统提示词
 
@@ -220,7 +225,7 @@ HTTP 429、500、502、503、504、520、524、525、网络错误、流中断和
 
 1. `--approve`（`-a`）或 `--no-approve` 仅对本次进程生效；
 2. 否则查 `~/.ahx/trust.json`，当前目录或最近祖先目录的决定生效；
-3. 否则按 `default_project_trust`（`ask` / `always` / `never`，默认 `ask`）。
+3. 否则按 `defaultProjectTrust`（`ask` / `always` / `never`，默认 `ask`）。
 
 `ask` 时启动会弹出全屏对话框：信任此目录、信任上级目录、仅本次信任、不信任、仅本次不信任。`Esc` 等同仅本次不信任。只有存在本次会用到的项目文件时才询问；未信任时跳过项目文件并提示。工作区就是 home 时，`.ahx` 即全局目录，不需要信任。`trust.json` 与 Pi 同格式，权限 0600。
 
@@ -229,7 +234,7 @@ HTTP 429、500、502、503、504、520、524、525、网络错误、流中断和
 界面使用 `ratatui` + `ratatui-textarea`，极简深色风格，不依赖 Nerd Font。屏幕只有三段：
 
 - **顶栏**：左边 `ahx`，右边依次是可写标记（仅最终工具选择包含 `write` 时）、本轮耗时或累计 tokens、模型、当前 thinking 档位、状态点。状态点请求中转动，空闲时为绿色；上一轮被取消为琥珀色，失败为红色。
-- **对话**：每条消息是一张没有标题的卡片，只靠左侧色条区分：蓝色是你，绿色是回复，thinking 块为低亮文本，琥珀色是进行中的工具，紫色是系统消息，红色是错误。回答支持 Markdown、代码块和表格。工具调用压成一行（名称、关键参数、状态与耗时），`Ctrl-O` 展开参数与结果；`Ctrl-T` 显示或隐藏 thinking 块。bash 卡片在运行时滚动显示输出尾部，结束后在状态里给出退出码；edit 展开显示彩色 diff；write 显示路径与字节数。宽屏上内容居中，最宽 112 列。
+- **对话**：每条消息是一张没有标题的卡片，只靠左侧色条区分：蓝色是你，绿色是回复，thinking 块为低亮文本，琥珀色是进行中的工具，紫色是系统消息，红色是错误。回答支持 Markdown、代码块和表格。工具调用压成一行（名称、关键参数、状态与耗时），`Ctrl-O` 展开参数与结果；`Ctrl-T` 显示或隐藏 thinking 块。bash 卡片在运行时滚动显示输出尾部，结束后在状态里给出退出码；edit 展开显示彩色 diff；write 显示路径与字节数。宽屏上内容列随终端宽度自适应，保留侧边距并居中布局。
 - **输入框**：圆角边框，没有标题和占位说明。短暂提示嵌在底边右侧；向上翻看历史时右上角显示 `↓`。以 `!` 开头的输入直接在当前 shell 执行并把命令与输出放进上下文，`!!` 执行但不进上下文；执行期间按 Esc 取消。忙时 Enter 排队为引导消息，当前 assistant 回复及本批工具结束后、下一次模型请求前送达；Alt+Enter 排队为后续消息，当前任务结束后送达。队列显示在输入框上方，Alt+Up 取回全部排队文本；Esc 取消当前运行并把未送达文本放回输入框。忙时 `!` 命令仍等本轮结束后再写入日志。
 
 启动页只有 logo、工作区路径和生效的提示词来源。屏幕上不列快捷键：输入 `/` 弹出命令菜单，`F1` 打开按键表。插件列表用 `/plugins` 查看。
@@ -269,14 +274,14 @@ cargo run --release -- --no-motion
 
 `/model` 的行为与 Pi 相同：
 
-- `/model`：打开选择器。当前模型（✓）和 `default_model`（标“默认”）排在最前；其余可用模型在前，协议尚无 adapter 的标“不可用”排在后面。
+- `/model`：打开选择器。当前模型（✓）和 `defaultModel`（标“默认”）排在最前；其余可用模型在前，协议尚无 adapter 的标“不可用”排在后面。
 - 输入 `/model ` 后的词时，输入框上方实时列出模糊匹配的模型（最多 5 行）。`↑↓` 选择，`Tab` 或 `Enter` 把 `provider/模型ID` 补进输入框，再按 `Enter` 切换；`Esc` 关闭菜单，`Tab` 重新打开。输入 `/` 时同样列出命令，`Enter` 补全并执行。这套按键与 Pi 一致。
 - 不补全、直接提交 `/model <词>`：精确命中别名、`provider/模型ID` 或唯一的模型 ID 时直接切换；否则以该词为筛选词打开选择器。
 - `Ctrl-L` 等同 `/model`。`Ctrl-P` / `Shift+Ctrl-P` 按目录顺序在可用模型间切到下一个 / 上一个，到头循环；当前模型不在目录里时从第一个（或最后一个）开始。连续切换之间没有新消息时，会话里只保留一张 `MODEL` 卡片。
 - 筛选是模糊匹配（`nucleo-matcher`）：按空格或 `/` 拆词，每个词的字符都要在 `provider/模型ID`、显示名和别名里依次出现。结果按匹配度排序，不可用的沉底；输入 `default` 的前缀时默认模型置顶。例如 `/model glm 54`、`/model compat/flash`。
 - 选择器里直接输入继续筛选。`↑↓` 或 `Ctrl-P` / `Ctrl-N` 移动，到头循环；`PgUp` / `PgDn` 翻页；`Enter` 切换，`Ctrl-U` 清空，`Esc` 关闭。底部一行显示选中模型的名称、provider 和协议；不可用时显示原因。
 
-切换保留已提交的会话历史，下一轮请求起使用新模型；请求进行中不能切换。端点只取 `settings.toml` 中该模型的配置：`--provider`、`--base-url`、`--api-key`、`--api-key-env` 及对应环境变量只作用于启动模型，避免把密钥发往别的 provider。`--temperature`、`--max-tool-rounds`、`--timeout-seconds` 是会话级调优，切换后仍优先于 settings。不可用的模型只列出，不能切换；配置了 `api_key_env` 而环境变量不存在时，切换后会提示。
+切换保留已提交的会话历史，下一轮请求起使用新模型；请求进行中不能切换。端点只取 `settings.json` 中该模型的配置：`--provider`、`--base-url`、`--api-key`、`--api-key-env` 及对应环境变量只作用于启动模型，避免把密钥发往别的 provider。`--temperature`、`--max-tool-rounds`、`--timeout-seconds` 是会话级调优，切换后仍优先于 settings。不可用的模型只列出，不能切换；配置了 `apiKeyEnv` 而环境变量不存在时，切换后会提示。
 
 
 ## 无界面运行
@@ -301,17 +306,17 @@ ahx --mode json "检查工具调用" > events.jsonl
 
 打印模式的 stdout 只有最后一条 assistant 回复文本；警告和错误写 stderr。出错、中断、长度截断和工具轮数上限都会返回非零退出码，其中长度截断仍输出已收到的文本。JSON 模式的 stdout 是以 LF 结尾的 JSONL：首行为 `session`，随后是 `agent_start`、消息和工具生命周期事件，最后是 `agent_end`；assistant 出错或中断只体现在事件中，不单独导致非零退出码。收到 SIGINT 会协作式取消当前运行，按正常事件规则收尾后以非零码退出。
 
-无界面模式不能弹出项目文件信任对话框：`--approve` / `--no-approve` 优先；否则使用已保存决定。没有保存决定时，`default_project_trust = "always"` 才加载项目 `.ahx` 提示词，`ask` 和 `never` 跳过并向 stderr 发出提示。
+无界面模式不能弹出项目文件信任对话框：`--approve` / `--no-approve` 优先；否则使用已保存决定。没有保存决定时，`defaultProjectTrust: "always"` 才加载项目 `.ahx` 提示词，`ask` 和 `never` 跳过并向 stderr 发出提示。
 
 ## 会话
 
-默认每次运行都会在 `~/.ahx/sessions/--<cwd 编码>--/<时间>_<id>.jsonl` 写一份会话文件，目录与命名同 Pi：cwd 去掉开头分隔符，`/`、`\`、`:` 换成 `-`，两侧加 `--`；文件名是 header 时间戳（`:`、`.` 换成 `-`）加下划线和会话 id。
+默认会话按工作目录存放在 `~/.ahx/sessions/--<cwd 编码>--/<时间>_<id>.jsonl`，目录编码与 Pi 一致：cwd 去掉开头分隔符，`/`、`\`、`:` 换成 `-`，两侧加 `--`。会话开始时先只在内存中记录 header 和初始化条目，首次用户或 assistant 消息到来时才创建目录与文件；空启动后退出不会留下空会话。
 
-- 首行 header 形如 `{"type":"session","version":3,"id":"…","timestamp":"…","cwd":"…"}`；之后每个条目一行，带 8 位十六进制 `id`、`parentId` 和 ISO 8601 `timestamp`，连成一条链。
+- 首行 header 形如 `{"type":"session","version":3,"id":"…","timestamp":"…","cwd":"…"}`；之后每个条目一行，带 8 位十六进制 `id`、`parentId` 和 ISO 8601 `timestamp`，连成一条链。文件名由 header 时间戳（`:`、`.` 换成 `-`）和会话 id 组成。
 - 条目类型：`message`（user、assistant、toolResult、bashExecution，以及会话开始时记录系统提示词的 system 消息）、`model_change`、`thinking_level_change`、`compaction`、`context_edit`。
 - 每条写完立即刷盘；进程被 kill -9 后，已写出的行仍可逐行解析。
 - 打印、JSON、全屏三种模式默认都落盘；`--no-session` 只留在内存，`--session-dir <DIR>` 改存放位置。JSON 模式的首条 `session` 记录与文件 header 是同一个对象。
-- `/compact [指令]` 生成结构化摘要并保留最近上下文；`[compaction]` 可配置自动压缩的 `enabled`、`reserve_tokens`、`keep_recent_tokens`。压缩只追加检查点，不删除原始条目。
+- `/compact [指令]` 生成结构化摘要并保留最近上下文；`compaction` 可配置自动压缩的 `enabled`、`reserveTokens`、`keepRecentTokens`。压缩只追加检查点，不删除原始条目。
 - 没有有效回复时，上下文占用会把系统提示词一起估算；有模型用量后以用量为准。
 
 ## Workspace
@@ -335,7 +340,7 @@ plugins/ahx-shell      bash 工具
 
 `ls`、`grep`、`find` 的参数、默认上限、输出格式与提示文本同 Pi，但全部用 Rust 原生 crate（`ignore`、`globset`、`regex`）实现，不调用也不下载 rg、fd：`ls` 默认 500 条、`grep` 默认 100 个匹配且每行截到 500 字符、`find` 默认 1000 个结果，三者都受 50KB 上限约束；`grep`、`find` 遵循 `.gitignore`，`grep` 跳过含 NUL 的二进制文件。与 Pi 仍有几处语义差异：结果顺序（rg/fd 并行遍历，非确定；ahx 按路径排序）、`ls` 排序（Pi 用随 locale 变化的 `localeCompare`，ahx 用 Unicode 小写码点序；C locale 下一致）、`grep` 二进制判定只看前 8KB、非 UTF-8 输入按替换字符解码。
 
-`bash` 在 `plugins/ahx-shell`，默认启用（同 Pi）；`--tools -bash` 或 `default_tools = ["-bash"]` 关闭。参数、描述与文本同 Pi：stdout 与 stderr 合并；输出经进度回调流式上报；保留最后 2000 行或 50KB（先到者为准），截断时把全文写入临时文件并在结果里给出路径；非 0 退出、超时和取消都以错误结果交回模型，文本分别带 `Command exited with code N`、`Command timed out after N seconds`、`Command aborted`。每个命令单独一个进程组，超时和 Esc 都结束整个组。`shell_path` 与 `shell_command_prefix` 同 Pi 的 `shellPath`、`shellCommandPrefix`。ahx 不注入 Pi 的 `PI_*` 会话变量。
+`bash` 在 `plugins/ahx-shell`，默认启用（同 Pi）；`--tools -bash` 或 `defaultTools: ["-bash"]` 关闭。参数、描述与文本同 Pi：stdout 与 stderr 合并；输出经进度回调流式上报；保留最后 2000 行或 50KB（先到者为准），截断时把全文写入临时文件并在结果里给出路径；非 0 退出、超时和取消都以错误结果交回模型，文本分别带 `Command exited with code N`、`Command timed out after N seconds`、`Command aborted`。每个命令单独一个进程组，超时和 Esc 都结束整个组。`shellPath` 与 `shellCommandPrefix` 同 Pi 的 `shellPath`、`shellCommandPrefix`。ahx 不注入 Pi 的 `PI_*` 会话变量。
 
 依赖单向流动：`ahx-cli` 通过 `ahx-host` 获取组装好的 Agent、模型目录和结构化提示词来源；`ahx-host` 依赖 `ahx-core` 并显式注册 adapter 与插件，不依赖终端或界面库。新增打印 / JSON 前端可复用宿主入口，不需要引入 ratatui 或 crossterm。
 
@@ -370,8 +375,8 @@ registry.register_plugin(MyPlugin)?;
 
 ahx 与 Pi 一样没有内置沙箱或逐次操作审批。工具以当前操作系统用户的权限运行；工作区只决定相对路径的解析基准，不限制文件工具能访问的路径。绝对路径、`~/` 路径和符号链接均可访问。项目文件信任只控制提示词资源是否加载，不构成文件访问边界。
 
-- `--tools`、`default_tools` 与 `--exclude-tools` 只决定模型能调用哪些工具，不限制已启用工具的文件系统访问能力，也不会回滚外部副作用。需要隔离时使用操作系统权限、容器或其他沙箱。
-- 默认工具是 `read`、`bash`、`edit`、`write`（同 Pi），因此默认就能读写文件并执行 shell 命令；要收紧权限，用 `--tools` / `default_tools` 移除它们。每个工具只有被选中才声明给模型，直接调用未选中的工具会作为未知工具拒绝。
+- `--tools`、`defaultTools` 与 `--exclude-tools` 只决定模型能调用哪些工具，不限制已启用工具的文件系统访问能力，也不会回滚外部副作用。需要隔离时使用操作系统权限、容器或其他沙箱。
+- 默认工具是 `read`、`bash`、`edit`、`write`（同 Pi），因此默认就能读写文件并执行 shell 命令；要收紧权限，用 `--tools` / `defaultTools` 移除它们。每个工具只有被选中才声明给模型，直接调用未选中的工具会作为未知工具拒绝。
 - 文件工具仍有各自的输入、输出和搜索数量限制；它们不是安全边界。
 - 工具名写错在启动时报错退出，不会静默地少开或多开工具。
 - 模型返回的工具参数必须是对象；未知工具、失败和非法参数都会作为 tool 消息交回模型。工具结果是面向模型的纯文本；可选结构化 `details` 保存在工具结果日志并交给界面，不进入模型上下文，失败时模型收到错误文本。

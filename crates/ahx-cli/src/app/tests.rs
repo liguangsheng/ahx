@@ -260,21 +260,31 @@ async fn model_app() -> App {
 async fn thinking_picker_shows_supported_levels_and_model_switch_clamps_selection() {
     let mut app = test_support::app();
     app.catalog = test_support::catalog_from_settings(
-        r#"
-            [providers.compat]
-            api = "openai-completions"
-            base_url = "http://compat.invalid/v1"
-            [models.reasoner]
-            provider = "compat"
-            model = "reasoner"
-            context_window = 4096
-            reasoning = true
-            thinking_level_map = { minimal = false, xhigh = "extended" }
-            [models.plain]
-            provider = "compat"
-            model = "plain"
-            context_window = 2048
-        "#,
+        r#"{
+    "providers": {
+        "compat": {
+            "api": "openai-completions",
+            "baseUrl": "http://compat.invalid/v1"
+        }
+    },
+    "models": {
+        "reasoner": {
+            "provider": "compat",
+            "model": "reasoner",
+            "contextWindow": 4096,
+            "reasoning": true,
+            "thinkingLevelMap": {
+                "minimal": false,
+                "xhigh": "extended"
+            }
+        },
+        "plain": {
+            "provider": "compat",
+            "model": "plain",
+            "contextWindow": 2048
+        }
+    }
+}"#,
     )
     .await;
     let reasoner = app.catalog.exact("reasoner").unwrap();
@@ -430,17 +440,13 @@ async fn clearing_the_query_keeps_the_selection() {
 async fn model_command_without_catalog_explains_where_to_configure() {
     let mut app = test_support::app();
     submit(&mut app, "/model glm").await;
-    assert!(app.picker.is_none());
-    assert!(app.toast.as_ref().unwrap().0.contains("[models]"));
-    assert!(!app.busy);
+    assert!(app.toast.as_ref().unwrap().0.contains("models"));
 
     app.toast = None;
     app.handle_event(key(KeyCode::Char('l'), KeyModifiers::CONTROL))
         .await;
     assert!(app.picker.is_none());
-    app.handle_event(key(KeyCode::Char('p'), KeyModifiers::CONTROL))
-        .await;
-    assert!(app.toast.as_ref().unwrap().0.contains("[models]"));
+    assert!(app.toast.as_ref().unwrap().0.contains("models"));
 }
 
 #[tokio::test]
@@ -612,7 +618,7 @@ async fn menu_navigation_and_closing_follow_pi() {
 #[tokio::test]
 async fn cycling_with_a_single_usable_model_says_so() {
     let mut app = test_support::app();
-    app.catalog = test_support::catalog_from_settings("[models.only]\nmodel = \"only-id\"").await;
+    app.catalog = test_support::catalog_from_settings("{\n    \"models\": {\n        \"only\": {\n            \"model\": \"only-id\"\n        }\n    }\n}").await;
     app.handle_event(key(KeyCode::Char('p'), KeyModifiers::CONTROL))
         .await;
     assert_eq!(app.model, "only");

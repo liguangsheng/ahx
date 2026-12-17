@@ -153,7 +153,7 @@ async fn tree_selection_of_current_leaf_is_a_noop() {
 }
 
 #[tokio::test]
-async fn fork_at_root_starts_a_resumable_new_branch() {
+async fn fork_at_root_keeps_new_branch_in_memory_until_conversation() {
     let root = tempfile::tempdir().unwrap();
     let workspace = root.path().join("workspace");
     fs::create_dir_all(&workspace).unwrap();
@@ -179,15 +179,15 @@ async fn fork_at_root_starts_a_resumable_new_branch() {
 
     assert_eq!(app.input.lines().join("\n"), "first prompt");
     let fork_path = app.session_path.clone().unwrap();
-    let forked = store.load(&fork_path).unwrap();
-    assert_eq!(forked.header["parentSession"], source.display().to_string());
-    assert_eq!(forked.entries.len(), 2);
+    assert!(!fork_path.exists());
+    let forked_entries = app.agent.lock().await.active_entries();
+    assert_eq!(forked_entries.len(), 2);
     assert!(matches!(
-        forked.entries[0].payload,
+        forked_entries[0].payload,
         EntryPayload::Message(Message::System(_))
     ));
     assert!(matches!(
-        forked.entries[1].payload,
+        forked_entries[1].payload,
         EntryPayload::ThinkingLevelChange { .. }
     ));
 }

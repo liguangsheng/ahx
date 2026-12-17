@@ -319,6 +319,12 @@ fn welcome_and_conversation_adapt_to_terminal_sizes() {
     for (width, height) in [(1, 1), (39, 11), (40, 12), (80, 24), (120, 36), (180, 50)] {
         let mut app = test_support::app();
         let welcome = render(&mut app, width, height);
+        if width == 180 {
+            assert!(
+                welcome.lines().next().unwrap().starts_with("  ahx"),
+                "{welcome}"
+            );
+        }
         if width >= 80 {
             assert!(welcome.contains("ahx"));
             assert!(welcome.contains("/workspace/ahx"));
@@ -714,7 +720,7 @@ async fn resume_picker_filters_and_restores_session_history() {
 }
 
 #[tokio::test]
-async fn new_and_name_commands_start_a_fresh_persisted_session() {
+async fn new_and_name_commands_leave_an_empty_session_unwritten() {
     let root = tempdir().unwrap();
     let cwd = root.path().join("workspace");
     std::fs::create_dir_all(&cwd).unwrap();
@@ -734,7 +740,7 @@ async fn new_and_name_commands_start_a_fresh_persisted_session() {
     .await;
     assert!(app.lines.is_empty());
     let session_path = app.session_path.clone().unwrap();
-    assert!(session_path.is_file());
+    assert!(!session_path.exists());
 
     app.input.insert_str("/name smoke");
     app.handle_event(Event::Key(KeyEvent::new(
@@ -743,9 +749,7 @@ async fn new_and_name_commands_start_a_fresh_persisted_session() {
     )))
     .await;
     assert_eq!(app.session_name.as_deref(), Some("smoke"));
-    let file = std::fs::read_to_string(session_path).unwrap();
-    assert!(file.contains("session_info"));
-    assert!(file.contains("smoke"));
+    assert!(!session_path.exists());
 
     app.input.insert_str("/session");
     app.handle_event(Event::Key(KeyEvent::new(

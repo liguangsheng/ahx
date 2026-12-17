@@ -4,7 +4,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 // PageUp/PageDown 一次移动的行数，与选择器可见行数一致。
 const PICKER_PAGE: usize = 10;
 
-const NO_MODELS: &str = "没有可选模型：在 settings.toml 的 [models] 中配置";
+const NO_MODELS: &str = "没有可选模型：在 settings.json 的 models 中配置";
 
 impl App {
     fn available_thinking_levels(&self) -> Option<Vec<ThinkingLevel>> {

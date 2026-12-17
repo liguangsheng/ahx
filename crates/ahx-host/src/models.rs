@@ -15,8 +15,10 @@ use anyhow::{Context, Result, bail};
 use std::{cmp::Reverse, time::Duration};
 
 pub struct Entry {
-    /// [models.<alias>] 的键，也是 --model 和 /model 接受的名字。
+    /// /model 接受的名称；同名模型会带 provider 前缀。
     pub alias: String,
+    model_ref: String,
+    provider_scope: Option<String>,
     pub name: String,
     pub model: String,
     pub provider: String,
@@ -38,9 +40,10 @@ pub(crate) struct Tuning {
 }
 
 impl Tuning {
-    fn select(self, alias: &str) -> Overrides {
+    fn select(self, model_ref: &str, provider: Option<&str>) -> Overrides {
         Overrides {
-            model: Some(alias.to_owned()),
+            provider: provider.map(str::to_owned),
+            model: Some(model_ref.to_owned()),
             max_tool_rounds: self.max_tool_rounds,
             timeout_seconds: self.timeout_seconds,
             temperature: self.temperature,
@@ -63,7 +66,7 @@ pub struct Switch {
     pub model: ConnectedModel,
     pub name: String,
     pub temperature: Option<f32>,
-    pub max_tool_rounds: usize,
+    pub max_tool_rounds: Option<usize>,
     pub thinking: ThinkingSettings,
     /// 配置了 api_key_env 但环境变量不存在。
     pub missing_key: Option<String>,
@@ -221,10 +224,37 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
 
 impl Catalog {
     pub(crate) fn new(settings: Settings, tuning: Tuning) -> Self {
-        let mut entries: Vec<Entry> = settings
+        let mut candidates: Vec<(String, String, Option<String>)> = settings
             .models
             .keys()
-            .map(|alias| entry(&settings, tuning, alias))
+            .map(|alias| (alias.clone(), alias.clone(), None))
+            .collect();
+        for (provider, provider_settings) in &settings.providers {
+            candidates.extend(
+                provider_settings
+                    .models
+                    .keys()
+                    .map(|alias| (alias.clone(), alias.clone(), Some(provider.clone()))),
+            );
+        }
+        let mut alias_counts = std::collections::BTreeMap::new();
+        for (_, alias, _) in &candidates {
+            *alias_counts.entry(alias.clone()).or_insert(0usize) += 1;
+        }
+
+        let mut entries: Vec<Entry> = candidates
+            .into_iter()
+            .map(|(model_ref, alias, provider_scope)| {
+                let display_alias = if alias_counts[&alias] > 1 {
+                    provider_scope
+                        .as_deref()
+                        .map(|provider| format!("{provider}/{alias}"))
+                        .unwrap_or_else(|| alias.clone())
+                } else {
+                    alias
+                };
+                entry(&settings, tuning, &model_ref, display_alias, provider_scope)
+            })
             .collect();
         // 可用的在前；其余与 Pi 一样按 provider 分组，组内按别名排序。
         // 例如 anthropic/gemini 的模型尚不能运行，不应挤在可用模型前面。
@@ -236,9 +266,13 @@ impl Catalog {
             ))
         });
         let default = settings
-            .default_model
-            .as_deref()
-            .and_then(|alias| entries.iter().position(|entry| entry.alias == alias));
+            .resolve(Overrides::default())
+            .ok()
+            .and_then(|config| {
+                entries.iter().position(|entry| {
+                    entry.provider == config.provider && entry.model == config.model
+                })
+            });
         Self {
             settings,
             tuning,
@@ -338,7 +372,10 @@ impl Catalog {
         if let Some(problem) = &entry.problem {
             bail!("{problem}");
         }
-        let config = self.settings.resolve(self.tuning.select(&entry.alias))?;
+        let config = self.settings.resolve(
+            self.tuning
+                .select(&entry.model_ref, entry.provider_scope.as_deref()),
+        )?;
         let model = connect(&config)?;
         // 与连接时同一套取值规则：配置了 api_key_env，却取不到 key。
         let missing_key = config
@@ -362,8 +399,14 @@ impl Catalog {
     }
 }
 
-fn entry(settings: &Settings, tuning: Tuning, alias: &str) -> Entry {
-    match settings.resolve(tuning.select(alias)) {
+fn entry(
+    settings: &Settings,
+    tuning: Tuning,
+    model_ref: &str,
+    alias: String,
+    provider_scope: Option<String>,
+) -> Entry {
+    match settings.resolve(tuning.select(model_ref, provider_scope.as_deref())) {
         Ok(config) => Entry {
             problem: config
                 .ensure_supported_api()
@@ -373,7 +416,9 @@ fn entry(settings: &Settings, tuning: Tuning, alias: &str) -> Entry {
                 "{}/{} {} {alias}",
                 config.provider, config.model, config.model_name
             ),
-            alias: alias.to_owned(),
+            alias,
+            model_ref: model_ref.to_owned(),
+            provider_scope,
             name: config.model_name,
             model: config.model,
             provider: config.provider,
@@ -381,14 +426,16 @@ fn entry(settings: &Settings, tuning: Tuning, alias: &str) -> Entry {
             api: config.api,
         },
         Err(error) => Entry {
-            alias: alias.to_owned(),
-            name: alias.to_owned(),
-            model: alias.to_owned(),
+            alias: alias.clone(),
+            model_ref: model_ref.to_owned(),
+            provider_scope,
+            name: alias.clone(),
+            model: alias,
             provider: String::new(),
             provider_name: String::new(),
             api: String::new(),
             problem: Some(format!("{error:#}")),
-            search: alias.to_owned(),
+            search: model_ref.to_owned(),
         },
     }
 }
@@ -491,17 +538,23 @@ mod tests {
     #[test]
     fn host_selects_openai_responses_adapter() {
         let catalog = Catalog::new(
-            toml::from_str(
-                r#"
-                default_model = "responses"
-                [providers.openai]
-                api = "openai-responses"
-                base_url = "http://127.0.0.1:1/v1"
-                [models.responses]
-                provider = "openai"
-                model = "gpt-fixture"
-                reasoning = true
-                "#,
+            serde_json::from_str(
+                r#"{
+    "defaultModel": "responses",
+    "providers": {
+        "openai": {
+            "api": "openai-responses",
+            "baseUrl": "http://127.0.0.1:1/v1"
+        }
+    },
+    "models": {
+        "responses": {
+            "provider": "openai",
+            "model": "gpt-fixture",
+            "reasoning": true
+        }
+    }
+}"#,
             )
             .unwrap(),
             Tuning::default(),
@@ -518,16 +571,22 @@ mod tests {
     #[test]
     fn host_selects_google_generative_ai_adapter() {
         let catalog = Catalog::new(
-            toml::from_str(
-                r#"
-                default_model = "gemini"
-                [providers.google]
-                api = "google-generative-ai"
-                [models.gemini]
-                provider = "google"
-                model = "gemini-3-flash-preview"
-                reasoning = true
-                "#,
+            serde_json::from_str(
+                r#"{
+    "defaultModel": "gemini",
+    "providers": {
+        "google": {
+            "api": "google-generative-ai"
+        }
+    },
+    "models": {
+        "gemini": {
+            "provider": "google",
+            "model": "gemini-3-flash-preview",
+            "reasoning": true
+        }
+    }
+}"#,
             )
             .unwrap(),
             Tuning::default(),
@@ -557,6 +616,50 @@ mod tests {
     }
 
     #[test]
+    fn nested_models_appear_in_the_catalog_and_duplicate_aliases_are_qualified() {
+        let catalog = Catalog::new(
+            serde_json::from_str(
+                r#"{
+    "defaultProvider": "first",
+    "defaultModel": "coder",
+    "providers": {
+        "first": {
+            "api": "openai-completions",
+            "baseUrl": "http://first/v1",
+            "models": {
+                "coder": {"model": "first-coder"},
+                "reasoner": {"model": "first-reasoner"}
+            }
+        },
+        "second": {
+            "api": "openai-completions",
+            "baseUrl": "http://second/v1",
+            "models": {
+                "coder": {"model": "second-coder"}
+            }
+        }
+    }
+}"#,
+            )
+            .unwrap(),
+            Tuning::default(),
+        );
+        let aliases: Vec<_> = catalog
+            .entries()
+            .iter()
+            .map(|entry| entry.alias.as_str())
+            .collect();
+        assert_eq!(aliases, ["first/coder", "reasoner", "second/coder"]);
+        assert!(catalog.is_default(0));
+        assert_eq!(catalog.exact("first/coder"), Some(0));
+        assert_eq!(catalog.exact("second/coder"), Some(2));
+
+        let selected = catalog.connect(2).unwrap();
+        assert_eq!(selected.model.provider(), Some("second"));
+        assert_eq!(selected.model.model_id(), Some("second-coder"));
+    }
+
+    #[test]
     fn cycling_wraps_over_usable_models_only() {
         let catalog = catalog();
         // 目录：flash(0)、glm(1)、opus(2)，均可运行。
@@ -567,7 +670,16 @@ mod tests {
         assert_eq!(catalog.cycle(None, false), Some(2));
 
         let single = Catalog::new(
-            toml::from_str("[models.only]\nmodel = \"only-id\"").unwrap(),
+            serde_json::from_str(
+                r#"{
+    "models": {
+        "only": {
+            "model": "only-id"
+        }
+    }
+}"#,
+            )
+            .unwrap(),
             Tuning::default(),
         );
         assert_eq!(single.cycle(None, true), Some(0));
@@ -588,10 +700,10 @@ mod tests {
         );
         let flash = tuned.connect(0).unwrap();
         assert_eq!(flash.temperature, Some(0.9));
-        assert_eq!(flash.max_tool_rounds, 20);
+        assert_eq!(flash.max_tool_rounds, Some(20));
 
         let glm = catalog().connect(1).unwrap();
         assert_eq!(glm.temperature, None);
-        assert_eq!(glm.max_tool_rounds, 8);
+        assert_eq!(glm.max_tool_rounds, None);
     }
 }
