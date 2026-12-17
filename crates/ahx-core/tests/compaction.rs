@@ -44,6 +44,7 @@ fn text(value: &str) -> ContentBlock {
 }
 fn call(name: &str, arguments: Value) -> ContentBlock {
     ContentBlock::ToolCall(ToolCall {
+        thought_signature: None,
         id: "call".into(),
         name: name.into(),
         arguments,

@@ -16,9 +16,9 @@ pub use compaction::{
 pub use context::{
     active_branch_entries, bash_execution_text, branch_entries, compaction_summary_text,
     context_entries, estimate_context_tokens, estimate_entries_tokens, project_context,
-    project_entries,
+    project_entries, project_entries_for_model, transform_messages,
 };
-pub use model::{DeltaSink, Model, ModelError, RetryInfo, TextSink};
+pub use model::{AdapterIdentity, DeltaSink, Model, ModelError, RetryInfo, TextSink};
 pub use plugin::{
     Plugin, PluginManifest, RegistryError, Tool, ToolError, ToolOutput, ToolPrompt, ToolRegistry,
 };

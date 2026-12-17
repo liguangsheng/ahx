@@ -536,7 +536,13 @@ fn message_value(message: &Message, timestamp_ms: u64) -> Value {
                     }
                     value
                 },
-                ahx_core::ContentBlock::ToolCall(call) => json!({"type":"toolCall", "id":call.id, "name":call.name, "arguments":call.arguments}),
+                ahx_core::ContentBlock::ToolCall(call) => {
+                    let mut value = json!({"type":"toolCall", "id":call.id, "name":call.name, "arguments":call.arguments});
+                    if let Some(signature) = &call.thought_signature {
+                        value["thoughtSignature"] = json!(signature);
+                    }
+                    value
+                }
             }).collect();
             let mut value = json!({
                 "role":"assistant", "content":content,
@@ -725,6 +731,10 @@ fn parse_message(value: &Value) -> Option<Message> {
                         id: block["id"].as_str()?.to_owned(),
                         name: block["name"].as_str()?.to_owned(),
                         arguments: block.get("arguments").cloned().unwrap_or_else(|| json!({})),
+                        thought_signature: block
+                            .get("thoughtSignature")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
                     })),
                     _ => None,
                 })
@@ -1074,11 +1084,19 @@ mod tests {
                 api: Some("anthropic-messages".into()),
                 provider: Some("anthropic".into()),
                 model: Some("claude-fixture".into()),
-                content: vec![ahx_core::ContentBlock::Thinking {
-                    thinking: "hidden".into(),
-                    thinking_signature: Some("opaque-payload".into()),
-                    redacted: true,
-                }],
+                content: vec![
+                    ahx_core::ContentBlock::Thinking {
+                        thinking: "hidden".into(),
+                        thinking_signature: Some("opaque-payload".into()),
+                        redacted: true,
+                    },
+                    ahx_core::ContentBlock::ToolCall(ahx_core::ToolCall {
+                        id: "call-1".into(),
+                        name: "read".into(),
+                        arguments: json!({"path":"a"}),
+                        thought_signature: Some("tool-signature".into()),
+                    }),
+                ],
                 usage: ahx_core::Usage {
                     input: 8,
                     output: 2,
@@ -1107,6 +1125,10 @@ mod tests {
             raw["message"]["content"][0]["thinkingSignature"],
             "opaque-payload"
         );
+        assert_eq!(
+            raw["message"]["content"][1]["thoughtSignature"],
+            "tool-signature"
+        );
         assert_eq!(raw["message"]["content"][0]["redacted"], true);
 
         let loaded = store.load(writer.path()).unwrap();
@@ -1122,6 +1144,10 @@ mod tests {
             matches!(&message.content[0], ahx_core::ContentBlock::Thinking {
             thinking_signature: Some(signature), redacted: true, ..
         } if signature == "opaque-payload")
+        );
+        assert!(
+            matches!(&message.content[1], ahx_core::ContentBlock::ToolCall(call)
+            if call.thought_signature.as_deref() == Some("tool-signature"))
         );
     }
 

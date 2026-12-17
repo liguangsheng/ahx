@@ -1,0 +1,12 @@
+[
+  {"role":"assistant","api":"openai-responses","provider":"openai-codex","model":"foreign","stopReason":"toolUse","content":[{"type":"toolCall","id":"raw_id","name":"read","arguments":{"path":"a"}}]},
+  {"role":"toolResult","toolCallId":"raw_id","toolName":"read","content":[{"type":"text","text":"result"}],"isError":false},
+  {"role":"system","content":"held"},
+  {"role":"assistant","api":"anthropic-messages","provider":"anthropic","model":"target","stopReason":"toolUse","content":[{"type":"thinking","thinking":"","thinkingSignature":"signed-empty"},{"type":"thinking","thinking":"","redacted":true,"thinkingSignature":"cipher"},{"type":"thinking","thinking":"keep me"},{"type":"text","text":"answer"},{"type":"toolCall","id":"native","name":"edit","arguments":{"path":"b"},"thoughtSignature":"same-sig"}]},
+  {"role":"toolResult","toolCallId":"native","toolName":"edit","content":[{"type":"text","text":"ok"}],"isError":false},
+  {"role":"user","content":"next"},
+  {"role":"assistant","api":"anthropic-messages","provider":"anthropic","model":"target","stopReason":"toolUse","content":[{"type":"toolCall","id":"pending","name":"grep","arguments":{"pattern":"x"}}]},
+  {"role":"toolResult","toolCallId":"pending","toolName":"grep","content":[{"type":"text","text":"No result provided"}],"isError":true},
+  {"role":"system","content":"after orphan"},
+  {"role":"assistant","api":"anthropic-messages","provider":"anthropic","model":"target","stopReason":"stop","content":[{"type":"text","text":"done"}]}
+]

@@ -63,6 +63,7 @@ async fn complete(base_url: String) -> Result<ahx_core::AssistantMessage, ModelE
         base_url,
         api_key: None,
         model: "test".into(),
+        provider: Some("test".into()),
         display_name: None,
         thinking: ahx_core::ThinkingSettings::default(),
         context_window: 128_000,

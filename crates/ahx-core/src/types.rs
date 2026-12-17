@@ -334,6 +334,7 @@ pub struct ToolCall {
     pub id: String,
     pub name: String,
     pub arguments: Value,
+    pub thought_signature: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

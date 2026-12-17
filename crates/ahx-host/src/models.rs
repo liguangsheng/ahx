@@ -92,6 +92,10 @@ impl Model for ConnectedModel {
         Some(&self.model_id)
     }
 
+    fn normalize_tool_call_id(&self, id: &str, source: &AssistantMessage) -> String {
+        self.model.normalize_tool_call_id(id, source)
+    }
+
     async fn complete(
         &self,
         request: CompletionRequest<'_>,
@@ -128,6 +132,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
         base_url: config.base_url.clone(),
         api_key: config.resolve_api_key(),
         model: config.model.clone(),
+        provider: Some(config.provider.clone()),
         display_name: Some(config.model_name.clone()),
         thinking: config.thinking.clone(),
         context_window: config.context_window,

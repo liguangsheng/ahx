@@ -1,8 +1,9 @@
 use crate::types::{BashExecutionMessage, Entry, EntryPayload};
 use crate::{
-    AssistantMessage, ContentBlock, Message, StopReason, ToolCall, ToolResultMessage, UserMessage,
+    AdapterIdentity, AssistantMessage, ContentBlock, Message, StopReason, ToolCall,
+    ToolResultMessage, UserMessage,
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// 按 Pi 的 chars/4 规则估算追加日志的上下文 token 数。
 pub fn estimate_context_tokens(messages: &[Message]) -> u64 {
@@ -176,13 +177,32 @@ pub(crate) fn projected_entries(entries: &[Entry]) -> Vec<(&Entry, Vec<Message>)
         .collect()
 }
 
-pub fn project_entries(entries: &[Entry]) -> Vec<Message> {
+fn projected_messages(entries: &[Entry]) -> Vec<Message> {
     let branch = active_branch_entries(entries);
-    let messages = projected_entries(&branch)
+    projected_entries(&branch)
         .into_iter()
         .flat_map(|(_, messages)| messages)
-        .collect::<Vec<_>>();
-    project_context(&messages)
+        .collect()
+}
+
+pub fn project_entries_for_model(
+    entries: &[Entry],
+    target: &AdapterIdentity,
+    normalize_tool_call_id: impl FnMut(&str, &AssistantMessage) -> String,
+) -> Vec<Message> {
+    let messages = projected_messages(entries);
+    transform_messages(&messages, Some(target), normalize_tool_call_id)
+        .into_iter()
+        .filter(|message| !matches!(message, Message::System(_)))
+        .collect()
+}
+
+pub fn project_entries(entries: &[Entry]) -> Vec<Message> {
+    let messages = projected_messages(entries);
+    transform_messages(&messages, None, |id, _| id.to_owned())
+        .into_iter()
+        .filter(|message| !matches!(message, Message::System(_)))
+        .collect()
 }
 
 pub fn estimate_entries_tokens(entries: &[Entry]) -> u64 {
@@ -232,16 +252,86 @@ pub fn compaction_summary_text(summary: &str) -> String {
     )
 }
 
-/// 将追加日志投影为模型上下文，并修复没有结果的工具调用。
-pub fn project_context(messages: &[Message]) -> Vec<Message> {
-    let mut projected = Vec::with_capacity(messages.len());
-    let mut pending_calls = Vec::new();
-    let mut result_ids = HashSet::new();
+/// 按 adapter 身份转换历史，并恢复工具调用结果序列。
+pub fn transform_messages(
+    messages: &[Message],
+    target: Option<&AdapterIdentity>,
+    mut normalize_tool_call_id: impl FnMut(&str, &AssistantMessage) -> String,
+) -> Vec<Message> {
+    let mut id_map: HashMap<String, String> = HashMap::new();
+    let transformed = messages
+        .iter()
+        .map(|message| match message {
+            Message::System(_) | Message::User(_) => message.clone(),
+            Message::ToolResult(result) => {
+                let mut result = result.clone();
+                if let Some(id) = id_map.get(&result.tool_call_id) {
+                    result.tool_call_id = id.clone();
+                }
+                Message::ToolResult(result)
+            }
+            Message::Assistant(assistant) => {
+                let same_model = target.is_none_or(|target| {
+                    assistant.api == target.api
+                        && assistant.provider == target.provider
+                        && assistant.model == target.model
+                });
+                let content = assistant
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Thinking {
+                            thinking,
+                            thinking_signature,
+                            redacted,
+                        } => {
+                            if !same_model
+                                || (!redacted
+                                    && thinking_signature.is_none()
+                                    && thinking.trim().is_empty())
+                            {
+                                None
+                            } else {
+                                Some(block.clone())
+                            }
+                        }
+                        ContentBlock::ToolCall(call) if !same_model => {
+                            let mut call = call.clone();
+                            call.thought_signature = None;
+                            if target.is_some() {
+                                let normalized = normalize_tool_call_id(&call.id, assistant);
+                                if normalized != call.id {
+                                    id_map.insert(call.id.clone(), normalized.clone());
+                                    call.id = normalized;
+                                }
+                            }
+                            Some(ContentBlock::ToolCall(call))
+                        }
+                        _ => Some(block.clone()),
+                    })
+                    .collect();
+                let mut assistant = assistant.clone();
+                assistant.content = content;
+                Message::Assistant(assistant)
+            }
+            Message::BashExecution(_) | Message::CompactionSummary { .. } => message.clone(),
+        })
+        .collect::<Vec<_>>();
 
-    for message in messages {
+    let mut output = Vec::with_capacity(transformed.len());
+    let mut pending_calls: Vec<ToolCall> = Vec::new();
+    let mut result_ids = HashSet::new();
+    let mut held_system = Vec::new();
+
+    for message in transformed {
         match message {
             Message::Assistant(assistant) => {
-                close_pending(&mut projected, &mut pending_calls, &mut result_ids);
+                close_pending_results(
+                    &mut output,
+                    &mut pending_calls,
+                    &mut result_ids,
+                    &mut held_system,
+                );
                 if matches!(
                     assistant.stop_reason,
                     StopReason::Error | StopReason::Aborted
@@ -249,45 +339,96 @@ pub fn project_context(messages: &[Message]) -> Vec<Message> {
                     continue;
                 }
                 pending_calls = assistant.tool_calls().cloned().collect();
-                projected.push(message.clone());
-            }
-            Message::CompactionSummary { summary, .. } => {
-                close_pending(&mut projected, &mut pending_calls, &mut result_ids);
-                projected.push(Message::User(UserMessage {
-                    content: compaction_summary_text(summary),
-                }));
-            }
-            Message::User(_) => {
-                close_pending(&mut projected, &mut pending_calls, &mut result_ids);
-                projected.push(message.clone());
-            }
-            Message::System(_) => {
-                // 系统提示词随请求的 system 字段发送，不放进消息列表。
-                continue;
-            }
-            Message::BashExecution(bash) => {
-                // `!!` 只留在日志里，不进入模型上下文。
-                if bash.exclude_from_context {
-                    continue;
-                }
-                close_pending(&mut projected, &mut pending_calls, &mut result_ids);
-                projected.push(Message::User(UserMessage {
-                    content: bash_execution_text(bash),
-                }));
+                output.push(Message::Assistant(assistant));
             }
             Message::ToolResult(result) => {
                 if pending_calls
                     .iter()
-                    .any(|call: &ToolCall| call.id == result.tool_call_id)
+                    .any(|call| call.id == result.tool_call_id)
                 {
                     result_ids.insert(result.tool_call_id.clone());
                 }
-                projected.push(message.clone());
+                output.push(Message::ToolResult(result));
+            }
+            Message::User(user) => {
+                close_pending_results(
+                    &mut output,
+                    &mut pending_calls,
+                    &mut result_ids,
+                    &mut held_system,
+                );
+                output.push(Message::User(user));
+            }
+            Message::System(system) => {
+                if pending_calls.is_empty() {
+                    output.push(Message::System(system));
+                } else {
+                    held_system.push(Message::System(system));
+                }
+            }
+            Message::BashExecution(bash) => {
+                if bash.exclude_from_context {
+                    continue;
+                }
+                close_pending_results(
+                    &mut output,
+                    &mut pending_calls,
+                    &mut result_ids,
+                    &mut held_system,
+                );
+                output.push(Message::User(UserMessage {
+                    content: bash_execution_text(&bash),
+                }));
+            }
+            Message::CompactionSummary { summary, .. } => {
+                close_pending_results(
+                    &mut output,
+                    &mut pending_calls,
+                    &mut result_ids,
+                    &mut held_system,
+                );
+                output.push(Message::User(UserMessage {
+                    content: compaction_summary_text(&summary),
+                }));
             }
         }
     }
-    close_pending(&mut projected, &mut pending_calls, &mut result_ids);
-    projected
+    close_pending_results(
+        &mut output,
+        &mut pending_calls,
+        &mut result_ids,
+        &mut held_system,
+    );
+    output
+}
+
+/// 默认投影供历史与基准测试使用；适配器请求应传目标模型身份。
+pub fn project_context(messages: &[Message]) -> Vec<Message> {
+    transform_messages(messages, None, |id, _| id.to_owned())
+        .into_iter()
+        .filter(|message| !matches!(message, Message::System(_)))
+        .collect()
+}
+
+fn close_pending_results(
+    output: &mut Vec<Message>,
+    pending_calls: &mut Vec<ToolCall>,
+    result_ids: &mut HashSet<String>,
+    held_system: &mut Vec<Message>,
+) {
+    for call in pending_calls.drain(..) {
+        if !result_ids.contains(&call.id) {
+            output.push(Message::ToolResult(ToolResultMessage {
+                tool_call_id: call.id,
+                tool_name: call.name,
+                content: "No result provided".into(),
+                details: None,
+                is_error: true,
+            }));
+        }
+    }
+    result_ids.clear();
+    output.append(held_system);
 }
 
 /// 同 Pi 的 bashExecutionToText：命令、输出、取消/退出码与截断说明。
@@ -320,26 +461,6 @@ pub fn bash_execution_text(message: &BashExecutionMessage) -> String {
     text
 }
 
-fn close_pending(
-    projected: &mut Vec<Message>,
-    pending_calls: &mut Vec<ToolCall>,
-    result_ids: &mut HashSet<String>,
-) {
-    for call in pending_calls.iter() {
-        if !result_ids.contains(&call.id) {
-            projected.push(Message::ToolResult(ToolResultMessage {
-                tool_call_id: call.id.clone(),
-                tool_name: call.name.clone(),
-                content: "No result provided".into(),
-                details: None,
-                is_error: true,
-            }));
-        }
-    }
-    pending_calls.clear();
-    result_ids.clear();
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,6 +475,7 @@ mod tests {
 
     fn call(id: &str, name: &str) -> ToolCall {
         ToolCall {
+            thought_signature: None,
             id: id.into(),
             name: name.into(),
             arguments: json!({}),
@@ -584,6 +706,7 @@ mod tests {
                     thinking: "cd".into(),
                 },
                 ContentBlock::ToolCall(ToolCall {
+                    thought_signature: None,
                     id: "ignored-id".into(),
                     name: "go".into(),
                     arguments: json!({"x":1}),

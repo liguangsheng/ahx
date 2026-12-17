@@ -162,6 +162,7 @@ impl JsonEventEncoder {
                 self.tool_calls.insert(
                     call_id.clone(),
                     ToolCall {
+                        thought_signature: None,
                         id: call_id.clone(),
                         name: name.clone(),
                         arguments: arguments.clone(),
@@ -312,12 +313,15 @@ fn assistant_value(message: &AssistantMessage) -> Value {
                 }
                 value
             }
-            ContentBlock::ToolCall(call) => json!({
-                "type": "toolCall",
-                "id": call.id,
-                "name": call.name,
-                "arguments": call.arguments
-            }),
+            ContentBlock::ToolCall(call) => {
+                let mut value = json!({
+                    "type":"toolCall", "id":call.id, "name":call.name, "arguments":call.arguments
+                });
+                if let Some(signature) = &call.thought_signature {
+                    value["thoughtSignature"] = json!(signature);
+                }
+                value
+            }
         })
         .collect();
     let mut object = Map::new();
@@ -395,6 +399,7 @@ mod tests {
                     text: "read".into(),
                 },
                 ContentBlock::ToolCall(ToolCall {
+                    thought_signature: None,
                     id: "call-1".into(),
                     name: "read".into(),
                     arguments: json!({"path":"README.md"}),
@@ -569,6 +574,7 @@ mod tests {
     fn emits_stream_lifecycle_and_tool_result_events_in_order() {
         let mut encoder = JsonEventEncoder::default();
         let call = ToolCall {
+            thought_signature: None,
             id: "call-1".into(),
             name: "read".into(),
             arguments: json!({"path":"README.md"}),

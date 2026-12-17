@@ -80,6 +80,7 @@ pub struct OpenAiConfig {
     pub base_url: String,
     pub api_key: Option<String>,
     pub model: String,
+    pub provider: Option<String>,
     pub display_name: Option<String>,
     pub thinking: ahx_core::ThinkingSettings,
     pub context_window: u64,
@@ -264,6 +265,77 @@ fn reasoning_body(
     }
 }
 
+fn normalize_tool_call_id(id: &str, openai_provider: bool) -> String {
+    if let Some((call_id, item_id)) = id.split_once('|') {
+        let call_id = sanitize_tool_id(call_id);
+        let item_id = sanitize_tool_id(item_id);
+        let combined = if item_id.is_empty() {
+            call_id.clone()
+        } else {
+            format!("{call_id}_{item_id}")
+        };
+        if combined.len() <= 40 {
+            return combined;
+        }
+        let hash = short_hash(id);
+        let hash = &hash[..hash.len().min(8)];
+        let prefix_len = 40usize.saturating_sub(hash.len() + 1).max(1);
+        return format!(
+            "{}_{}",
+            call_id.chars().take(prefix_len).collect::<String>(),
+            hash
+        );
+    }
+    if openai_provider && id.len() > 40 {
+        return id.chars().take(40).collect();
+    }
+    id.to_owned()
+}
+
+fn sanitize_tool_id(value: &str) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '_' | '-') {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+fn short_hash(value: &str) -> String {
+    let (mut h1, mut h2) = (0xdead_beefu32, 0x41c6_ce57u32);
+    for unit in value.encode_utf16() {
+        h1 = (h1 ^ u32::from(unit)).wrapping_mul(2_654_435_761);
+        h2 = (h2 ^ u32::from(unit)).wrapping_mul(1_597_334_677);
+    }
+    let mixed1 = (h1 ^ (h1 >> 16)).wrapping_mul(2_246_822_507)
+        ^ (h2 ^ (h2 >> 13)).wrapping_mul(3_266_489_909);
+    let mixed2 = (h2 ^ (h2 >> 16)).wrapping_mul(2_246_822_507)
+        ^ (mixed1 ^ (mixed1 >> 13)).wrapping_mul(3_266_489_909);
+    format!("{}{}", base36(mixed2), base36(mixed1))
+}
+
+fn base36(mut value: u32) -> String {
+    if value == 0 {
+        return "0".into();
+    }
+    let mut digits = Vec::new();
+    while value > 0 {
+        let digit = (value % 36) as u8;
+        digits.push(if digit < 10 {
+            b'0' + digit
+        } else {
+            b'a' + digit - 10
+        });
+        value /= 36;
+    }
+    digits.reverse();
+    String::from_utf8(digits).expect("base36 digits are ASCII")
+}
+
 fn wire_messages(
     system_prompt: &str,
     messages: &[Message],
@@ -334,6 +406,14 @@ impl Model for OpenAiCompatible {
 
     fn model_id(&self) -> Option<&str> {
         Some(&self.config.model)
+    }
+
+    fn provider(&self) -> Option<&str> {
+        self.config.provider.as_deref()
+    }
+
+    fn normalize_tool_call_id(&self, id: &str, _: &AssistantMessage) -> String {
+        normalize_tool_call_id(id, self.config.provider.as_deref() == Some("openai"))
     }
 
     fn thinking_settings(&self) -> ahx_core::ThinkingSettings {
@@ -449,6 +529,45 @@ mod tests {
         ContentBlock, StopReason, ThinkingFormat, ThinkingLevel, ThinkingSettings, ToolCall,
     };
     use std::collections::BTreeMap;
+
+    #[test]
+    fn response_tool_ids_normalize_like_pi_completions() {
+        let model = OpenAiCompatible::new(OpenAiConfig {
+            base_url: "http://127.0.0.1:1/v1".into(),
+            api_key: None,
+            model: "gpt-fixture".into(),
+            provider: Some("openai".into()),
+            display_name: None,
+            thinking: ahx_core::ThinkingSettings::default(),
+            context_window: 4096,
+            max_tokens: 1024,
+            idle_timeout: Duration::from_secs(1),
+            stream: true,
+        })
+        .unwrap();
+        let source = AssistantMessage {
+            api: Some("openai-responses".into()),
+            provider: Some("openai".into()),
+            model: Some("gpt-fixture".into()),
+            content: Vec::new(),
+            usage: Default::default(),
+            stop_reason: StopReason::ToolUse,
+            error_message: None,
+        };
+        assert_eq!(
+            model.normalize_tool_call_id("response-call|item+/=", &source),
+            "response-call_item___"
+        );
+        let long = format!("response-call|{}", "part+/=".repeat(80));
+        assert_eq!(
+            model.normalize_tool_call_id(&long, &source),
+            "response-call_yuexqf1a"
+        );
+        assert_eq!(
+            model.normalize_tool_call_id(&"x".repeat(44), &source),
+            "x".repeat(40)
+        );
+    }
 
     #[test]
     fn reasoning_request_fields_match_openai_and_zai_formats() {
@@ -592,6 +711,7 @@ mod tests {
             base_url: "http://127.0.0.1:1/v1".into(),
             api_key: Some("test-key".into()),
             model: "fixture".into(),
+            provider: Some("fixture".into()),
             display_name: None,
             thinking: ahx_core::ThinkingSettings::default(),
             context_window: 128_000,
@@ -629,6 +749,7 @@ mod tests {
             base_url: "http://localhost:8000/v1".into(),
             api_key: None,
             model: "m".into(),
+            provider: Some("fixture".into()),
             display_name: None,
             thinking: ahx_core::ThinkingSettings::default(),
             context_window: 128_000,
@@ -656,6 +777,7 @@ mod tests {
             base_url: "http://localhost:8000/v1".into(),
             api_key: None,
             model: "m".into(),
+            provider: Some("fixture".into()),
             display_name: None,
             thinking: ahx_core::ThinkingSettings::default(),
             context_window: 128_000,
@@ -678,6 +800,7 @@ mod tests {
                         text: "before".into(),
                     },
                     ContentBlock::ToolCall(ToolCall {
+                        thought_signature: None,
                         id: "call-2".into(),
                         name: "second".into(),
                         arguments: json!({"n":2}),
@@ -686,6 +809,7 @@ mod tests {
                         text: " after".into(),
                     },
                     ContentBlock::ToolCall(ToolCall {
+                        thought_signature: None,
                         id: "call-1".into(),
                         name: "first".into(),
                         arguments: json!({"path":"README.md"}),
@@ -763,6 +887,7 @@ mod tests {
             model: None,
 
             content: vec![ContentBlock::ToolCall(ToolCall {
+                thought_signature: None,
                 id: "call-1".into(),
                 name: "read".into(),
                 arguments: json!({"path":"a"}),
@@ -787,6 +912,7 @@ mod tests {
             base_url: "http://localhost:8000/v1".into(),
             api_key: None,
             model: "vendor/model-id".into(),
+            provider: Some("fixture".into()),
             display_name: Some("Friendly Model Name".into()),
             thinking: ahx_core::ThinkingSettings::default(),
             context_window: 128_000,

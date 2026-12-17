@@ -259,6 +259,7 @@ impl Reply {
             calls.insert(
                 index,
                 ToolCall {
+                    thought_signature: None,
                     id: call.id,
                     name: call.name,
                     arguments,

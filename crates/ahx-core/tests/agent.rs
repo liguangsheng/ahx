@@ -493,6 +493,7 @@ async fn unselected_tool_is_not_offered_and_calls_fail_as_unknown() {
         Ok(response(
             "",
             vec![ToolCall {
+                thought_signature: None,
                 id: "call-1".into(),
                 name: "write".into(),
                 arguments: json!({}),
@@ -557,11 +558,13 @@ async fn tool_round_is_committed_in_order() {
             "",
             vec![
                 ToolCall {
+                    thought_signature: None,
                     id: "call-1".into(),
                     name: "echo".into(),
                     arguments: json!({"value":INPUT}),
                 },
                 ToolCall {
+                    thought_signature: None,
                     id: "call-2".into(),
                     name: "echo".into(),
                     arguments: json!({"value":"second"}),
@@ -628,6 +631,7 @@ async fn tool_progress_events_keep_order_without_changing_model_requests() {
             Ok(response(
                 "",
                 vec![ToolCall {
+                    thought_signature: None,
                     id: "progress-call".into(),
                     name: "progress".into(),
                     arguments: json!({}),
@@ -872,6 +876,7 @@ async fn threshold_compaction_emits_unknown_usage_after_large_reply() {
 #[tokio::test]
 async fn threshold_after_tools_compacts_before_the_next_assistant_request() {
     let calls = vec![ToolCall {
+        thought_signature: None,
         id: "long-output".into(),
         name: "echo".into(),
         arguments: json!({"value":"x".repeat(800)}),
@@ -1109,6 +1114,7 @@ async fn cooperative_tool_cancellation_returns_within_one_second() {
     let script = scripted(vec![Ok(response(
         "",
         vec![ToolCall {
+            thought_signature: None,
             id: "cooperative-call".into(),
             name: "cooperative".into(),
             arguments: json!({}),
@@ -1265,6 +1271,7 @@ async fn context_usage_tracks_the_latest_successful_reply() {
         Ok(response_with_usage(
             "",
             vec![ToolCall {
+                thought_signature: None,
                 id: "call-usage".into(),
                 name: "echo".into(),
                 arguments: json!({"value":"ok"}),
@@ -1592,16 +1599,19 @@ async fn cancelling_a_tool_keeps_finished_results_and_records_remaining_calls() 
             "",
             vec![
                 ToolCall {
+                    thought_signature: None,
                     id: "fast-call".into(),
                     name: "echo".into(),
                     arguments: json!({"value":"completed"}),
                 },
                 ToolCall {
+                    thought_signature: None,
                     id: "slow-call".into(),
                     name: "slow".into(),
                     arguments: json!({}),
                 },
                 ToolCall {
+                    thought_signature: None,
                     id: "later-call".into(),
                     name: "echo".into(),
                     arguments: json!({"value":"not run"}),
@@ -1713,6 +1723,7 @@ async fn tool_results_survive_a_later_model_failure() {
         Ok(response(
             "",
             vec![ToolCall {
+                thought_signature: None,
                 id: "call-1".into(),
                 name: "echo".into(),
                 arguments: json!({"value":"saved"}),
@@ -1781,6 +1792,7 @@ async fn max_tool_rounds_records_error_results_and_allows_a_followup_turn() {
         Ok(response(
             "",
             vec![ToolCall {
+                thought_signature: None,
                 id: "call-1".into(),
                 name: "echo".into(),
                 arguments: json!({"value":"first"}),
@@ -1790,11 +1802,13 @@ async fn max_tool_rounds_records_error_results_and_allows_a_followup_turn() {
             "",
             vec![
                 ToolCall {
+                    thought_signature: None,
                     id: "call-2".into(),
                     name: "echo".into(),
                     arguments: json!({"value":"second"}),
                 },
                 ToolCall {
+                    thought_signature: None,
                     id: "call-3".into(),
                     name: "echo".into(),
                     arguments: json!({"value":"third"}),
@@ -1868,6 +1882,7 @@ async fn length_truncation_is_logged_without_running_embedded_tools() {
                     text: "partial reply".into(),
                 },
                 ContentBlock::ToolCall(ToolCall {
+                    thought_signature: None,
                     id: "call-1".into(),
                     name: "echo".into(),
                     arguments: json!({"value":"must not run"}),
@@ -1933,6 +1948,7 @@ async fn length_truncation_is_logged_without_running_embedded_tools() {
 #[tokio::test]
 async fn invalid_assistant_reply_is_recorded_as_an_error_message() {
     let duplicate = ToolCall {
+        thought_signature: None,
         id: "same-id".into(),
         name: "echo".into(),
         arguments: json!({"value":"x"}),

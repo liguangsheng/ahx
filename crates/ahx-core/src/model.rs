@@ -51,6 +51,13 @@ impl ModelError {
 pub type TextSink<'a> = dyn FnMut(&str) + Send + 'a;
 pub type DeltaSink<'a> = dyn FnMut(StreamDelta) + Send + 'a;
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct AdapterIdentity {
+    pub api: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+}
+
 #[async_trait]
 pub trait Model: Send + Sync {
     fn name(&self) -> &str;
@@ -65,6 +72,18 @@ pub trait Model: Send + Sync {
 
     fn model_id(&self) -> Option<&str> {
         None
+    }
+
+    fn adapter_identity(&self) -> AdapterIdentity {
+        AdapterIdentity {
+            api: self.api().map(str::to_owned),
+            provider: self.provider().map(str::to_owned),
+            model: self.model_id().map(str::to_owned),
+        }
+    }
+
+    fn normalize_tool_call_id(&self, id: &str, _: &AssistantMessage) -> String {
+        id.to_owned()
     }
 
     fn context_window(&self) -> u64 {

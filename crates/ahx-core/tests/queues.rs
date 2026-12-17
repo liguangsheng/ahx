@@ -77,6 +77,7 @@ impl Plugin for QueuePlugin {
 }
 fn call(id: &str, wait: bool) -> ContentBlock {
     ContentBlock::ToolCall(ToolCall {
+        thought_signature: None,
         id: id.into(),
         name: "queue_gate".into(),
         arguments: json!({"wait":wait}),

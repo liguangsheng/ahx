@@ -3,7 +3,7 @@ use crate::{
     EntryPayload, Message, Model, ModelError, SessionId, StopReason, StreamDelta, SystemMessage,
     ThinkingLevel, ToolCall, ToolContext, ToolError, ToolRegistry, ToolResultMessage,
     TurnEndReason, TurnResult, Usage, UserMessage, estimate_entries_tokens, new_entry_id,
-    now_iso8601, now_unix_ms, project_entries,
+    now_iso8601, now_unix_ms,
 };
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -671,7 +671,12 @@ impl Agent {
                     emit(AgentEvent::AssistantStarted);
                     emit(AgentEvent::ModelThinking { round: round + 1 });
                     let active = self.active_entries();
-                    let context = project_entries(&active);
+                    let adapter_identity = self.model.adapter_identity();
+                    let context = crate::context::project_entries_for_model(
+                        &active,
+                        &adapter_identity,
+                        |id, source| self.model.normalize_tool_call_id(id, source),
+                    );
                     let request = CompletionRequest {
                         system_prompt: &self.system_prompt,
                         messages: &context,
