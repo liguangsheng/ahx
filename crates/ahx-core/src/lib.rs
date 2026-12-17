@@ -3,6 +3,7 @@ pub mod compaction;
 mod context;
 mod model;
 mod plugin;
+mod queue;
 mod types;
 
 pub use agent::Agent;
@@ -20,6 +21,7 @@ pub use model::{DeltaSink, Model, ModelError, RetryInfo, TextSink};
 pub use plugin::{
     Plugin, PluginManifest, RegistryError, Tool, ToolError, ToolOutput, ToolPrompt, ToolRegistry,
 };
+pub use queue::{AgentQueue, QueueSnapshot};
 pub use tokio_util::sync::CancellationToken;
 pub use types::{
     AgentConfig, AgentEvent, AssistantMessage, BashExecutionMessage, CompletionRequest,

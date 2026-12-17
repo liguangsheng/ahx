@@ -2,14 +2,18 @@ mod complete;
 mod events;
 mod keys;
 mod model;
+mod queue;
+#[cfg(test)]
+mod queue_tests;
 mod sessions;
 #[cfg(test)]
 mod tests;
 
 use crate::motion::Motion;
 use ahx_host::{
-    Agent, AgentEvent, BashExecutionMessage, CancellationToken, ContextUsage, Message,
-    ModelCatalog, SessionStore, SessionSummary, StopReason, ThinkingLevel, TurnEndReason,
+    Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage, Message,
+    ModelCatalog, QueueSnapshot, SessionStore, SessionSummary, StopReason, ThinkingLevel,
+    TurnEndReason,
 };
 use ratatui_textarea::{TextArea, WrapMode};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
@@ -211,6 +215,8 @@ pub(crate) struct App {
     pub(crate) session_picker: Option<SessionPicker>,
     pub(crate) compacting: bool,
     pub(super) run_active: bool,
+    pub(crate) agent_queue: AgentQueue,
+    pub(crate) queued_messages: QueueSnapshot,
     pub(crate) bash_line: Option<usize>,
     bash_task: Option<JoinHandle<()>>,
     bash_cancel: Option<CancellationToken>,
@@ -238,6 +244,8 @@ impl App {
         let write_enabled = agent.tools().get("write").is_some();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         Self {
+            agent_queue: agent.queue_handle(),
+            queued_messages: QueueSnapshot::default(),
             agent: Arc::new(Mutex::new(agent)),
             event_tx,
             event_rx,
@@ -303,6 +311,9 @@ impl App {
         if self.busy || self.turn_task.is_some() || self.session_picker.is_some() {
             return false;
         }
+        if self.start_queued_turn() {
+            return true;
+        }
         let Some(prompt) = self.pending_prompts.pop_front() else {
             return false;
         };
@@ -311,6 +322,7 @@ impl App {
     }
 
     pub(crate) fn tick(&mut self) {
+        self.queued_messages = self.agent_queue.snapshot();
         self.motion.tick();
         if self
             .toast
@@ -388,6 +400,9 @@ impl App {
                 self.finish();
                 self.outcome = Outcome::Failed;
                 self.push(LineKind::Error, "ERROR", format!("请求任务异常：{error}"));
+            } else if self.busy && self.agent_queue.has_items() {
+                self.finish();
+                self.start_queued_turn();
             } else if self.busy {
                 self.finish();
             }

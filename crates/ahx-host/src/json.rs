@@ -85,6 +85,14 @@ impl JsonEventEncoder {
 
     pub fn event(&mut self, event: &AgentEvent) -> Vec<Value> {
         match event {
+            AgentEvent::QueueUpdated {
+                steering,
+                follow_up,
+            } => vec![json!({
+                "type": "queue_update",
+                "steering": steering,
+                "followUp": follow_up,
+            })],
             AgentEvent::RunStarted => vec![agent_start()],
             AgentEvent::RunFinished { reason } => vec![agent_end(reason)],
             AgentEvent::EntryAppended { entry } => vec![json!({
@@ -425,6 +433,18 @@ mod tests {
         assert_eq!(
             records.last().unwrap()["message"]["content"][0],
             json!({"type":"thinking","thinking":"reason"})
+        );
+    }
+
+    #[test]
+    fn queue_update_contains_complete_lists_for_both_modes() {
+        let records = JsonEventEncoder::default().event(&AgentEvent::QueueUpdated {
+            steering: vec!["guide".into()],
+            follow_up: vec!["later".into()],
+        });
+        assert_eq!(
+            records,
+            vec![json!({"type":"queue_update","steering":["guide"],"followUp":["later"]})]
         );
     }
 

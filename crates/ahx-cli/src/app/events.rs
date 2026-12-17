@@ -27,6 +27,9 @@ impl App {
 
     pub(crate) fn apply_event(&mut self, event: AgentEvent) {
         match event {
+            AgentEvent::QueueUpdated { .. } => {
+                self.queued_messages = self.agent_queue.snapshot();
+            }
             AgentEvent::RunStarted => {
                 self.run_active = true;
                 self.busy = true;
@@ -312,6 +315,7 @@ impl App {
     }
 
     pub(super) async fn cancel_turn(&mut self) {
+        self.restore_queued_messages();
         if let Some(cancellation) = &self.cancel_token {
             cancellation.cancel();
         }

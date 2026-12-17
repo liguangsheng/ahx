@@ -491,6 +491,10 @@ pub enum TurnEndReason {
 
 #[derive(Clone, Debug)]
 pub enum AgentEvent {
+    QueueUpdated {
+        steering: Vec<String>,
+        follow_up: Vec<String>,
+    },
     RunStarted,
     RunFinished {
         reason: TurnEndReason,

@@ -40,16 +40,26 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         screen.height,
     );
     let input_height = (app.input.lines().len() as u16).clamp(1, 5) + 2;
-    let [top, _, chat, _, input] = Layout::vertical([
+    let pending_count = app.queued_messages.steering.len() + app.queued_messages.follow_up.len();
+    let queue_height = if pending_count == 0 {
+        0
+    } else {
+        pending_count
+            .saturating_add(1)
+            .min(usize::from(screen.height / 3)) as u16
+    };
+    let [top, _, chat, _, queued, input] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(1),
+        Constraint::Length(queue_height),
         Constraint::Length(input_height),
     ])
     .areas(column);
     top_bar(frame, top, app);
     conversation::draw(frame, chat, app);
+    queued_messages(frame, queued, app);
     composer(frame, input, app);
     complete::draw(frame, input, app);
     if app.show_help {
@@ -62,6 +72,39 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         panels::thinking(frame, app);
     }
     models::draw(frame, app);
+}
+
+fn queued_messages(frame: &mut Frame, area: Rect, app: &App) {
+    if area.height == 0 {
+        return;
+    }
+    let mut lines: Vec<_> = app
+        .queued_messages
+        .steering
+        .iter()
+        .map(|message| ("Steering", message))
+        .chain(
+            app.queued_messages
+                .follow_up
+                .iter()
+                .map(|message| ("Follow-up", message)),
+        )
+        .take(area.height.saturating_sub(1) as usize)
+        .map(|(label, message)| {
+            Line::styled(
+                fit(
+                    &format!("{label}: {}", message.replace(['\r', '\n'], " ")),
+                    area.width,
+                ),
+                style(DIM),
+            )
+        })
+        .collect();
+    lines.push(Line::styled(
+        fit("↳ Alt+Up to edit all queued messages", area.width),
+        style(DIM),
+    ));
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 /// 左边品牌；右边只放会变的东西：可写（例外状态才显示）、耗时或上下文占用、模型、状态点。

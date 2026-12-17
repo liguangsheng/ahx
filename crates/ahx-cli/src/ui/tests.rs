@@ -208,6 +208,20 @@ async fn compaction_events_hold_the_busy_state_until_settlement() {
 }
 
 #[test]
+fn queue_panel_shows_both_modes_above_the_editor() {
+    let mut app = test_support::app();
+    app.queued_messages = ahx_host::QueueSnapshot {
+        steering: vec!["adjust answer".into()],
+        follow_up: vec!["add tests".into()],
+    };
+    let output = squash(&render(&mut app, 120, 36));
+    assert!(output.contains("Steering:adjustanswer"), "{output}");
+    assert!(output.contains("Follow-up:addtests"), "{output}");
+    assert!(output.contains("Alt+Uptoeditallqueuedmessages"), "{output}");
+    assert!(output.find("Steering:").unwrap() < output.find("Follow-up:").unwrap());
+}
+
+#[test]
 fn compacted_context_meter_is_unknown_until_the_next_reply() {
     let mut app = test_support::app();
     app.context_usage = ContextUsage {

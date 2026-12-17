@@ -379,6 +379,21 @@ class Model(http.server.BaseHTTPRequestHandler):
             return
         if "context summarization assistant" in messages[0].get("content", ""):
             choice = {"index": 0, "delta": {"content": "## Goal\\nPreserve the smoke-test context."}, "finish_reason": "stop"}
+        elif user in ("queue start", "queue abort"):
+            marker = "QUEUE_ABORT_WAIT" if user == "queue abort" else "QUEUE_TOOL_WAIT"
+            call_id = "queue-abort-block" if user == "queue abort" else "queue-block"
+            command = f"printf {marker}; while [ ! -f queue-release ]; do sleep 0.02; done"
+            choice = {"index": 0, "delta": {"tool_calls": [{"index": 0, "id": call_id, "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": command})}}]}, "finish_reason": "tool_calls"}
+        elif user == "QUEUE_STEER":
+            assert not any(m["role"] == "user" and m["content"] == "QUEUE_FOLLOW" for m in messages)
+            if messages[-1]["role"] != "tool":
+                assert any(m["role"] == "tool" and m["tool_call_id"] == "queue-block" for m in messages)
+                choice = {"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "queue-read", "type": "function", "function": {"name": "read", "arguments": json.dumps({"path": "README.md"})}}]}, "finish_reason": "tool_calls"}
+            else:
+                choice = {"index": 0, "delta": {"content": "QUEUE_CURRENT_DONE"}, "finish_reason": "stop"}
+        elif user == "QUEUE_FOLLOW":
+            assert any(m["role"] == "assistant" and m.get("content") == "QUEUE_CURRENT_DONE" for m in messages)
+            choice = {"index": 0, "delta": {"content": "QUEUE_FOLLOW_DONE"}, "finish_reason": "stop"}
         elif messages[-1]["role"] != "tool":
             choice = {"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "smoke-1", "type": "function", "function": {"name": "read", "arguments": json.dumps({"path": "README.md"})}}]}, "finish_reason": "tool_calls"}
         else:
@@ -661,6 +676,47 @@ def main():
             models = turn(b"after partial cancel\r")
             assert models == ["smoke-model"] * len(models), models
 
+            queue_start = len(server.requests)
+            start = screen.mark()
+            send(b"queue start\r")
+            expect("QUEUE_TOOL_WAIT", start)
+            assert len(server.requests) == queue_start + 1
+            send(b"QUEUE_STEER\r")
+            expect("Steering: QUEUE_STEER", start)
+            send(b"QUEUE_FOLLOW\x1b[13;3u")  # Kitty Alt-Enter
+            expect("Follow-up: QUEUE_FOLLOW", start)
+            assert len(server.requests) == queue_start + 1, "queues must wait for the running tool"
+            Path(workspace, "queue-release").touch()
+            expect("QUEUE_FOLLOW_DONE", start)
+            read_until(lambda _: len(server.requests) == queue_start + 4, "两类队列已送达")
+            queued_requests = server.requests[queue_start:]
+            def queued_users(request):
+                return [m["content"] for m in request["messages"] if m["role"] == "user"]
+            assert queued_users(queued_requests[1])[-1] == "QUEUE_STEER"
+            assert "QUEUE_FOLLOW" not in queued_users(queued_requests[2])
+            assert queued_requests[2]["messages"][-1]["tool_call_id"] == "queue-read"
+            assert queued_users(queued_requests[3])[-1] == "QUEUE_FOLLOW"
+            last_used[0] = len(server.requests) + 2
+            expect(context_meter(), start)
+
+            Path(workspace, "queue-release").unlink()
+            start = screen.mark()
+            send(b"queue abort\r")
+            expect("QUEUE_ABORT_WAIT", start)
+            send(b"RESTORE_STEER\rRESTORE_FOLLOW\x1b[13;3u")
+            expect("Follow-up: RESTORE_FOLLOW", start)
+            before_abort = len(server.requests)
+            send(b"draft")
+            send(b"\x1b")
+            read_until(lambda current: "已取消" in current.text and
+                       "RESTORE_STEER" in current.text and
+                       "RESTORE_FOLLOW" in current.text and
+                       "Steering: RESTORE_STEER" not in current.text,
+                       "Esc 恢复两类队列到编辑器")
+            assert len(server.requests) == before_abort, "Esc must not deliver queued messages"
+            last_used[0] = len(server.requests) + 2 + (len("Tool execution cancelled.") + 3) // 4
+            send(b"\x7f" * len("RESTORE_STEER\n\nRESTORE_FOLLOW\n\ndraft"))
+
             # 同 Pi：输入 /model 参数时实时补全；第一下 Enter 补全，第二下执行。
             start = screen.mark()
             send(b"/model bet")
@@ -751,7 +807,7 @@ def main():
                 "echo SMOKE_BASH_MARKER", "echo SMOKE_EXCLUDED_MARKER"
             }, bash_entries
             assert {message["excludeFromContext"] for message in bash_entries} == {False, True}, bash_entries
-            print("PASS: 信任对话框、会话落盘与压缩、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复")
+            print("PASS: 信任对话框、会话落盘与压缩、忙时引导/后续队列送达与Esc取回、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复")
     finally:
         if process and process.poll() is None:
             process.kill()

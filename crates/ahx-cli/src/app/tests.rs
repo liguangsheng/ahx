@@ -167,7 +167,7 @@ async fn paste_and_multiline_input_never_submit() {
     assert_eq!(app.input.lines().join("\n"), "你好\n/quit");
     assert!(!app.should_quit);
     assert!(!app.busy);
-    app.handle_event(key(KeyCode::Enter, KeyModifiers::ALT))
+    app.handle_event(key(KeyCode::Enter, KeyModifiers::SHIFT))
         .await;
     assert_eq!(app.input.lines().len(), 3);
 }

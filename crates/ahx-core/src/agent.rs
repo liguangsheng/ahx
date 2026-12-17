@@ -1,5 +1,5 @@
 use crate::{
-    AgentConfig, AgentEvent, AssistantMessage, CompletionRequest, ContextUsage, Entry,
+    AgentConfig, AgentEvent, AgentQueue, AssistantMessage, CompletionRequest, ContextUsage, Entry,
     EntryPayload, Message, Model, ModelError, SessionId, StopReason, StreamDelta, SystemMessage,
     ThinkingLevel, ToolCall, ToolContext, ToolError, ToolRegistry, ToolResultMessage,
     TurnEndReason, TurnResult, Usage, UserMessage, estimate_entries_tokens, new_entry_id,
@@ -42,6 +42,7 @@ pub struct Agent {
     entries: Vec<Entry>,
     last_entry_id: Option<String>,
     entry_sink: Option<EntrySink>,
+    queue: AgentQueue,
 }
 
 impl Agent {
@@ -65,6 +66,7 @@ impl Agent {
             entries: Vec::new(),
             last_entry_id: None,
             entry_sink: None,
+            queue: AgentQueue::default(),
         }
     }
 
@@ -108,6 +110,7 @@ impl Agent {
 
     /// 同 `restore`，并沿用会话文件里的 id。
     pub fn replace_session(&mut self, session_id: SessionId, entries: Vec<Entry>) {
+        self.queue.clear();
         if let Some(system) = entries.iter().rev().find_map(|entry| match &entry.payload {
             EntryPayload::Compaction(compaction) => compaction
                 .system_message
@@ -135,8 +138,21 @@ impl Agent {
         self.entry_sink = None;
     }
 
-    /// 清空当前会话的条目，保留模型和工具；调用方负责建立新的 header/recorder。
+    pub fn queue_handle(&self) -> AgentQueue {
+        self.queue.clone()
+    }
+
+    fn emit_queue_update(&self, emit: &mut impl FnMut(AgentEvent)) {
+        let snapshot = self.queue.snapshot();
+        emit(AgentEvent::QueueUpdated {
+            steering: snapshot.steering,
+            follow_up: snapshot.follow_up,
+        });
+    }
+
+    /// 新会话保留模型和工具，清除消息与待发队列。
     pub fn start_new_session(&mut self, session_id: SessionId) {
+        self.queue.clear();
         self.session_id = session_id;
         self.entries.clear();
         self.last_entry_id = None;
@@ -472,6 +488,7 @@ impl Agent {
     }
 
     pub fn clear_history(&mut self) {
+        self.queue.clear();
         self.entries.clear();
         self.last_entry_id = None;
         self.session_id = SessionId::new_v4();
@@ -488,10 +505,37 @@ impl Agent {
             crate::context::context_usage(&self.entries, self.model.context_window());
     }
 
+    pub async fn run_queued(
+        &mut self,
+        cancellation: CancellationToken,
+        mut emit: impl FnMut(AgentEvent) + Send,
+    ) -> Option<TurnResult> {
+        if cancellation.is_cancelled() {
+            return None;
+        }
+        let (input, skip_initial_steering) = if let Some(message) = self.queue.pop_steering() {
+            (message, true)
+        } else {
+            (self.queue.pop_follow_up()?, false)
+        };
+        self.emit_queue_update(&mut emit);
+        Some(self.run_prompt(&input, skip_initial_steering, cancellation, emit).await)
+    }
+
     /// 追加所有完成的消息；取消只停止等待，不回滚日志或工具副作用。
     pub async fn run_turn(
         &mut self,
         input: &str,
+        cancellation: CancellationToken,
+        emit: impl FnMut(AgentEvent) + Send,
+    ) -> TurnResult {
+        self.run_prompt(input, false, cancellation, emit).await
+    }
+
+    async fn run_prompt(
+        &mut self,
+        input: &str,
+        mut skip_initial_steering: bool,
         cancellation: CancellationToken,
         mut emit: impl FnMut(AgentEvent) + Send,
     ) -> TurnResult {
@@ -536,7 +580,23 @@ impl Agent {
 
         'agent_run: loop {
             let mut usage = Usage::default();
-            for round in 0..=self.config.max_tool_rounds {
+            let mut round = 0;
+            let mut pending_input = None;
+            loop {
+                let queued_input = pending_input.take().or_else(|| {
+                    if skip_initial_steering || cancellation.is_cancelled() {
+                        None
+                    } else {
+                        self.queue.pop_steering()
+                    }
+                });
+                skip_initial_steering = false;
+                if let Some(input) = queued_input {
+                    self.emit_queue_update(&mut emit);
+                    self.append_message(Message::User(UserMessage { content: input }), &mut emit);
+                    overflow_recovery_attempted = false;
+                    round = 0;
+                }
                 let mut retry_attempt = 0;
                 let mut message = loop {
                     emit(AgentEvent::AssistantStarted);
@@ -830,6 +890,29 @@ impl Agent {
                     return finish_run(text, usage, round + 1, TurnEndReason::Length, &mut emit);
                 }
                 if calls.is_empty() {
+                    if !cancellation.is_cancelled() && !self.queue.snapshot().steering.is_empty() {
+                        if crate::compaction::should_compact(
+                            self.context_usage.used_tokens,
+                            self.model.context_window(),
+                            self.config.compaction,
+                        ) {
+                            let _ = self
+                                .compact_with_reason(
+                                    crate::CompactionReason::Threshold,
+                                    None,
+                                    false,
+                                    cancellation.clone(),
+                                    &mut emit,
+                                )
+                                .await;
+                        }
+                        if !cancellation.is_cancelled() {
+                            pending_input = self.queue.pop_steering();
+                            if pending_input.is_some() {
+                                continue;
+                            }
+                        }
+                    }
                     let should_compact = (overflow
                         || crate::compaction::should_compact(
                             self.context_usage.used_tokens,
@@ -842,7 +925,7 @@ impl Agent {
                         )
                         .is_some();
                     if should_compact {
-                        let completed_turn =
+                        let completed_run =
                             finish_run(text, usage, round + 1, TurnEndReason::Completed, &mut emit);
                         let reason = if overflow {
                             crate::CompactionReason::Overflow
@@ -858,7 +941,7 @@ impl Agent {
                                 &mut emit,
                             )
                             .await;
-                        return completed_turn;
+                        return completed_run;
                     }
                     return finish_run(text, usage, round + 1, TurnEndReason::Completed, &mut emit);
                 }
@@ -962,8 +1045,8 @@ impl Agent {
                         )
                         .await;
                 }
+                round += 1;
             }
-            unreachable!("the final model request handles the round limit")
         }
     }
 
@@ -990,6 +1073,7 @@ impl Agent {
         });
         let started = Instant::now();
         let (progress_tx, mut progress_rx) = mpsc::unbounded_channel();
+        let mut queue_updates = self.queue.subscribe();
         let context = ToolContext::with_runtime(
             self.session_id,
             self.config.working_dir.clone(),
@@ -1033,6 +1117,9 @@ impl Agent {
                     }
                     emit_tool_updates(call, &mut progress_rx, emit);
                     break None;
+                }
+                _ = queue_updates.changed() => {
+                    self.emit_queue_update(emit);
                 }
                 Some(partial_result) = progress_rx.recv() => {
                     emit(AgentEvent::ToolCallUpdated {

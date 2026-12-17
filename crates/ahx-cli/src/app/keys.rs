@@ -63,13 +63,26 @@ impl App {
             }
             return;
         }
+        let input_text = self.input_command();
+        if key.code == KeyCode::Up && key.modifiers.contains(KeyModifiers::ALT) {
+            let restored = self.restore_queued_messages();
+            self.notify(if restored == 0 {
+                "No queued messages to restore".to_owned()
+            } else {
+                format!(
+                    "Restored {restored} queued message{} to editor",
+                    if restored > 1 { "s" } else { "" }
+                )
+            });
+            return;
+        }
         if self.completion_key(key) {
             return;
         }
         match key.code {
             KeyCode::F(1) => self.open_help(),
-            KeyCode::Esc if self.bash_running() => self.cancel_bash(),
             KeyCode::Esc if self.busy => self.cancel_turn().await,
+            KeyCode::Esc if self.bash_running() => self.cancel_bash(),
             KeyCode::Esc => self.open_help(),
             KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
             KeyCode::Char('t') if ctrl => self.toggle_thinking(),
@@ -91,21 +104,33 @@ impl App {
             KeyCode::PageDown => self
                 .scroll
                 .down(self.scroll.viewport.saturating_sub(2).max(1)),
-            KeyCode::Enter
-                if key
-                    .modifiers
-                    .intersects(KeyModifiers::SHIFT | KeyModifiers::ALT) =>
-            {
+            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.input.insert_newline();
                 self.completion = None;
+            }
+            KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
+                if self.busy {
+                    self.queue_input(true);
+                } else {
+                    self.submit_input().await;
+                }
             }
             KeyCode::Char('j') if ctrl => {
                 self.input.insert_newline();
                 self.completion = None;
             }
             // 忙时仍允许 `!` / `!!`：Pi 会把它排到本轮结束后再写进日志。
-            KeyCode::Enter if self.busy && !self.input_command().starts_with('!') => {
-                self.notify("请求进行中")
+            KeyCode::Enter
+                if self.busy && !input_text.starts_with('!') && !input_text.starts_with('/') =>
+            {
+                self.queue_input(false);
+            }
+            KeyCode::Enter
+                if self.busy
+                    && input_text.starts_with('/')
+                    && input_text.split_whitespace().next() != Some("/compact") =>
+            {
+                self.notify("请求进行中");
             }
             KeyCode::Enter => self.submit_input().await,
             // 同 Pi：Tab 在命令里打开补全，否则照常输入。
