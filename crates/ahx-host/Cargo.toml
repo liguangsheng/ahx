@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 ahx-core.workspace = true
 ahx-openai.workspace = true
+ahx-anthropic.workspace = true
 ahx-shell.workspace = true
 ahx-workspace.workspace = true
 anyhow.workspace = true

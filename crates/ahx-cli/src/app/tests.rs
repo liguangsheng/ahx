@@ -379,7 +379,7 @@ async fn fuzzy_term_opens_filtered_picker_and_enter_switches() {
 }
 
 #[tokio::test]
-async fn picker_arrows_wrap_and_unsupported_model_keeps_it_open() {
+async fn picker_arrows_wrap_and_switch_supported_anthropic_model() {
     let mut app = model_app().await;
     submit(&mut app, "/model").await;
     // 空查询：默认模型 glm 排第一。
@@ -403,14 +403,9 @@ async fn picker_arrows_wrap_and_unsupported_model_keeps_it_open() {
 
     app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
         .await;
-    assert!(app.picker.is_some(), "协议不支持时保持打开");
-    assert!(app.toast.as_ref().unwrap().0.contains("anthropic-messages"));
-    assert_eq!(app.model, "test-model");
-
-    app.handle_event(key(KeyCode::Esc, KeyModifiers::NONE))
-        .await;
-    assert!(app.picker.is_none());
-    assert_eq!(app.agent.lock().await.model_name(), "test-model");
+    assert!(app.picker.is_none(), "支持的 Anthropic adapter 可以切换");
+    assert_eq!(app.model, "Claude Opus 5.5");
+    assert_eq!(app.agent.lock().await.model_name(), "Claude Opus 5.5");
 }
 
 #[tokio::test]
@@ -460,21 +455,33 @@ async fn ctrl_l_opens_the_model_picker_like_pi() {
 async fn ctrl_p_cycles_usable_models_and_keeps_one_marker() {
     let mut app = model_app().await;
     let ctrl = KeyModifiers::CONTROL;
+    let first = app.catalog.cycle(None, true).unwrap();
+    let second = app.catalog.cycle(Some(first), true).unwrap();
+    let third = app.catalog.cycle(Some(second), true).unwrap();
+    let previous = app.catalog.cycle(Some(first), false).unwrap();
+    let expected = [first, second, third, second, first];
+    let names: Vec<_> = expected
+        .iter()
+        .map(|&index| app.catalog.entries()[index].name.clone())
+        .collect();
+    let previous_name = app.catalog.entries()[previous].name.clone();
+    let inputs = [
+        (KeyCode::Char('p'), ctrl),
+        (KeyCode::Char('p'), ctrl),
+        (KeyCode::Char('p'), ctrl),
+        (KeyCode::Char('p'), ctrl | KeyModifiers::SHIFT),
+        (KeyCode::Char('P'), ctrl),
+    ];
     let mut press = async |code, modifiers| {
         app.handle_event(key(code, modifiers)).await;
         app.model.clone()
     };
-    // 启动模型不在目录里：下一个取第一个可用模型；不可用的 opus 被跳过。
-    assert_eq!(press(KeyCode::Char('p'), ctrl).await, "GLM 5.3 Flash");
-    assert_eq!(press(KeyCode::Char('p'), ctrl).await, "GLM-5.4");
-    assert_eq!(press(KeyCode::Char('p'), ctrl).await, "GLM 5.3 Flash");
-    // kitty 协议下 Shift-Ctrl-P 可能报成 SHIFT 修饰或大写字母；Alt-P 是备用键。
-    let shift = ctrl | KeyModifiers::SHIFT;
-    assert_eq!(press(KeyCode::Char('p'), shift).await, "GLM-5.4");
-    assert_eq!(press(KeyCode::Char('P'), ctrl).await, "GLM 5.3 Flash");
+    for ((code, modifiers), expected) in inputs.into_iter().zip(names) {
+        assert_eq!(press(code, modifiers).await, expected);
+    }
     assert_eq!(
         press(KeyCode::Char('p'), KeyModifiers::ALT).await,
-        "GLM-5.4"
+        previous_name
     );
 
     let markers: Vec<_> = app
@@ -483,7 +490,7 @@ async fn ctrl_p_cycles_usable_models_and_keeps_one_marker() {
         .filter(|line| line.label == "MODEL")
         .collect();
     assert_eq!(markers.len(), 1, "连续切换只更新同一张卡片");
-    assert_eq!(markers[0].text, "GLM-5.4 · compat");
+    assert_eq!(markers[0].text, "Claude Opus 5.5 · messages");
     assert!(
         app.input.lines().concat().is_empty(),
         "快捷键不应写进输入框"
@@ -510,10 +517,11 @@ fn labels(app: &App) -> Vec<String> {
 async fn typing_a_model_argument_filters_live_and_tab_completes() {
     let mut app = model_app().await;
     type_text(&mut app, "/model 5").await;
-    // 三个都命中 "5"；不可用的 opus 沉底。
-    let all = labels(&app);
+    // 三个模型都命中 "5"，Anthropic 模型现在可运行。
+    let mut all = labels(&app);
     assert_eq!(all.len(), 3);
-    assert_eq!(all[2], "claude-opus-5-5");
+    all.sort();
+    assert_eq!(all, ["claude-opus-5-5", "glm-5.3-flash", "glm-5.4"]);
 
     type_text(&mut app, "4").await;
     assert_eq!(labels(&app), ["glm-5.4"]);

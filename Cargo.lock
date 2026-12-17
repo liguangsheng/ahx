@@ -34,6 +34,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahx-anthropic"
+version = "0.1.0"
+dependencies = [
+ "ahx-core",
+ "eventsource-stream",
+ "futures",
+ "httpdate",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ahx-core"
 version = "0.1.0"
 dependencies = [
@@ -50,6 +64,7 @@ dependencies = [
 name = "ahx-host"
 version = "0.1.0"
 dependencies = [
+ "ahx-anthropic",
  "ahx-core",
  "ahx-openai",
  "ahx-shell",

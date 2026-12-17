@@ -1,0 +1,189 @@
+use crate::AnthropicConfig;
+use ahx_core::{CompletionRequest, Message, ThinkingLevel};
+use serde_json::{Value, json};
+
+pub(crate) fn body(config: &AnthropicConfig, request: CompletionRequest<'_>) -> Value {
+    let mut messages = Vec::new();
+    let mut index = 0;
+
+    while index < request.messages.len() {
+        match &request.messages[index] {
+            Message::User(user) if !user.content.trim().is_empty() => {
+                messages.push(json!({"role":"user", "content":user.content}));
+            }
+            Message::Assistant(assistant) => {
+                let content = assistant_content(assistant);
+                if !content.is_empty() {
+                    messages.push(json!({"role":"assistant", "content":content}));
+                }
+            }
+            Message::ToolResult(_) => {
+                let mut content = Vec::new();
+                while let Some(Message::ToolResult(result)) = request.messages.get(index) {
+                    content.push(json!({
+                        "type":"tool_result",
+                        "tool_use_id":result.tool_call_id,
+                        "content":result.content,
+                        "is_error":result.is_error
+                    }));
+                    index += 1;
+                }
+                messages.push(json!({"role":"user", "content":content}));
+                continue;
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+
+    let max_tokens = request
+        .max_output_tokens
+        .unwrap_or(config.max_tokens)
+        .min(config.max_tokens);
+    let mut body = json!({
+        "model":config.model,
+        "messages":messages,
+        "max_tokens":max_tokens,
+        "stream":true,
+    });
+    if !request.system_prompt.is_empty() {
+        body["system"] = json!([{
+            "type":"text",
+            "text":request.system_prompt,
+            "cache_control":{"type":"ephemeral"}
+        }]);
+    }
+
+    if let Some(last) = body["messages"]
+        .as_array_mut()
+        .and_then(|messages| messages.last_mut())
+        && last["role"] == "user"
+    {
+        if let Some(content) = last["content"].as_array_mut() {
+            if let Some(block) = content.last_mut() {
+                block["cache_control"] = json!({"type":"ephemeral"});
+            }
+        } else if let Some(text) = last["content"].as_str().map(str::to_owned) {
+            last["content"] = json!([{
+                "type":"text",
+                "text":text,
+                "cache_control":{"type":"ephemeral"}
+            }]);
+        }
+    }
+
+    if !request.tools.is_empty() {
+        let mut tools = request
+            .tools
+            .iter()
+            .map(|tool| {
+                json!({
+                    "name":tool.name,
+                    "description":tool.description,
+                    "eager_input_streaming":true,
+                    "input_schema":legacy_input_schema(&tool.parameters),
+                })
+            })
+            .collect::<Vec<_>>();
+        if let Some(last) = tools.last_mut() {
+            last["cache_control"] = json!({"type":"ephemeral"});
+        }
+        body["tools"] = Value::Array(tools);
+    }
+
+    if config.thinking.reasoning {
+        if request.thinking_level == ThinkingLevel::Off {
+            body["thinking"] = json!({"type":"disabled"});
+        } else {
+            let budget = thinking_budget(config, request.thinking_level)
+                .min(max_tokens.saturating_sub(1024));
+            if budget >= 1024 {
+                body["thinking"] = json!({
+                    "type":"enabled",
+                    "budget_tokens":budget,
+                    "display":"summarized"
+                });
+            }
+        }
+    }
+
+    let thinking_enabled = body["thinking"]["type"] == "enabled";
+    if !thinking_enabled && let Some(temperature) = request.temperature {
+        body["temperature"] = json!(temperature);
+    }
+
+    body
+}
+
+fn thinking_budget(config: &AnthropicConfig, level: ThinkingLevel) -> u64 {
+    if let Some(value) = config.thinking.provider_value(level)
+        && let Ok(budget) = value.parse::<u64>()
+    {
+        return budget;
+    }
+    match level {
+        ThinkingLevel::Minimal => 1024,
+        ThinkingLevel::Low => 2048,
+        ThinkingLevel::Medium => 8192,
+        ThinkingLevel::High | ThinkingLevel::XHigh | ThinkingLevel::Max => 16_384,
+        ThinkingLevel::Off => 0,
+    }
+}
+
+pub(crate) fn legacy_input_schema(parameters: &Value) -> Value {
+    let mut schema = json!({
+        "type":"object",
+        "properties":parameters.get("properties").filter(|value| value.is_object()).cloned().unwrap_or_else(|| json!({})),
+        "required":parameters.get("required").filter(|value| value.is_array()).cloned().unwrap_or_else(|| json!([])),
+    });
+    for key in ["additionalProperties", "$schema", "$defs", "definitions"] {
+        if let Some(value) = parameters.get(key) {
+            schema[key] = value.clone();
+        }
+    }
+    schema
+}
+
+fn assistant_content(message: &ahx_core::AssistantMessage) -> Vec<Value> {
+    message
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ahx_core::ContentBlock::Text { text } if !text.trim().is_empty() => {
+                Some(json!({"type":"text", "text":text}))
+            }
+            ahx_core::ContentBlock::Thinking {
+                thinking,
+                thinking_signature,
+                redacted,
+            } => {
+                if *redacted {
+                    Some(json!({
+                        "type":"redacted_thinking",
+                        "data":thinking_signature.as_deref().unwrap_or_default()
+                    }))
+                } else if let Some(signature) = thinking_signature
+                    .as_deref()
+                    .filter(|value| !value.trim().is_empty())
+                {
+                    Some(json!({
+                        "type":"thinking",
+                        "thinking":thinking,
+                        "signature":signature
+                    }))
+                } else if !thinking.trim().is_empty() {
+                    Some(json!({"type":"text", "text":thinking}))
+                } else {
+                    None
+                }
+            }
+            ahx_core::ContentBlock::ToolCall(call) => Some(json!({
+                "type":"tool_use",
+                "id":call.id,
+                "name":call.name,
+                "input":call.arguments
+            })),
+            _ => None,
+        })
+        .collect()
+}

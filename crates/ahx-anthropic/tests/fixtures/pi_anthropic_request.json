@@ -1,0 +1,32 @@
+{
+  "request": {
+    "model": "claude-fixture",
+    "messages": [
+      {"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}}]}
+    ],
+    "max_tokens": 4096,
+    "stream": true,
+    "system": [{"type":"text","text":"You are concise.","cache_control":{"type":"ephemeral"}}],
+    "tools": [{
+      "name":"read",
+      "description":"Read a file",
+      "eager_input_streaming":true,
+      "input_schema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]},
+      "cache_control":{"type":"ephemeral"}
+    }],
+    "thinking":{"type":"enabled","budget_tokens":3072,"display":"summarized"}
+  },
+  "response": {
+    "api":"anthropic-messages",
+    "provider":"anthropic",
+    "model":"claude-fixture",
+    "content":[
+      {"type":"text","text":"hello"},
+      {"type":"thinking","thinking":"consider carefully","thinkingSignature":"sig-fixture"},
+      {"type":"thinking","thinking":"[Reasoning redacted]","thinkingSignature":"opaque-fixture","redacted":true},
+      {"type":"toolCall","id":"toolu_123","name":"read","arguments":{"path":"README.md"}}
+    ],
+    "usage":{"input":5,"output":7,"cacheRead":2,"cacheWrite":1,"totalTokens":15},
+    "stopReason":"toolUse"
+  }
+}

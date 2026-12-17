@@ -13,8 +13,9 @@ use std::{
 
 const DEFAULT_MODEL: &str = "gpt-4o-mini";
 const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
-// 只有这一种协议有 adapter。其余协议可以登记，但不能发请求。
-const SUPPORTED_API: &str = "openai-completions";
+const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
+const OPENAI_API: &str = "openai-completions";
+const ANTHROPIC_API: &str = "anthropic-messages";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -280,13 +281,16 @@ impl Settings {
             .api
             .clone()
             .or(provider_settings.api.clone())
-            .unwrap_or_else(|| SUPPORTED_API.into());
+            .unwrap_or_else(|| OPENAI_API.into());
         let base_url = overrides
             .base_url
             .or(model_settings.base_url.clone())
             .or(provider_settings.base_url.clone())
             .or_else(|| self.base_url.clone())
-            .unwrap_or_else(|| DEFAULT_BASE_URL.into());
+            .unwrap_or_else(|| match api.as_str() {
+                ANTHROPIC_API => DEFAULT_ANTHROPIC_BASE_URL.into(),
+                _ => DEFAULT_BASE_URL.into(),
+            });
         let api_key_env = overrides
             .api_key_env
             .or(model_settings.api_key_env.clone())
@@ -404,7 +408,7 @@ impl Config {
         if let Some(problem) = &self.thinking_problem {
             bail!("模型 {} 的 thinking 格式不可用：{problem}", self.model_name);
         }
-        if self.api != SUPPORTED_API {
+        if !matches!(self.api.as_str(), OPENAI_API | ANTHROPIC_API) {
             bail!("{} 协议未支持", self.api);
         }
         Ok(())
@@ -886,7 +890,26 @@ mod tests {
         assert_eq!(config.model, "gpt-6.3-astra");
     }
     #[test]
-    fn unsupported_protocol_is_listed_but_not_runnable() {
+    fn anthropic_models_default_to_the_official_messages_endpoint() {
+        let settings: Settings = toml::from_str(
+            r#"
+            default_provider = "anthropic"
+            default_model = "claude"
+            [providers.anthropic]
+            api = "anthropic-messages"
+            api_key = "key"
+            [models.claude]
+            model = "claude-fixture"
+            "#,
+        )
+        .unwrap();
+        let config = settings.resolve(Overrides::default()).unwrap();
+        assert_eq!(config.base_url, "https://api.anthropic.com");
+        assert!(config.ensure_supported_api().is_ok());
+    }
+
+    #[test]
+    fn anthropic_and_completions_are_supported_but_other_protocols_are_not() {
         let settings: Settings = toml::from_str(
             r#"
             default_provider = "messages"
@@ -905,7 +928,8 @@ mod tests {
         .unwrap();
         let listed = settings.resolve(Overrides::default()).unwrap();
         assert_eq!(listed.api, "anthropic-messages");
-        assert!(listed.ensure_supported_api().is_err());
+        assert!(listed.ensure_supported_api().is_ok());
+        assert_eq!(listed.base_url, "http://gateway");
 
         let compat = settings
             .resolve(Overrides {
@@ -915,6 +939,16 @@ mod tests {
             })
             .unwrap();
         assert!(compat.ensure_supported_api().is_ok());
+        let responses = settings
+            .resolve(Overrides {
+                provider: Some("compat".into()),
+                model: Some("glm-5.4".into()),
+                ..Overrides::default()
+            })
+            .unwrap();
+        let mut responses = responses;
+        responses.api = "openai-responses".into();
+        assert!(responses.ensure_supported_api().is_err());
         assert!(
             Settings::default()
                 .resolve(Overrides::default())

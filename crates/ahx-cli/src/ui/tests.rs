@@ -33,9 +33,10 @@ async fn completion_menu_sits_above_the_composer() {
         app.handle_event(Event::Key(key)).await;
     }
     let text = squash(&render(&mut app, 80, 24));
-    // 默认模型在最前并被选中；不可用的标注原因分类。
+    // 默认模型在最前并被选中；Anthropic adapter 可用并显示协议。
     assert!(text.contains("›glm-5.4compat·默认"), "{text}");
-    assert!(text.contains("claude-opus-5-5messages·不可用"), "{text}");
+    assert!(text.contains("claude-opus-5-5messages"), "{text}");
+    assert!(!text.contains("不可用"), "{text}");
     for (width, height) in [(1, 1), (40, 12), (120, 36)] {
         let _ = render(&mut app, width, height);
     }
@@ -46,7 +47,7 @@ async fn completion_menu_sits_above_the_composer() {
 }
 
 #[tokio::test]
-async fn model_picker_marks_current_selected_and_unsupported_at_any_size() {
+async fn model_picker_marks_current_selected_and_supported_at_any_size() {
     for (width, height) in [(1, 1), (40, 12), (80, 24), (120, 36)] {
         let mut app = picker_app("", 2).await;
         let text = squash(&render(&mut app, width, height));
@@ -55,15 +56,12 @@ async fn model_picker_marks_current_selected_and_unsupported_at_any_size() {
             assert!(text.contains("3/3"), "{text}");
             assert!(text.contains("✓glm-5.4·glm[compat]·默认"), "{text}");
             assert!(text.contains("glm-5.3-flash·flash[compat]"), "{text}");
+            assert!(text.contains("›claude-opus-5-5·opus[messages]"), "{text}");
             assert!(
-                text.contains("›claude-opus-5-5·opus[messages]·不可用"),
+                text.contains("ClaudeOpus5.5·messages·anthropic-messages"),
                 "{text}"
             );
-            // 原因在详情行完整显示，不在行尾被截断。
-            assert!(
-                text.contains("ClaudeOpus5.5·anthropic-messages协议未支持"),
-                "{text}"
-            );
+            assert!(!text.contains("不可用"), "{text}");
         }
     }
     let mut usable = picker_app("", 0).await;

@@ -4,6 +4,7 @@ use crate::{
     config::{Config, Overrides, Settings},
     fuzzy,
 };
+use ahx_anthropic::{Anthropic, AnthropicConfig};
 use ahx_core::{
     AssistantMessage, CompletionRequest, DeltaSink, Model, ModelError, TextSink, ThinkingLevel,
     ThinkingSettings, async_trait,
@@ -128,26 +129,50 @@ impl Model for ConnectedModel {
 /// 启动和切换共用同一条连接路径，两边行为一致；adapter 类型保持在宿主内部。
 pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
     config.ensure_supported_api()?;
-    let model = OpenAiCompatible::new(OpenAiConfig {
-        base_url: config.base_url.clone(),
-        api_key: config.resolve_api_key(),
-        model: config.model.clone(),
-        provider: Some(config.provider.clone()),
-        display_name: Some(config.model_name.clone()),
-        thinking: config.thinking.clone(),
-        context_window: config.context_window,
-        max_tokens: config.max_tokens,
-        idle_timeout: Duration::from_secs(config.timeout_seconds),
-        stream: true,
-    })
-    .with_context(|| {
-        format!(
-            "初始化模型 {} / {} 失败",
-            config.provider_name, config.model_name
-        )
-    })?;
+    let model: Box<dyn Model> = match config.api.as_str() {
+        "openai-completions" => Box::new(
+            OpenAiCompatible::new(OpenAiConfig {
+                base_url: config.base_url.clone(),
+                api_key: config.resolve_api_key(),
+                model: config.model.clone(),
+                provider: Some(config.provider.clone()),
+                display_name: Some(config.model_name.clone()),
+                thinking: config.thinking.clone(),
+                context_window: config.context_window,
+                max_tokens: config.max_tokens,
+                idle_timeout: Duration::from_secs(config.timeout_seconds),
+                stream: true,
+            })
+            .with_context(|| {
+                format!(
+                    "初始化模型 {} / {} 失败",
+                    config.provider_name, config.model_name
+                )
+            })?,
+        ),
+        "anthropic-messages" => Box::new(
+            Anthropic::new(AnthropicConfig {
+                base_url: config.base_url.clone(),
+                api_key: config.resolve_api_key(),
+                provider: config.provider.clone(),
+                model: config.model.clone(),
+                display_name: Some(config.model_name.clone()),
+                context_window: config.context_window,
+                max_tokens: config.max_tokens,
+                idle_timeout: Duration::from_secs(config.timeout_seconds),
+                thinking: config.thinking.clone(),
+            })
+            .with_context(|| {
+                format!(
+                    "初始化模型 {} / {} 失败",
+                    config.provider_name, config.model_name
+                )
+            })?,
+        ),
+        _ => bail!("{} 协议未支持", config.api),
+    };
     Ok(ConnectedModel {
-        model: Box::new(model),
+        model,
         api: config.api.clone(),
         provider: config.provider.clone(),
         model_id: config.model.clone(),
@@ -243,9 +268,16 @@ impl Catalog {
             query,
             self.entries.iter().map(|entry| entry.search.as_str()),
         );
-        // 不可用的沉底：第一行尽量是能直接 Enter 的最佳匹配。
-        scored
-            .sort_by_key(|&(index, score)| (self.entries[index].problem.is_some(), Reverse(score)));
+        // 没有 adapter 的模型保留在列表底部，选中时不会发起切换。
+        scored.sort_by_key(|&(index, score)| {
+            (
+                !matches!(
+                    self.entries[index].api.as_str(),
+                    "openai-completions" | "anthropic-messages"
+                ),
+                Reverse(score),
+            )
+        });
         let mut order: Vec<usize> = scored.into_iter().map(|(index, _)| index).collect();
         // 输入 "default" 的前缀时默认模型置顶，同 Pi。
         if let Some(default) = self.default
@@ -331,18 +363,14 @@ mod tests {
     }
 
     #[test]
-    fn entries_are_grouped_by_provider_and_flag_unsupported_protocols() {
+    fn entries_are_grouped_by_provider_and_supported_adapters_are_runnable() {
         let catalog = catalog();
         let all: Vec<usize> = (0..catalog.entries().len()).collect();
         assert_eq!(aliases(&catalog, &all), ["flash", "glm", "opus"]);
         assert!(catalog.entries()[0].problem.is_none());
         let opus = &catalog.entries()[2];
-        assert!(
-            opus.problem
-                .as_deref()
-                .unwrap()
-                .contains("anthropic-messages")
-        );
+        assert!(opus.problem.is_none());
+        assert_eq!(opus.api, "anthropic-messages");
     }
 
     #[test]
@@ -385,17 +413,20 @@ mod tests {
     }
 
     #[test]
-    fn unusable_models_sink_and_default_prefix_lifts_the_default() {
+    fn model_filter_keeps_supported_models_and_default_prefix_lifts_the_default() {
         let catalog = catalog();
-        let all = aliases(&catalog, &catalog.filter("5", None));
+        let all = catalog.filter("5", None);
         assert_eq!(all.len(), 3);
-        assert_eq!(all.last().map(String::as_str), Some("opus"));
+        assert!(
+            all.iter()
+                .all(|index| catalog.entries()[*index].problem.is_none())
+        );
         assert_eq!(aliases(&catalog, &catalog.filter("DE", None))[0], "glm");
         assert!(catalog.is_default(1) && !catalog.is_default(0));
     }
 
     #[test]
-    fn connect_uses_model_settings_and_rejects_unsupported_protocols() {
+    fn host_selects_openai_and_anthropic_adapters() {
         let catalog = catalog();
         let flash = catalog.connect(0).unwrap();
         assert_eq!(flash.name, "GLM 5.3 Flash");
@@ -407,20 +438,22 @@ mod tests {
             flash.missing_key.as_deref(),
             Some("AHX_TEST_KEY_THAT_IS_NEVER_SET")
         );
-        let error = catalog.connect(2).err().unwrap().to_string();
-        assert!(error.contains("anthropic-messages"), "{error}");
+        let opus = catalog.connect(2).unwrap();
+        assert_eq!(opus.model.api(), Some("anthropic-messages"));
+        assert_eq!(opus.model.provider(), Some("messages"));
+        assert_eq!(opus.model.model_id(), Some("claude-opus-5-5"));
         assert!(Catalog::default().entries().is_empty());
     }
 
     #[test]
     fn cycling_wraps_over_usable_models_only() {
         let catalog = catalog();
-        // 目录：flash(0)、glm(1)、opus(2，不可用)。
+        // 目录：flash(0)、glm(1)、opus(2)，均可运行。
         assert_eq!(catalog.cycle(Some(0), true), Some(1));
-        assert_eq!(catalog.cycle(Some(1), true), Some(0));
-        assert_eq!(catalog.cycle(Some(0), false), Some(1));
+        assert_eq!(catalog.cycle(Some(1), true), Some(2));
+        assert_eq!(catalog.cycle(Some(0), false), Some(2));
         assert_eq!(catalog.cycle(None, true), Some(0));
-        assert_eq!(catalog.cycle(None, false), Some(1));
+        assert_eq!(catalog.cycle(None, false), Some(2));
 
         let single = Catalog::new(
             toml::from_str("[models.only]\nmodel = \"only-id\"").unwrap(),

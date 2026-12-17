@@ -1,0 +1,26 @@
+{
+  "request": {
+    "model":"claude-fixture",
+    "messages":[
+      {"role":"user","content":"read README"},
+      {"role":"assistant","content":[
+        {"type":"thinking","thinking":"let me inspect","signature":"signature-1"},
+        {"type":"redacted_thinking","data":"opaque-payload"},
+        {"type":"tool_use","id":"toolu_1","name":"read","input":{"path":"README.md"}}
+      ]},
+      {"role":"user","content":[
+        {"type":"tool_result","tool_use_id":"toolu_1","content":"line one","is_error":false},
+        {"type":"tool_result","tool_use_id":"toolu_2","content":"missing","is_error":true}
+      ]},
+      {"role":"user","content":[{"type":"text","text":"summarize","cache_control":{"type":"ephemeral"}}]}
+    ],
+    "max_tokens":4096,
+    "stream":true,
+    "system":[{"type":"text","text":"You are concise.","cache_control":{"type":"ephemeral"}}],
+    "tools":[
+      {"name":"read","description":"Read a file","eager_input_streaming":true,"input_schema":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}},
+      {"name":"grep","description":"Search text","eager_input_streaming":true,"input_schema":{"type":"object","properties":{"pattern":{"type":"string"}},"required":["pattern"]},"cache_control":{"type":"ephemeral"}}
+    ],
+    "thinking":{"type":"enabled","budget_tokens":3072,"display":"summarized"}
+  }
+}
