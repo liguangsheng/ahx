@@ -28,6 +28,7 @@ fn normalize_session_name(name: String) -> String {
 }
 
 type EntrySink = Box<dyn Fn(&Entry) + Send + Sync>;
+type SystemPromptRenderer = Box<dyn Fn(&dyn Model) -> String + Send + Sync>;
 
 const TOOL_CANCEL_GRACE: Duration = Duration::from_secs(5);
 
@@ -37,6 +38,7 @@ pub struct Agent {
     config: AgentConfig,
     session_id: SessionId,
     system_prompt: String,
+    system_prompt_renderer: Option<SystemPromptRenderer>,
     thinking_level: ThinkingLevel,
     context_usage: ContextUsage,
     entries: Vec<Entry>,
@@ -62,6 +64,7 @@ impl Agent {
             config,
             session_id: uuid::Uuid::now_v7(),
             system_prompt,
+            system_prompt_renderer: None,
             thinking_level,
             context_usage,
             entries: Vec::new(),
@@ -70,6 +73,28 @@ impl Agent {
             entry_sink: None,
             queue: AgentQueue::default(),
         }
+    }
+
+    /// 宿主提供随模型更新的基础提示词；插件说明和追加段继续按原顺序拼接。
+    pub fn set_system_prompt_renderer(
+        &mut self,
+        renderer: impl Fn(&dyn Model) -> String + Send + Sync + 'static,
+    ) {
+        self.system_prompt_renderer = Some(Box::new(renderer));
+        self.refresh_system_prompt();
+    }
+
+    fn refresh_system_prompt(&mut self) {
+        let Some(renderer) = &self.system_prompt_renderer else {
+            return;
+        };
+        let base = renderer(self.model.as_ref());
+        self.system_prompt = std::iter::once(base.as_str())
+            .chain(self.tools.system_prompts().iter().map(String::as_str))
+            .chain(self.config.append_system_prompt.as_deref())
+            .filter(|part| !part.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
     }
 
     /// 挂上条目写入回调（会话落盘）；之后每条新条目都会交出去。
@@ -130,6 +155,7 @@ impl Agent {
         }) {
             self.thinking_level = self.model.thinking_settings().clamp(level);
         }
+        self.refresh_system_prompt();
         self.session_id = session_id;
         self.active_leaf_id = entries.last().map(|entry| entry.id.clone());
         self.last_entry_id = self.active_leaf_id.clone();
@@ -207,6 +233,7 @@ impl Agent {
         }) {
             self.thinking_level = self.model.thinking_settings().clamp(level);
         }
+        self.refresh_system_prompt();
         self.context_usage = crate::context::context_usage(&active, self.model.context_window());
         Ok(())
     }
@@ -491,6 +518,7 @@ impl Agent {
         max_tool_rounds: Option<usize>,
     ) {
         self.model = Box::new(model);
+        self.refresh_system_prompt();
         self.config.temperature = temperature;
         self.config.max_tool_rounds = max_tool_rounds;
         self.thinking_level = self.model.thinking_settings().clamp(self.thinking_level);

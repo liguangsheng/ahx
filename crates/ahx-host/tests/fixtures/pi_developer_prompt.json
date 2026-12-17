@@ -1,0 +1,39 @@
+{
+  "piVersion": "1.10.0",
+  "cases": [
+    {
+      "name": "named_model",
+      "tools": "",
+      "model": {
+        "id": "gpt-fixture",
+        "name": "Fixture Model",
+        "provider": "gateway"
+      },
+      "expected": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n(none)\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<model>\nYou are powered by the model Fixture Model (id: gpt-fixture, provider: gateway).\n</model>\n\n<cwd>\n<WS>\n</cwd>"
+    },
+    {
+      "name": "model_name_matches_id",
+      "tools": "",
+      "model": {
+        "id": "gpt-fixture",
+        "name": "gpt-fixture",
+        "provider": "gateway"
+      },
+      "expected": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n(none)\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<model>\nYou are powered by the model gpt-fixture (provider: gateway).\n</model>\n\n<cwd>\n<WS>\n</cwd>"
+    },
+    {
+      "name": "custom_prompt_keeps_model_and_context",
+      "system_prompt": "CUSTOM PREAMBLE",
+      "append_system_prompt": "CUSTOM APPEND",
+      "workspace_files": {
+        "AGENTS.md": "ROOT AGENTS\n"
+      },
+      "model": {
+        "id": "gpt-fixture",
+        "name": "Fixture Model",
+        "provider": "gateway"
+      },
+      "expected": "CUSTOM PREAMBLE\n\n<addendum>\nCUSTOM APPEND\n</addendum>\n\n<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path=\"<WS>/AGENTS.md\">\nROOT AGENTS\n\n</project_instructions>\n</project_context>\n\n<model>\nYou are powered by the model Fixture Model (id: gpt-fixture, provider: gateway).\n</model>\n\n<cwd>\n<WS>\n</cwd>"
+    }
+  ]
+}

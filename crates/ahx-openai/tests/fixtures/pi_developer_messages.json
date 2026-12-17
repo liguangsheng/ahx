@@ -1,0 +1,197 @@
+{
+  "piVersion": "1.10.0",
+  "cases": [
+    {
+      "name": "responses_reasoning",
+      "api": "openai-responses",
+      "reasoning": true,
+      "expected": [
+        {
+          "role": "developer",
+          "content": "System instruction."
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "responses_system_fallback",
+      "api": "openai-responses",
+      "reasoning": true,
+      "supportsDeveloperRole": false,
+      "expected": [
+        {
+          "role": "system",
+          "content": "System instruction."
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "responses_non_reasoning",
+      "api": "openai-responses",
+      "reasoning": false,
+      "supportsDeveloperRole": true,
+      "expected": [
+        {
+          "role": "system",
+          "content": "System instruction."
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "responses_thinking_off",
+      "api": "openai-responses",
+      "reasoning": true,
+      "thinking": "off",
+      "expected": [
+        {
+          "role": "developer",
+          "content": "System instruction."
+        },
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "completions_gateway",
+      "api": "openai-completions",
+      "reasoning": true,
+      "expected": [
+        {
+          "role": "system",
+          "content": "System instruction."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    {
+      "name": "completions_openai_provider",
+      "api": "openai-completions",
+      "reasoning": true,
+      "provider": "openai",
+      "expected": [
+        {
+          "role": "developer",
+          "content": "System instruction."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    {
+      "name": "completions_openai_url",
+      "api": "openai-completions",
+      "reasoning": true,
+      "baseUrl": "https://api.openai.com/v1",
+      "expected": [
+        {
+          "role": "developer",
+          "content": "System instruction."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    {
+      "name": "completions_explicit_developer",
+      "api": "openai-completions",
+      "reasoning": true,
+      "supportsDeveloperRole": true,
+      "expected": [
+        {
+          "role": "developer",
+          "content": "System instruction."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    {
+      "name": "completions_explicit_system",
+      "api": "openai-completions",
+      "reasoning": true,
+      "provider": "openai",
+      "supportsDeveloperRole": false,
+      "expected": [
+        {
+          "role": "system",
+          "content": "System instruction."
+        },
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    {
+      "name": "completions_empty_prompt",
+      "api": "openai-completions",
+      "reasoning": true,
+      "systemPrompt": "",
+      "expected": [
+        {
+          "role": "user",
+          "content": "hi"
+        }
+      ]
+    },
+    {
+      "name": "responses_empty_prompt",
+      "api": "openai-responses",
+      "reasoning": true,
+      "systemPrompt": "",
+      "expected": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "hi"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

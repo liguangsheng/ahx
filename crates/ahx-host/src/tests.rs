@@ -173,7 +173,36 @@ fn render_prompt_case(
                 .unwrap_or(false),
         )
         .unwrap();
+    let model = case.get("model").map(|model| {
+        let mut config = config(workspace);
+        config.model = model["id"].as_str().unwrap().into();
+        config.model_name = model["name"].as_str().unwrap().into();
+        config.provider = model["provider"].as_str().unwrap().into();
+        crate::models::connect(&config).unwrap()
+    });
     crate::prompt::render(&prompt, &registry, &cwd)
+        .render(model.as_ref().map(|model| model as &dyn ahx_core::Model))
+}
+
+#[test]
+fn developer_prompt_model_section_matches_pi_fixture() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../tests/fixtures/pi_developer_prompt.json")).unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let global = root.path().join("global");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&global).unwrap();
+        let actual = render_prompt_case(case, &workspace, &global)
+            .replace(&workspace.display().to_string(), "<WS>");
+        assert_eq!(
+            actual,
+            case["expected"].as_str().unwrap(),
+            "{}",
+            case["name"]
+        );
+    }
 }
 
 /// 期望值来自 Pi 1.9.0 的 system 消息（去掉 <docs>，路径归一化）。

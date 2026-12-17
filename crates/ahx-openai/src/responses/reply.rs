@@ -495,6 +495,7 @@ mod tests {
             context_window: 4096,
             max_tokens: 1024,
             idle_timeout: Duration::from_secs(1),
+            supports_developer_role: None,
             stream: true,
         }
     }

@@ -53,11 +53,7 @@ pub(super) fn body(
     request: &CompletionRequest<'_>,
 ) -> Result<Value, String> {
     let mut input = Vec::new();
-    let instruction_role = if config.thinking.reasoning {
-        "developer"
-    } else {
-        "system"
-    };
+    let instruction_role = config.instruction_role(true);
     if !request.system_prompt.is_empty() {
         input.push(json!({"role":instruction_role, "content":request.system_prompt}));
     }
@@ -257,6 +253,7 @@ mod tests {
             context_window: 4096,
             max_tokens: 1024,
             idle_timeout: std::time::Duration::from_secs(1),
+            supports_developer_role: None,
             stream: true,
         };
         let request = CompletionRequest {

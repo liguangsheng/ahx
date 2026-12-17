@@ -92,7 +92,18 @@ pub struct OpenAiConfig {
     /// 空闲超时：等响应头的最长时间，以及响应体相邻两次数据之间的最长间隔。
     /// 不限制总时长：只要数据还在来，长回复和推理模型就不会被切断。
     pub idle_timeout: Duration,
+    pub supports_developer_role: Option<bool>,
     pub stream: bool,
+}
+
+impl OpenAiConfig {
+    fn instruction_role(&self, default_support: bool) -> &'static str {
+        if self.thinking.reasoning && self.supports_developer_role.unwrap_or(default_support) {
+            "developer"
+        } else {
+            "system"
+        }
+    }
 }
 
 /// 请求出错时所处的阶段，用来说明是哪一种超时。
@@ -152,6 +163,10 @@ impl OpenAiCompatible {
                 request.messages,
                 &self.config.thinking,
                 request.thinking_level,
+                self.config.instruction_role(
+                    self.config.provider.as_deref() == Some("openai")
+                        || self.endpoint.host_str() == Some("api.openai.com"),
+                ),
             ),
         });
         if self.config.stream {
@@ -345,8 +360,12 @@ fn wire_messages(
     messages: &[Message],
     thinking: &ahx_core::ThinkingSettings,
     thinking_level: ahx_core::ThinkingLevel,
+    instruction_role: &str,
 ) -> Vec<Value> {
-    let mut wire = vec![json!({"role":"system", "content":system_prompt})];
+    let mut wire = Vec::new();
+    if !system_prompt.is_empty() {
+        wire.push(json!({"role":instruction_role, "content":system_prompt}));
+    }
     wire.extend(messages.iter().map(|message| match message {
         Message::User(UserMessage { content }) => json!({"role":"user", "content":content}),
         Message::CompactionSummary { summary, .. } => json!({
@@ -358,7 +377,7 @@ fn wire_messages(
         }
         // 系统提示词走请求的 system 字段，不会出现在 messages 里。
         Message::System(system) => {
-            json!({"role":"system", "content": system.content})
+            json!({"role":instruction_role, "content": system.content})
         }
         Message::Assistant(message) => {
             let text = message.text();
@@ -536,6 +555,54 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    fn completions_developer_messages_match_pi_fixture() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/pi_developer_messages.json"))
+                .unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            if case["api"] != "openai-completions" {
+                continue;
+            }
+            let model = OpenAiCompatible::new(OpenAiConfig {
+                base_url: case["baseUrl"]
+                    .as_str()
+                    .unwrap_or("http://gateway.invalid/v1")
+                    .into(),
+                api_key: None,
+                headers: Default::default(),
+                model: "gpt-fixture".into(),
+                provider: Some(case["provider"].as_str().unwrap_or("gateway").into()),
+                display_name: None,
+                thinking: ThinkingSettings {
+                    reasoning: case["reasoning"].as_bool().unwrap(),
+                    ..ThinkingSettings::default()
+                },
+                context_window: 4096,
+                max_tokens: 1024,
+                idle_timeout: Duration::from_secs(1),
+                supports_developer_role: case["supportsDeveloperRole"].as_bool(),
+                stream: true,
+            })
+            .unwrap();
+            let messages = [Message::User(UserMessage {
+                content: "hi".into(),
+            })];
+            let body = model.body(CompletionRequest {
+                system_prompt: case["systemPrompt"]
+                    .as_str()
+                    .unwrap_or("System instruction."),
+                messages: &messages,
+                tools: &[],
+                temperature: None,
+                thinking_level: ThinkingLevel::Off,
+                max_output_tokens: None,
+                session_id: None,
+            });
+            assert_eq!(body["messages"], case["expected"], "{}", case["name"]);
+        }
+    }
+
+    #[test]
     fn response_tool_ids_normalize_like_pi_completions() {
         let model = OpenAiCompatible::new(OpenAiConfig {
             base_url: "http://127.0.0.1:1/v1".into(),
@@ -548,6 +615,7 @@ mod tests {
             context_window: 4096,
             max_tokens: 1024,
             idle_timeout: Duration::from_secs(1),
+            supports_developer_role: None,
             stream: true,
         })
         .unwrap();
@@ -660,7 +728,13 @@ mod tests {
             requires_reasoning_content_on_assistant_messages: true,
             ..ThinkingSettings::default()
         };
-        let wire = wire_messages("system", &[message], &compatible, ThinkingLevel::High);
+        let wire = wire_messages(
+            "system",
+            &[message],
+            &compatible,
+            ThinkingLevel::High,
+            "system",
+        );
         assert_eq!(wire[1]["content"], "answer");
         assert_eq!(wire[1]["reasoning_content"], "");
         assert!(!wire[1].to_string().contains("private reasoning"));
@@ -681,6 +755,7 @@ mod tests {
             })],
             &compatible,
             ThinkingLevel::Off,
+            "system",
         );
         assert!(off[1].get("reasoning_content").is_none());
     }
@@ -718,6 +793,7 @@ mod tests {
         let model = OpenAiCompatible::new(OpenAiConfig {
             base_url: "http://127.0.0.1:1/v1".into(),
             api_key: Some("test-key".into()),
+            supports_developer_role: None,
             headers: Default::default(),
             model: "fixture".into(),
             provider: Some("fixture".into()),
@@ -766,6 +842,7 @@ mod tests {
             max_tokens: 16_384,
             idle_timeout: Duration::from_secs(10),
             headers: Default::default(),
+            supports_developer_role: None,
             stream: true,
         })
         .unwrap();
@@ -795,6 +872,7 @@ mod tests {
             max_tokens: 16_384,
             idle_timeout: Duration::from_secs(10),
             headers: Default::default(),
+            supports_developer_role: None,
             stream: false,
         })
         .unwrap();
@@ -919,6 +997,7 @@ mod tests {
             &[Message::Assistant(message)],
             &config,
             ahx_core::ThinkingLevel::Off,
+            "system",
         );
         assert_eq!(wire[1]["content"], Value::Null);
     }
@@ -932,6 +1011,7 @@ mod tests {
             model: "vendor/model-id".into(),
             provider: Some("fixture".into()),
             display_name: Some("Friendly Model Name".into()),
+            supports_developer_role: None,
             thinking: ahx_core::ThinkingSettings::default(),
             context_window: 128_000,
             max_tokens: 16_384,

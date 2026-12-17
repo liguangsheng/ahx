@@ -356,7 +356,8 @@ pub async fn prepare(
     };
     let prompt = sources.assemble(trusted)?;
     let skipped_prompt_files = prompt.skipped.clone();
-    let system_prompt = prompt::render(&prompt, &registry, &workspace);
+    let prompt_template = prompt::render(&prompt, &registry, &workspace);
+    let system_prompt = prompt_template.render(Some(&model));
     let requested_thinking_level = runtime_thinking;
     let agent_config = AgentConfig {
         system_prompt,
@@ -411,6 +412,7 @@ pub async fn prepare(
             (agent, header, path)
         }
     };
+    agent.set_system_prompt_renderer(move |model| prompt_template.render(Some(model)));
     if let Some(name) = &options.session_name {
         resumed_name = agent.record_session_name(Some(name.clone()));
     }

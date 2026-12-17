@@ -235,13 +235,16 @@ HTTP 429、500、502、503、504、520、524、525、网络错误、流中断和
 3. **`<rules>`**：只有 bash 时给出 `Use bash for file operations like ls, rg, find`，随后是各启用工具的准则，最后是 `Be concise in your responses`、`Show file paths clearly when working with files`。
 4. **`<addendum>`**：`--append-system-prompt`（可多次，空行拼接）> 已信任的项目 `.ahx/APPEND_SYSTEM.md` > `~/.ahx/APPEND_SYSTEM.md`。
 5. **`<project_context>`**：上下文文件，见下。
-6. **`<cwd>`**：工作区路径。
+6. **`<model>`**：当前模型的显示名、模型 ID 和 provider；显示名与 ID 相同时省略重复 ID。启动、切换模型和恢复会话时使用当前选择。
+7. **`<cwd>`**：工作区路径。
 
-- 自定义 preamble 存在时，Pi 只保留 preamble、addendum、project_context、cwd，不再输出 `<tools>` 与 `<rules>`；ahx 相同。
+- 自定义 preamble 存在时，仍保留 addendum、project_context、model、cwd，不输出默认 `<tools>` 与 `<rules>`。
 - 不输出 Pi 的 `<docs>` 段：那是指向 Pi 安装包文档的路径，ahx 没有等价文件。`bash` 的“可以查看 `PI_*` 环境变量”准则按 Pi 原样保留，但 ahx 目前不注入这些变量。
 - 同名提示词文件不合并：已信任的项目文件存在时取代全局同名文件；文件为空则使用内置 preamble，不回落到全局文件。
 - `--system-prompt <TEXT|PATH>` 优先于所有 `SYSTEM.md`；`--append-system-prompt <TEXT|PATH>` 可多次给出，取代 `APPEND_SYSTEM.md`。参数指向已存在的文件时读文件，否则按字面文本处理。旧参数 `--system` 仍可用。
 - 启动页显示实际生效的来源，例如 `SYSTEM.md · 项目`。
+- OpenAI 的指令角色按 Pi 的规则选择：推理模型的 Responses 默认使用 `developer`；Chat Completions 在 `openai` provider 或官方端点默认使用 `developer`，其他兼容端点默认使用 `system`。provider / model 的 `compat.supportsDeveloperRole` 可显式覆盖，模型级优先；非推理模型始终使用 `system`。选择 `--thinking off` 不会改变模型本身的角色规则。
+- Pi 1.10 对照样本可用 `node scripts/pi_developer_fixtures.mjs <Pi 的 node_modules 目录>` 重新生成，测试不依赖本机安装 Pi。
 
 ### 上下文文件
 

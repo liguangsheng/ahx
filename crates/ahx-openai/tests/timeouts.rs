@@ -70,6 +70,7 @@ async fn complete(base_url: String) -> Result<ahx_core::AssistantMessage, ModelE
         context_window: 128_000,
         max_tokens: 16_384,
         idle_timeout: IDLE,
+        supports_developer_role: None,
         stream: true,
     })
     .unwrap();

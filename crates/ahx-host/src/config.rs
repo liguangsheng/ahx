@@ -140,6 +140,7 @@ pub(crate) struct ProviderSettings {
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct CompatSettings {
     pub(crate) thinking_format: Option<String>,
+    pub(crate) supports_developer_role: Option<bool>,
     pub(crate) supports_reasoning_effort: Option<bool>,
     pub(crate) requires_reasoning_content_on_assistant_messages: Option<bool>,
 }
@@ -208,6 +209,7 @@ pub(crate) struct Config {
     pub(crate) temperature: Option<f32>,
     pub(crate) thinking_level: ThinkingLevel,
     pub(crate) thinking: ThinkingSettings,
+    pub(crate) supports_developer_role: Option<bool>,
     pub(crate) thinking_problem: Option<String>,
     pub(crate) default_tools: Option<Vec<String>>,
     pub(crate) shell_path: Option<PathBuf>,
@@ -410,6 +412,10 @@ impl Settings {
             temperature,
             thinking_level,
             thinking,
+            supports_developer_role: model_settings
+                .compat
+                .supports_developer_role
+                .or(provider_settings.compat.supports_developer_role),
             thinking_problem,
             default_tools: self.default_tools.clone(),
             shell_path: self
@@ -747,6 +753,34 @@ mod tests {
         assert!(error.contains("AHX_ALLOW_WRITE 已移除"), "{error}");
         assert!(error.contains("defaultTools"), "{error}");
         assert!(error.contains("--tools"), "{error}");
+    }
+
+    #[test]
+    fn developer_role_compat_inherits_provider_and_model_overrides() {
+        let settings: Settings = serde_json::from_value(serde_json::json!({
+            "defaultProvider": "gateway",
+            "providers": {
+                "gateway": {
+                    "compat": {"supportsDeveloperRole": false},
+                    "models": {
+                        "inherited": {"model": "first"},
+                        "overridden": {"model": "second", "compat": {"supportsDeveloperRole": true}}
+                    }
+                }
+            }
+        }))
+        .unwrap();
+        for (alias, expected) in [("inherited", Some(false)), ("overridden", Some(true))] {
+            let config = settings
+                .resolve(Overrides {
+                    model: Some(alias.into()),
+                    ..Overrides::default()
+                })
+                .unwrap();
+            assert_eq!(config.supports_developer_role, expected);
+        }
+        let defaults = Settings::default().resolve(Overrides::default()).unwrap();
+        assert_eq!(defaults.supports_developer_role, None);
     }
 
     #[test]

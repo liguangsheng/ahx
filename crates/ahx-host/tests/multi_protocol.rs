@@ -430,6 +430,105 @@ async fn authentication_headers_work_without_a_separate_api_key() {
 }
 
 #[tokio::test]
+async fn developer_prompt_tracks_current_model_after_switch_and_resume() {
+    let endpoint = MockEndpoint::start(Protocol::Responses, 3);
+    let settings_root = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let config = settings_root.path().join("settings.json");
+    fs::write(
+        &config,
+        json!({
+            "defaultProvider": "gateway",
+            "defaultModel": "first",
+            "providers": {"gateway": {
+                "api": "openai-responses",
+                "baseUrl": endpoint.url,
+                "compat": {"supportsDeveloperRole": false},
+                "models": {
+                    "first": {"name": "First Model", "model": "first-id", "reasoning": true},
+                    "second": {
+                        "name": "Second Model", "model": "second-id", "reasoning": true,
+                        "compat": {"supportsDeveloperRole": true}
+                    }
+                }
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut options = StartupOptions {
+        config_path: Some(config),
+        workspace: Some(workspace.path().to_path_buf()),
+        session_dir: Some(settings_root.path().join("sessions")),
+        system_prompt: Some("CUSTOM PREAMBLE".into()),
+        no_tools: true,
+        no_context_files: true,
+        ..StartupOptions::default()
+    };
+    let mut prepared = prepare(options.clone(), &mut NoProjectTrust)
+        .await
+        .unwrap()
+        .unwrap();
+    let session_path = prepared.session_path.clone().unwrap();
+    for (alias, name, id, role) in [
+        ("first", "First Model", "first-id", "system"),
+        ("second", "Second Model", "second-id", "developer"),
+    ] {
+        if alias == "second" {
+            let index = prepared.catalog.exact(alias).unwrap();
+            let switch = prepared.catalog.connect(index).unwrap();
+            prepared
+                .agent
+                .set_model(switch.model, switch.temperature, switch.max_tool_rounds);
+            prepared.agent.record_model_change("gateway", id);
+        }
+        let result = prepared
+            .agent
+            .run_turn("hi", CancellationToken::new(), |_| {})
+            .await;
+        assert_eq!(result.end_reason, TurnEndReason::Completed);
+        let request = endpoint.take().body;
+        assert_eq!(request["model"], id);
+        assert_eq!(request["input"][0]["role"], role);
+        let text = request["input"][0]["content"].as_str().unwrap();
+        assert_eq!(
+            text,
+            format!(
+                "CUSTOM PREAMBLE\n\n<model>\nYou are powered by the model {name} (id: {id}, provider: gateway).\n</model>\n\n<cwd>\n{}\n</cwd>",
+                workspace.path().display()
+            )
+        );
+    }
+    drop(prepared);
+    options.session = Some(session_path.display().to_string());
+    let mut resumed = prepare(options, &mut NoProjectTrust)
+        .await
+        .unwrap()
+        .unwrap();
+    let result = resumed
+        .agent
+        .run_turn("continue", CancellationToken::new(), |_| {})
+        .await;
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    let request = endpoint.take().body;
+    assert_eq!(request["model"], "second-id");
+    assert_eq!(request["input"][0]["role"], "developer");
+    let text = request["input"][0]["content"].as_str().unwrap();
+    assert!(text.contains("Second Model (id: second-id, provider: gateway)"));
+    assert!(!text.contains("First Model"));
+    assert_eq!(text.matches("<model>").count(), 1);
+    assert_eq!(
+        request["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["role"] == "developer")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn one_agent_session_switches_across_all_four_protocol_adapters() {
     let completions = MockEndpoint::start(Protocol::Completions, 2);
     let anthropic = MockEndpoint::start(Protocol::Anthropic, 1);

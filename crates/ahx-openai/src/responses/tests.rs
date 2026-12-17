@@ -99,6 +99,7 @@ fn config(base_url: String) -> OpenAiConfig {
         context_window: 8192,
         max_tokens: 4096,
         idle_timeout: Duration::from_secs(5),
+        supports_developer_role: None,
         stream: true,
     }
 }
@@ -155,6 +156,32 @@ fn request<'a>(messages: &'a [Message], tools: &'a [ToolDefinition]) -> Completi
 }
 
 // 请求与结果取自 Pi Node 本地实跑；SSE 由本地脚本服务，未使用远端 API。
+#[test]
+fn responses_developer_messages_match_pi_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/pi_developer_messages.json"
+    ))
+    .unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        if case["api"] != "openai-responses" {
+            continue;
+        }
+        let mut config = config("http://gateway.invalid/v1".into());
+        config.thinking.reasoning = case["reasoning"].as_bool().unwrap();
+        config.supports_developer_role = case["supportsDeveloperRole"].as_bool();
+        let messages = [Message::User(UserMessage {
+            content: "hi".into(),
+        })];
+        let mut request = request(&messages, &[]);
+        request.system_prompt = case["systemPrompt"]
+            .as_str()
+            .unwrap_or("System instruction.");
+        request.thinking_level = case["thinking"].as_str().unwrap_or("high").parse().unwrap();
+        let body = request::body(&config, &request).unwrap();
+        assert_eq!(body["input"], case["expected"], "{}", case["name"]);
+    }
+}
+
 #[tokio::test]
 async fn pi_node_request_history_and_scripted_stream_fixture_match() {
     let (url, captured) = serve(200, &[("content-type", "text/event-stream")], sse_body());

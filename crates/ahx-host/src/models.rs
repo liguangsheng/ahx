@@ -146,6 +146,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
                 context_window: config.context_window,
                 max_tokens: config.max_tokens,
                 idle_timeout: Duration::from_secs(config.timeout_seconds),
+                supports_developer_role: config.supports_developer_role,
                 stream: true,
             })
             .with_context(|| {
@@ -167,6 +168,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
                 context_window: config.context_window,
                 max_tokens: config.max_tokens,
                 idle_timeout: Duration::from_secs(config.timeout_seconds),
+                supports_developer_role: config.supports_developer_role,
                 stream: true,
             })
             .with_context(|| {

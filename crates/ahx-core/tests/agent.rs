@@ -1223,6 +1223,53 @@ async fn system_prompt_is_base_then_plugin_then_append() {
 }
 
 #[tokio::test]
+async fn dynamic_system_prompt_survives_model_switch_restore_and_navigation() {
+    let script = scripted((0..4).map(|_| Ok(response("done", vec![]))).collect());
+    let mut registry = ToolRegistry::new();
+    registry.register_plugin(TestPlugin).unwrap();
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        registry,
+        AgentConfig {
+            system_prompt: "ORIGINAL".into(),
+            append_system_prompt: Some("APPEND".into()),
+            ..AgentConfig::default()
+        },
+    );
+    agent.begin_session();
+    let original_entries = agent.entries().to_vec();
+    agent.set_system_prompt_renderer(|model| format!("CURRENT {}", model.name()));
+    agent
+        .run_turn("first", CancellationToken::new(), |_| {})
+        .await;
+    agent.set_model(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        None,
+        None,
+    );
+    agent
+        .run_turn("switched", CancellationToken::new(), |_| {})
+        .await;
+    agent.replace_session(agent.session_id(), original_entries);
+    agent
+        .run_turn("restored", CancellationToken::new(), |_| {})
+        .await;
+    let root = agent.entries()[0].id.clone();
+    agent.navigate_to(Some(&root)).unwrap();
+    agent
+        .run_turn("navigated", CancellationToken::new(), |_| {})
+        .await;
+    assert_eq!(
+        script.lock().unwrap().system_prompts,
+        vec!["CURRENT mock\n\nPLUGIN-GUIDANCE\n\nAPPEND"; 4]
+    );
+}
+
+#[tokio::test]
 async fn thinking_level_is_clamped_and_passed_to_the_next_model_request() {
     let script = scripted(vec![Ok(response("done", vec![]))]);
     let mut agent = Agent::new(
