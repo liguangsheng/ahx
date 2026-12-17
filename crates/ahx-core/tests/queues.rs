@@ -103,7 +103,10 @@ fn answer(content: Vec<ContentBlock>) -> AssistantMessage {
     }
 }
 fn done(text: &str) -> AssistantMessage {
-    answer(vec![ContentBlock::Text { text: text.into() }])
+    answer(vec![ContentBlock::Text {
+        text: text.into(),
+        text_signature: None,
+    }])
 }
 fn users(messages: &[Message]) -> Vec<&str> {
     messages

@@ -1,0 +1,13 @@
+{"type":"response.created","response":{"id":"resp_fixture","object":"response","created_at":1,"model":"gpt-fixture","status":"in_progress","output":[]}}
+{"type":"response.output_item.added","output_index":0,"item":{"id":"rs_current","type":"reasoning","summary":[],"content":[]}}
+{"type":"response.reasoning_summary_text.delta","item_id":"rs_current","output_index":0,"delta":"checking"}
+{"type":"response.reasoning_summary_part.done","item_id":"rs_current","output_index":0,"part":{"type":"summary_text","text":"checking"}}
+{"type":"response.output_item.done","output_index":0,"item":{"id":"rs_current","type":"reasoning","summary":[{"type":"summary_text","text":"checking"}],"content":[],"encrypted_content":"enc_current"}}
+{"type":"response.output_item.added","output_index":1,"item":{"id":"msg_current","type":"message","role":"assistant","content":[]}}
+{"type":"response.output_text.delta","item_id":"msg_current","output_index":1,"delta":"done"}
+{"type":"response.output_item.done","output_index":1,"item":{"id":"msg_current","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done","annotations":[]}],"phase":"final_answer"}}
+{"type":"response.output_item.added","output_index":2,"item":{"id":"fc_current","type":"function_call","status":"in_progress","call_id":"call_current","name":"read","arguments":""}}
+{"type":"response.function_call_arguments.delta","item_id":"fc_current","output_index":2,"delta":"{\"pattern\":\""}
+{"type":"response.function_call_arguments.delta","item_id":"fc_current","output_index":2,"delta":"hello\"}"}
+{"type":"response.output_item.done","output_index":2,"item":{"id":"fc_current","type":"function_call","status":"completed","call_id":"call_current","name":"read","arguments":"{\"pattern\":\"hello\"}"}}
+{"type":"response.completed","response":{"id":"resp_fixture","object":"response","created_at":1,"model":"gpt-fixture","status":"completed","output":[{"id":"rs_current","type":"reasoning","summary":[{"type":"summary_text","text":"checking"}],"content":[],"encrypted_content":"enc_current"},{"id":"msg_current","type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"done","annotations":[]}],"phase":"final_answer"},{"id":"fc_current","type":"function_call","status":"completed","call_id":"call_current","name":"read","arguments":"{\"pattern\":\"hello\"}"}],"usage":{"input_tokens":100,"output_tokens":10,"total_tokens":110,"input_tokens_details":{"cached_tokens":30,"cache_write_tokens":5},"output_tokens_details":{"reasoning_tokens":4}}}}

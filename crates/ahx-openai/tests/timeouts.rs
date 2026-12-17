@@ -82,6 +82,7 @@ async fn complete(base_url: String) -> Result<ahx_core::AssistantMessage, ModelE
         temperature: None,
         thinking_level: ahx_core::ThinkingLevel::Medium,
         max_output_tokens: None,
+        session_id: None,
     };
     model.complete(request, &mut |_| {}).await
 }

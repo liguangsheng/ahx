@@ -284,7 +284,10 @@ impl Reply {
         let mut content = Vec::new();
         for block in self.order {
             match block {
-                PendingBlock::Text(text) => content.push(ContentBlock::Text { text }),
+                PendingBlock::Text(text) => content.push(ContentBlock::Text {
+                    text,
+                    text_signature: None,
+                }),
                 PendingBlock::Thinking(thinking) => {
                     content.push(ContentBlock::Thinking {
                         thinking,
@@ -299,7 +302,10 @@ impl Reply {
             content.push(ContentBlock::ToolCall(call));
         }
         if content.is_empty() && !self.content.is_empty() {
-            content.push(ContentBlock::Text { text: self.content });
+            content.push(ContentBlock::Text {
+                text: self.content,
+                text_signature: None,
+            });
         }
         Ok(AssistantMessage {
             api: self.api,
@@ -414,7 +420,8 @@ mod tests {
                     thinking: "consider ".into()
                 },
                 ContentBlock::Text {
-                    text: "answer".into()
+                    text: "answer".into(),
+                    text_signature: None,
                 },
                 ContentBlock::Thinking {
                     thinking_signature: None,
@@ -472,7 +479,8 @@ mod tests {
         assert_eq!(
             message.content[0],
             ContentBlock::Text {
-                text: "before after".into()
+                text: "before after".into(),
+                text_signature: None,
             }
         );
         let calls: Vec<_> = message.tool_calls().collect();

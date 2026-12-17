@@ -288,7 +288,7 @@ impl App {
                             {
                                 self.push(LineKind::Thinking, "THINKING", thinking.clone());
                             }
-                            ahx_core::ContentBlock::Text { text } if !text.is_empty() => {
+                            ahx_core::ContentBlock::Text { text, .. } if !text.is_empty() => {
                                 self.push(LineKind::Assistant, "AHX", text.clone());
                             }
                             _ => {}

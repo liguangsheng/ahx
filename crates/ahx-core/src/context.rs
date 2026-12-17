@@ -59,7 +59,7 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
             .content
             .iter()
             .map(|block| match block {
-                ContentBlock::Text { text } | ContentBlock::Thinking { thinking: text, .. } => {
+                ContentBlock::Text { text, .. } | ContentBlock::Thinking { thinking: text, .. } => {
                     utf16_len(text)
                 }
                 ContentBlock::ToolCall(call) => utf16_len(&call.name).saturating_add(utf16_len(
@@ -485,6 +485,7 @@ mod tests {
     fn assistant(calls: Vec<ToolCall>, stop_reason: StopReason) -> Message {
         let mut content = vec![ContentBlock::Text {
             text: "assistant".into(),
+            text_signature: None,
         }];
         content.extend(calls.into_iter().map(ContentBlock::ToolCall));
         Message::Assistant(AssistantMessage {
@@ -526,7 +527,10 @@ mod tests {
 
     fn ascii_assistant(text: &str, usage: Usage, reason: StopReason) -> Message {
         assistant_with_usage(
-            vec![ContentBlock::Text { text: text.into() }],
+            vec![ContentBlock::Text {
+                text: text.into(),
+                text_signature: None,
+            }],
             usage,
             reason,
         )
@@ -698,7 +702,10 @@ mod tests {
             model: None,
 
             content: vec![
-                ContentBlock::Text { text: "ab".into() },
+                ContentBlock::Text {
+                    text: "ab".into(),
+                    text_signature: None,
+                },
                 ContentBlock::Thinking {
                     thinking_signature: None,
                     redacted: false,
@@ -737,6 +744,7 @@ mod tests {
 
                 content: vec![ContentBlock::Text {
                     text: "partial".into(),
+                    text_signature: None,
                 }],
                 usage: Default::default(),
                 stop_reason: StopReason::Error,
@@ -749,6 +757,7 @@ mod tests {
 
                 content: vec![ContentBlock::Text {
                     text: "cancelled partial".into(),
+                    text_signature: None,
                 }],
                 usage: Default::default(),
                 stop_reason: StopReason::Aborted,

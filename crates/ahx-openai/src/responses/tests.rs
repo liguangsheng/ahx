@@ -1,0 +1,259 @@
+use super::*;
+use ahx_core::{
+    AssistantMessage, ContentBlock, Message, ModelError, StopReason, ThinkingLevel,
+    ThinkingSettings, ToolCall, ToolDefinition, ToolResultMessage, Usage, UserMessage,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::Duration,
+};
+
+struct CapturedRequest {
+    line: String,
+    headers: HashMap<String, String>,
+    body: Value,
+}
+
+fn serve(
+    status: u16,
+    headers: &[(&str, &str)],
+    body: Vec<u8>,
+) -> (String, Receiver<CapturedRequest>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let headers: Vec<_> = headers
+        .iter()
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        let mut request_headers = HashMap::new();
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header).unwrap();
+            if header == "\r\n" || header.is_empty() {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':') {
+                request_headers.insert(name.to_ascii_lowercase(), value.trim().to_owned());
+            }
+        }
+        let length = request_headers["content-length"].parse::<usize>().unwrap();
+        let mut request_body = vec![0; length];
+        reader.read_exact(&mut request_body).unwrap();
+        sender
+            .send(CapturedRequest {
+                line: line.trim().into(),
+                headers: request_headers,
+                body: serde_json::from_slice(&request_body).unwrap(),
+            })
+            .ok();
+        write!(
+            stream,
+            "HTTP/1.1 {status} OK\r\ncontent-length: {}\r\nconnection: close\r\n",
+            body.len()
+        )
+        .unwrap();
+        for (name, value) in headers {
+            write!(stream, "{name}: {value}\r\n").unwrap();
+        }
+        write!(stream, "\r\n").unwrap();
+        stream.write_all(&body).unwrap();
+    });
+    (format!("http://{address}/v1"), receiver)
+}
+
+fn sse_body() -> Vec<u8> {
+    let events = include_str!("../../tests/fixtures/openai_responses_scripted_sse.jsonl");
+    format!(
+        "{}data: [DONE]\n\n",
+        events
+            .lines()
+            .map(|line| format!("data: {line}\n\n"))
+            .collect::<String>()
+    )
+    .into_bytes()
+}
+
+fn config(base_url: String) -> OpenAiConfig {
+    OpenAiConfig {
+        base_url,
+        api_key: Some("fixture-key".into()),
+        model: "gpt-fixture".into(),
+        provider: Some("openai".into()),
+        display_name: Some("GPT Fixture".into()),
+        thinking: ThinkingSettings {
+            reasoning: true,
+            ..ThinkingSettings::default()
+        },
+        context_window: 8192,
+        max_tokens: 4096,
+        idle_timeout: Duration::from_secs(5),
+        stream: true,
+    }
+}
+
+fn history() -> Vec<Message> {
+    vec![
+        Message::User(UserMessage { content: "old question".into() }),
+        Message::Assistant(AssistantMessage {
+            api: Some("openai-responses".into()),
+            provider: Some("openai".into()),
+            model: Some("gpt-fixture".into()),
+            content: vec![
+                ContentBlock::Thinking {
+                    thinking: "prior thought".into(),
+                    thinking_signature: Some(r#"{"id":"rs_old","type":"reasoning","summary":[{"type":"summary_text","text":"prior thought"}],"content":[],"encrypted_content":"enc_old"}"#.into()),
+                    redacted: false,
+                },
+                ContentBlock::Text {
+                    text: "old answer".into(),
+                    text_signature: Some(r#"{"v":1,"id":"msg_old","phase":"commentary"}"#.into()),
+                },
+                ContentBlock::ToolCall(ToolCall {
+                    id: "call_prev|fc_prev".into(),
+                    name: "read".into(),
+                    arguments: json!({"path":"README.md"}),
+                    thought_signature: None,
+                }),
+            ],
+            usage: Usage::default(),
+            stop_reason: StopReason::ToolUse,
+            error_message: None,
+        }),
+        Message::ToolResult(ToolResultMessage {
+            tool_call_id: "call_prev|fc_prev".into(),
+            tool_name: "read".into(),
+            content: "readme".into(),
+            details: None,
+            is_error: false,
+        }),
+        Message::User(UserMessage { content: "now search".into() }),
+    ]
+}
+
+fn request<'a>(messages: &'a [Message], tools: &'a [ToolDefinition]) -> CompletionRequest<'a> {
+    CompletionRequest {
+        system_prompt: "System instruction.",
+        messages,
+        tools,
+        temperature: None,
+        thinking_level: ThinkingLevel::High,
+        max_output_tokens: Some(10),
+        session_id: Some("fixture-session".into()),
+    }
+}
+
+// 请求与结果取自 Pi Node 本地实跑；SSE 由本地脚本服务，未使用远端 API。
+#[tokio::test]
+async fn pi_node_request_history_and_scripted_stream_fixture_match() {
+    let (url, captured) = serve(200, &[("content-type", "text/event-stream")], sse_body());
+    let adapter = OpenAiResponses::new(config(url)).unwrap();
+    let messages = history();
+    let tools = [ToolDefinition {
+        name: "read".into(),
+        description: "Read a file".into(),
+        parameters: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+    }];
+    let mut deltas = Vec::new();
+    let response = adapter
+        .complete_with_deltas(request(&messages, &tools), &mut |delta| deltas.push(delta))
+        .await
+        .unwrap();
+    let captured = captured.recv().unwrap();
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../tests/fixtures/pi_responses_golden.json"
+    ))
+    .unwrap();
+    assert_eq!(captured.line, "POST /v1/responses HTTP/1.1");
+    assert_eq!(captured.headers["authorization"], "Bearer fixture-key");
+    assert_eq!(captured.headers["accept"], "application/json");
+    assert_eq!(captured.headers["x-client-request-id"], "fixture-session");
+    assert_eq!(captured.body, fixture["request"]);
+    assert_eq!(response.api.as_deref(), Some("openai-responses"));
+    assert_eq!(response.provider.as_deref(), Some("openai"));
+    assert_eq!(response.model.as_deref(), Some("gpt-fixture"));
+    assert_eq!(response.stop_reason, StopReason::ToolUse);
+    assert_eq!(response.usage.input, 65);
+    assert_eq!(response.usage.cache_read, 30);
+    assert_eq!(response.usage.cache_write, 5);
+    assert_eq!(response.usage.output, 10);
+    assert_eq!(response.usage.total_tokens, 110);
+    match &response.content[0] {
+        ContentBlock::Thinking {
+            thinking,
+            thinking_signature: Some(signature),
+            redacted: false,
+        } => {
+            assert_eq!(thinking, "checking");
+            assert_eq!(
+                signature,
+                fixture["response"]["content"][0]["thinkingSignature"]
+                    .as_str()
+                    .unwrap()
+            );
+        }
+        other => panic!("unexpected Responses reasoning block: {other:?}"),
+    }
+    match &response.content[1] {
+        ContentBlock::Text {
+            text,
+            text_signature: Some(signature),
+        } => {
+            assert_eq!(text, "done");
+            assert_eq!(
+                signature,
+                fixture["response"]["content"][1]["textSignature"]
+                    .as_str()
+                    .unwrap()
+            );
+        }
+        other => panic!("unexpected Responses text block: {other:?}"),
+    }
+    assert!(matches!(&response.content[2], ContentBlock::ToolCall(call)
+        if call.id == "call_current|fc_current" && call.arguments == json!({"pattern":"hello"})));
+    assert_eq!(deltas.len(), 3);
+}
+
+#[tokio::test]
+async fn retry_after_and_context_errors_are_classified() {
+    let (url, _) = serve(
+        429,
+        &[("retry-after", "2")],
+        br#"{"error":{"message":"rate limit"}}"#.to_vec(),
+    );
+    let adapter = OpenAiResponses::new(config(url)).unwrap();
+    let error = adapter
+        .complete(request(&[], &[]), &mut |_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ModelError::RetryableApi {
+            status: Some(429),
+            retry_after_ms: Some(2_000),
+            ..
+        }
+    ));
+
+    let (url, _) = serve(
+        400,
+        &[],
+        br#"{"error":{"message":"input exceeds the context window"}}"#.to_vec(),
+    );
+    let adapter = OpenAiResponses::new(config(url)).unwrap();
+    let error = adapter
+        .complete(request(&[], &[]), &mut |_| {})
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ModelError::Api(_)));
+}

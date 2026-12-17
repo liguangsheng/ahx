@@ -520,30 +520,43 @@ fn message_value(message: &Message, timestamp_ms: u64) -> Value {
             json!({"role":"user", "content":user.content, "timestamp":timestamp_ms})
         }
         Message::Assistant(assistant) => {
-            let content: Vec<Value> = assistant.content.iter().map(|block| match block {
-                ahx_core::ContentBlock::Text { text } => json!({"type":"text", "text":text}),
-                ahx_core::ContentBlock::Thinking {
-                    thinking,
-                    thinking_signature,
-                    redacted,
-                } => {
-                    let mut value = json!({"type":"thinking", "thinking":thinking});
-                    if let Some(signature) = thinking_signature {
-                        value["thinkingSignature"] = json!(signature);
+            let content: Vec<Value> = assistant
+                .content
+                .iter()
+                .map(|block| match block {
+                    ahx_core::ContentBlock::Text {
+                        text,
+                        text_signature,
+                    } => {
+                        let mut value = json!({"type":"text", "text":text});
+                        if let Some(signature) = text_signature {
+                            value["textSignature"] = json!(signature);
+                        }
+                        value
                     }
-                    if *redacted {
-                        value["redacted"] = json!(true);
+                    ahx_core::ContentBlock::Thinking {
+                        thinking,
+                        thinking_signature,
+                        redacted,
+                    } => {
+                        let mut value = json!({"type":"thinking", "thinking":thinking});
+                        if let Some(signature) = thinking_signature {
+                            value["thinkingSignature"] = json!(signature);
+                        }
+                        if *redacted {
+                            value["redacted"] = json!(true);
+                        }
+                        value
                     }
-                    value
-                },
-                ahx_core::ContentBlock::ToolCall(call) => {
-                    let mut value = json!({"type":"toolCall", "id":call.id, "name":call.name, "arguments":call.arguments});
-                    if let Some(signature) = &call.thought_signature {
-                        value["thoughtSignature"] = json!(signature);
+                    ahx_core::ContentBlock::ToolCall(call) => {
+                        let mut value = json!({"type":"toolCall", "id":call.id, "name":call.name, "arguments":call.arguments});
+                        if let Some(signature) = &call.thought_signature {
+                            value["thoughtSignature"] = json!(signature);
+                        }
+                        value
                     }
-                    value
-                }
-            }).collect();
+                })
+                .collect();
             let mut value = json!({
                 "role":"assistant", "content":content,
                 "usage":{"input":assistant.usage.input, "output":assistant.usage.output,
@@ -715,6 +728,10 @@ fn parse_message(value: &Value) -> Option<Message> {
                 .filter_map(|block| match block["type"].as_str()? {
                     "text" => Some(ahx_core::ContentBlock::Text {
                         text: block["text"].as_str().unwrap_or_default().to_owned(),
+                        text_signature: block
+                            .get("textSignature")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
                     }),
                     "thinking" => Some(ahx_core::ContentBlock::Thinking {
                         thinking: block["thinking"].as_str().unwrap_or_default().to_owned(),
@@ -969,6 +986,27 @@ mod tests {
     }
 
     #[test]
+    fn text_signature_round_trips_through_session_message_json() {
+        let signature = r#"{"v":1,"id":"msg-1","phase":"final_answer"}"#;
+        let message = Message::Assistant(ahx_core::AssistantMessage {
+            api: Some("openai-responses".into()),
+            provider: Some("openai".into()),
+            model: Some("gpt-fixture".into()),
+            content: vec![ahx_core::ContentBlock::Text {
+                text: "answer".into(),
+                text_signature: Some(signature.into()),
+            }],
+            usage: Default::default(),
+            stop_reason: ahx_core::StopReason::Stop,
+            error_message: None,
+        });
+        let value = message_value(&message, 1);
+        assert_eq!(value["content"][0]["textSignature"], signature);
+        let restored = parse_message(&value).unwrap();
+        assert_eq!(restored, message);
+    }
+
+    #[test]
     fn load_uses_the_active_parent_chain_for_model_and_history() {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("workspace");
@@ -1009,6 +1047,7 @@ mod tests {
 
                     content: vec![ahx_core::ContentBlock::Text {
                         text: "old answer".into(),
+                        text_signature: None,
                     }],
                     usage: Default::default(),
                     stop_reason: ahx_core::StopReason::Stop,
@@ -1177,6 +1216,7 @@ mod tests {
 
                     content: vec![ahx_core::ContentBlock::Text {
                         text: "reply".into(),
+                        text_signature: None,
                     }],
                     usage: Default::default(),
                     stop_reason: ahx_core::StopReason::Stop,
@@ -1245,6 +1285,7 @@ mod tests {
 
                     content: vec![ahx_core::ContentBlock::Text {
                         text: "summarized reply".into(),
+                        text_signature: None,
                     }],
                     usage: Default::default(),
                     stop_reason: ahx_core::StopReason::Stop,

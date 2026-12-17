@@ -1,0 +1,33 @@
+{
+  "request": {
+    "model": "gpt-fixture",
+    "input": [
+      {"role":"developer","content":"System instruction."},
+      {"role":"user","content":[{"type":"input_text","text":"old question"}]},
+      {"id":"rs_old","type":"reasoning","summary":[{"type":"summary_text","text":"prior thought"}],"content":[],"encrypted_content":"enc_old"},
+      {"type":"message","role":"assistant","content":[{"type":"output_text","text":"old answer","annotations":[]}],"status":"completed","id":"msg_old","phase":"commentary"},
+      {"type":"function_call","id":"fc_prev","call_id":"call_prev","name":"read","status":"completed","arguments":"{\"path\":\"README.md\"}"},
+      {"type":"function_call_output","call_id":"call_prev","output":"readme"},
+      {"role":"user","content":[{"type":"input_text","text":"now search"}]}
+    ],
+    "stream": true,
+    "prompt_cache_key": "fixture-session",
+    "store": false,
+    "max_output_tokens": 16,
+    "tools": [{"type":"function","name":"read","description":"Read a file","parameters":{"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}}],
+    "reasoning": {"effort":"high","summary":"auto"},
+    "include": ["reasoning.encrypted_content"]
+  },
+  "response": {
+    "api":"openai-responses",
+    "provider":"openai",
+    "model":"gpt-fixture",
+    "content":[
+      {"type":"thinking","thinking":"checking","thinkingSignature":"{\"id\":\"rs_current\",\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"checking\"}],\"content\":[],\"encrypted_content\":\"enc_current\"}"},
+      {"type":"text","text":"done","textSignature":"{\"v\":1,\"id\":\"msg_current\",\"phase\":\"final_answer\"}"},
+      {"type":"toolCall","id":"call_current|fc_current","name":"read","arguments":{"pattern":"hello"}}
+    ],
+    "usage":{"input":65,"output":10,"cacheRead":30,"cacheWrite":5,"totalTokens":110},
+    "stopReason":"toolUse"
+  }
+}

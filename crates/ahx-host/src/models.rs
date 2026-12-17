@@ -9,7 +9,7 @@ use ahx_core::{
     AssistantMessage, CompletionRequest, DeltaSink, Model, ModelError, TextSink, ThinkingLevel,
     ThinkingSettings, async_trait,
 };
-use ahx_openai::{OpenAiCompatible, OpenAiConfig};
+use ahx_openai::{OpenAiCompatible, OpenAiConfig, OpenAiResponses};
 use anyhow::{Context, Result, bail};
 use std::{cmp::Reverse, time::Duration};
 
@@ -132,6 +132,26 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
     let model: Box<dyn Model> = match config.api.as_str() {
         "openai-completions" => Box::new(
             OpenAiCompatible::new(OpenAiConfig {
+                base_url: config.base_url.clone(),
+                api_key: config.resolve_api_key(),
+                model: config.model.clone(),
+                provider: Some(config.provider.clone()),
+                display_name: Some(config.model_name.clone()),
+                thinking: config.thinking.clone(),
+                context_window: config.context_window,
+                max_tokens: config.max_tokens,
+                idle_timeout: Duration::from_secs(config.timeout_seconds),
+                stream: true,
+            })
+            .with_context(|| {
+                format!(
+                    "初始化模型 {} / {} 失败",
+                    config.provider_name, config.model_name
+                )
+            })?,
+        ),
+        "openai-responses" => Box::new(
+            OpenAiResponses::new(OpenAiConfig {
                 base_url: config.base_url.clone(),
                 api_key: config.resolve_api_key(),
                 model: config.model.clone(),
@@ -273,7 +293,7 @@ impl Catalog {
             (
                 !matches!(
                     self.entries[index].api.as_str(),
-                    "openai-completions" | "anthropic-messages"
+                    "openai-completions" | "openai-responses" | "anthropic-messages"
                 ),
                 Reverse(score),
             )
@@ -443,6 +463,33 @@ mod tests {
         assert_eq!(opus.model.provider(), Some("messages"));
         assert_eq!(opus.model.model_id(), Some("claude-opus-5-5"));
         assert!(Catalog::default().entries().is_empty());
+    }
+
+    #[test]
+    fn host_selects_openai_responses_adapter() {
+        let catalog = Catalog::new(
+            toml::from_str(
+                r#"
+                default_model = "responses"
+                [providers.openai]
+                api = "openai-responses"
+                base_url = "http://127.0.0.1:1/v1"
+                [models.responses]
+                provider = "openai"
+                model = "gpt-fixture"
+                reasoning = true
+                "#,
+            )
+            .unwrap(),
+            Tuning::default(),
+        );
+        let entry = &catalog.entries()[0];
+        assert!(entry.problem.is_none());
+        let connected = catalog.connect(0).unwrap().model;
+        assert_eq!(connected.api(), Some("openai-responses"));
+        assert_eq!(connected.provider(), Some("openai"));
+        assert_eq!(connected.model_id(), Some("gpt-fixture"));
+        assert!(connected.thinking_settings().reasoning);
     }
 
     #[test]

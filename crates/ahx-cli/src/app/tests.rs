@@ -51,6 +51,7 @@ fn streaming_preserves_manual_scroll_and_commits_one_message() {
 
             content: vec![ContentBlock::Text {
                 text: "你好".into(),
+                text_signature: None,
             }],
             usage: Default::default(),
             stop_reason: StopReason::Stop,
@@ -74,6 +75,7 @@ fn interrupted_stream_card_is_reconstructed_from_the_assistant_message() {
 
             content: vec![ContentBlock::Text {
                 text: "partial".into(),
+                text_signature: None,
             }],
             usage: Default::default(),
             stop_reason: StopReason::Aborted,

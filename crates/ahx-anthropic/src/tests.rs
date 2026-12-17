@@ -118,6 +118,7 @@ fn request<'a>(messages: &'a [Message], tools: &'a [ToolDefinition]) -> Completi
         temperature: None,
         thinking_level: ThinkingLevel::Medium,
         max_output_tokens: None,
+        session_id: None,
     }
 }
 
@@ -170,7 +171,7 @@ async fn request_and_stream_match_pi_node_fixture() {
     assert_eq!(message.usage.cache_read, expected["usage"]["cacheRead"]);
     assert_eq!(message.usage.cache_write, expected["usage"]["cacheWrite"]);
     assert_eq!(message.usage.total_tokens, expected["usage"]["totalTokens"]);
-    assert!(matches!(&message.content[0], ContentBlock::Text { text } if text == "hello"));
+    assert!(matches!(&message.content[0], ContentBlock::Text { text, .. } if text == "hello"));
     assert!(matches!(&message.content[1], ContentBlock::Thinking {
         thinking, thinking_signature: Some(signature), redacted: false
     } if thinking == "consider carefully" && signature == "sig-fixture"));

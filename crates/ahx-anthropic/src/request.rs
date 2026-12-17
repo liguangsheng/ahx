@@ -149,7 +149,7 @@ fn assistant_content(message: &ahx_core::AssistantMessage) -> Vec<Value> {
         .content
         .iter()
         .filter_map(|block| match block {
-            ahx_core::ContentBlock::Text { text } if !text.trim().is_empty() => {
+            ahx_core::ContentBlock::Text { text, .. } if !text.trim().is_empty() => {
                 Some(json!({"type":"text", "text":text}))
             }
             ahx_core::ContentBlock::Thinking {

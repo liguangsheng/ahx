@@ -298,7 +298,16 @@ fn assistant_value(message: &AssistantMessage) -> Value {
         .content
         .iter()
         .map(|block| match block {
-            ContentBlock::Text { text } => json!({"type": "text", "text": text}),
+            ContentBlock::Text {
+                text,
+                text_signature,
+            } => {
+                let mut value = json!({"type": "text", "text": text});
+                if let Some(signature) = text_signature {
+                    value["textSignature"] = json!(signature);
+                }
+                value
+            }
             ContentBlock::Thinking {
                 thinking,
                 thinking_signature,
@@ -397,6 +406,7 @@ mod tests {
             content: vec![
                 ContentBlock::Text {
                     text: "read".into(),
+                    text_signature: None,
                 },
                 ContentBlock::ToolCall(ToolCall {
                     thought_signature: None,
@@ -493,6 +503,7 @@ mod tests {
                 },
                 ContentBlock::Text {
                     text: "answer".into(),
+                    text_signature: None,
                 },
             ],
             usage: Usage::default(),
@@ -587,6 +598,7 @@ mod tests {
             content: vec![
                 ContentBlock::Text {
                     text: "file".into(),
+                    text_signature: None,
                 },
                 ContentBlock::ToolCall(call.clone()),
             ],

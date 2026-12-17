@@ -1,4 +1,7 @@
 mod reply;
+mod responses;
+
+pub use responses::OpenAiResponses;
 
 use ahx_core::{
     AssistantMessage, CompletionRequest, Message, Model, ModelError, TextSink, ToolResultMessage,
@@ -642,6 +645,7 @@ mod tests {
                 },
                 ContentBlock::Text {
                     text: "answer".into(),
+                    text_signature: None,
                 },
             ],
             usage: Default::default(),
@@ -666,6 +670,7 @@ mod tests {
 
                 content: vec![ContentBlock::Text {
                     text: "answer".into(),
+                    text_signature: None,
                 }],
                 usage: Default::default(),
                 stop_reason: StopReason::Stop,
@@ -736,6 +741,7 @@ mod tests {
             temperature: None,
             thinking_level: ahx_core::ThinkingLevel::Off,
             max_output_tokens: Some(16_384),
+            session_id: None,
         });
         let expected: Value =
             serde_json::from_str(include_str!("../tests/fixtures/pi_compaction_request.json"))
@@ -798,6 +804,7 @@ mod tests {
                 content: vec![
                     ContentBlock::Text {
                         text: "before".into(),
+                        text_signature: None,
                     },
                     ContentBlock::ToolCall(ToolCall {
                         thought_signature: None,
@@ -807,6 +814,7 @@ mod tests {
                     }),
                     ContentBlock::Text {
                         text: " after".into(),
+                        text_signature: None,
                     },
                     ContentBlock::ToolCall(ToolCall {
                         thought_signature: None,
@@ -840,6 +848,7 @@ mod tests {
 
                 content: vec![ContentBlock::Text {
                     text: "first round done".into(),
+                    text_signature: None,
                 }],
                 usage: Default::default(),
                 stop_reason: StopReason::Stop,
@@ -855,6 +864,7 @@ mod tests {
 
                 content: vec![ContentBlock::Text {
                     text: "second round".into(),
+                    text_signature: None,
                 }],
                 usage: Default::default(),
                 stop_reason: StopReason::Stop,
@@ -872,6 +882,7 @@ mod tests {
             temperature: Some(0.25),
             thinking_level: ahx_core::ThinkingLevel::Medium,
             max_output_tokens: None,
+            session_id: None,
         });
         assert_eq!(
             serde_json::to_string(&body).unwrap(),
@@ -929,6 +940,7 @@ mod tests {
             temperature: None,
             thinking_level: ahx_core::ThinkingLevel::Medium,
             max_output_tokens: None,
+            session_id: None,
         });
         assert_eq!(body["model"], "vendor/model-id");
         assert_eq!(

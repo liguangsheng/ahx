@@ -40,7 +40,10 @@ fn assistant(content: Vec<ContentBlock>) -> EntryPayload {
 }
 
 fn text(value: &str) -> ContentBlock {
-    ContentBlock::Text { text: value.into() }
+    ContentBlock::Text {
+        text: value.into(),
+        text_signature: None,
+    }
 }
 fn call(name: &str, arguments: Value) -> ContentBlock {
     ContentBlock::ToolCall(ToolCall {

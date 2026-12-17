@@ -278,7 +278,7 @@ impl AssistantMessage {
         self.content
             .iter()
             .filter_map(|block| match block {
-                ContentBlock::Text { text } => Some(text.as_str()),
+                ContentBlock::Text { text, .. } => Some(text.as_str()),
                 ContentBlock::Thinking { .. } | ContentBlock::ToolCall(_) => None,
             })
             .collect()
@@ -302,6 +302,7 @@ pub enum StreamDelta {
 pub enum ContentBlock {
     Text {
         text: String,
+        text_signature: Option<String>,
     },
     Thinking {
         thinking: String,
@@ -386,6 +387,7 @@ pub struct CompletionRequest<'a> {
     pub temperature: Option<f32>,
     pub thinking_level: ThinkingLevel,
     pub max_output_tokens: Option<u64>,
+    pub session_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

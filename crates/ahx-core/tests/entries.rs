@@ -78,7 +78,10 @@ fn reply(text: &str) -> AssistantMessage {
         provider: None,
         model: None,
 
-        content: vec![ContentBlock::Text { text: text.into() }],
+        content: vec![ContentBlock::Text {
+            text: text.into(),
+            text_signature: None,
+        }],
         usage: Usage {
             cache_read: 0,
             cache_write: 0,

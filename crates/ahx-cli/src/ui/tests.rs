@@ -106,6 +106,7 @@ fn conversation(app: &mut App) {
 
             content: vec![ContentBlock::Text {
                 text: "## 一个清晰的边界\n\n用 **Rust** 组合能力，保留 `Model`、`Tool` 和 `Plugin` 三个接口。\n\n```rust\nregistry.register_plugin(WorkspacePlugin::new(root)?)?;\n```".into(),
+                text_signature: None,
             }],
             usage: Usage {
                 cache_read: 0,
@@ -679,6 +680,7 @@ async fn resume_picker_filters_and_restores_session_history() {
                 },
                 ahx_core::ContentBlock::Text {
                     text: "restored answer".into(),
+                    text_signature: None,
                 },
             ],
             usage: Default::default(),

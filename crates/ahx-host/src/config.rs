@@ -16,6 +16,7 @@ const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 const DEFAULT_ANTHROPIC_BASE_URL: &str = "https://api.anthropic.com";
 const OPENAI_API: &str = "openai-completions";
 const ANTHROPIC_API: &str = "anthropic-messages";
+const OPENAI_RESPONSES_API: &str = "openai-responses";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -408,7 +409,10 @@ impl Config {
         if let Some(problem) = &self.thinking_problem {
             bail!("模型 {} 的 thinking 格式不可用：{problem}", self.model_name);
         }
-        if !matches!(self.api.as_str(), OPENAI_API | ANTHROPIC_API) {
+        if !matches!(
+            self.api.as_str(),
+            OPENAI_API | ANTHROPIC_API | OPENAI_RESPONSES_API
+        ) {
             bail!("{} 协议未支持", self.api);
         }
         Ok(())
@@ -909,7 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn anthropic_and_completions_are_supported_but_other_protocols_are_not() {
+    fn anthropic_completions_and_responses_are_supported() {
         let settings: Settings = toml::from_str(
             r#"
             default_provider = "messages"
@@ -948,6 +952,8 @@ mod tests {
             .unwrap();
         let mut responses = responses;
         responses.api = "openai-responses".into();
+        assert!(responses.ensure_supported_api().is_ok());
+        responses.api = "google-generative-ai".into();
         assert!(responses.ensure_supported_api().is_err());
         assert!(
             Settings::default()

@@ -390,6 +390,7 @@ impl Agent {
                         turn_prefix: false,
                         thinking_level: self.thinking_level,
                         reason,
+                        session_id: self.session_id,
                     },
                     &self.config.retry,
                     &cancellation,
@@ -413,6 +414,7 @@ impl Agent {
                     turn_prefix: false,
                     thinking_level: self.thinking_level,
                     reason,
+                    session_id: self.session_id,
                 },
                 &self.config.retry,
                 &cancellation,
@@ -436,6 +438,7 @@ impl Agent {
                     turn_prefix: true,
                     thinking_level: self.thinking_level,
                     reason,
+                    session_id: self.session_id,
                 },
                 &self.config.retry,
                 &cancellation,
@@ -684,6 +687,7 @@ impl Agent {
                         temperature: self.config.temperature,
                         thinking_level: self.thinking_level,
                         max_output_tokens: None,
+                        session_id: Some(self.session_id.to_string()),
                     };
                     let mut streamed_text = String::new();
                     let mut streamed_content = Vec::new();
@@ -704,7 +708,10 @@ impl Agent {
                             streamed_text.push_str(&text);
                             append_streamed_content(
                                 &mut streamed_content,
-                                crate::ContentBlock::Text { text: text.clone() },
+                                crate::ContentBlock::Text {
+                                    text: text.clone(),
+                                    text_signature: None,
+                                },
                             );
                             emit(AgentEvent::TextDelta(text));
                         }
@@ -1359,7 +1366,10 @@ fn append_streamed_content(content: &mut Vec<crate::ContentBlock>, block: crate:
         ) => {
             thinking.push_str(&delta);
         }
-        (Some(crate::ContentBlock::Text { text }), crate::ContentBlock::Text { text: delta }) => {
+        (
+            Some(crate::ContentBlock::Text { text, .. }),
+            crate::ContentBlock::Text { text: delta, .. },
+        ) => {
             text.push_str(&delta);
         }
         (_, block) => content.push(block),

@@ -18,7 +18,13 @@ impl Reply {
                 if !text.is_empty() {
                     on_delta(StreamDelta::Text(text.clone()));
                 }
-                (ContentBlock::Text { text }, String::new())
+                (
+                    ContentBlock::Text {
+                        text,
+                        text_signature: None,
+                    },
+                    String::new(),
+                )
             }
             "thinking" => {
                 let thinking = block["thinking"].as_str().unwrap_or_default().to_owned();
@@ -96,7 +102,7 @@ impl Reply {
         })?;
         let delta = &event["delta"];
         match (block, delta["type"].as_str().unwrap_or_default()) {
-            (ContentBlock::Text { text }, "text_delta") => {
+            (ContentBlock::Text { text, .. }, "text_delta") => {
                 let part = delta["text"].as_str().unwrap_or_default();
                 text.push_str(part);
                 on_delta(StreamDelta::Text(part.to_owned()));

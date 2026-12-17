@@ -23,7 +23,10 @@ fn assistant(
 }
 
 fn text(text: &str) -> ContentBlock {
-    ContentBlock::Text { text: text.into() }
+    ContentBlock::Text {
+        text: text.into(),
+        text_signature: None,
+    }
 }
 
 fn thinking(text: &str, signature: Option<&str>, redacted: bool) -> ContentBlock {
@@ -68,7 +71,7 @@ fn comparable(message: &Message) -> Value {
                     StopReason::Aborted => "aborted",
                 },
                 "content": assistant.content.iter().map(|block| match block {
-                    ContentBlock::Text { text } => json!({"type":"text", "text":text}),
+                    ContentBlock::Text { text, .. } => json!({"type":"text", "text":text}),
                     ContentBlock::Thinking { thinking, thinking_signature, redacted } => {
                         let mut block = json!({"type":"thinking", "thinking":thinking});
                         if let Some(signature) = thinking_signature { block["thinkingSignature"] = json!(signature); }

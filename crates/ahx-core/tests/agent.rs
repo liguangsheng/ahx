@@ -22,6 +22,7 @@ struct Script {
     /// 每次请求发给模型的工具名。
     offered: Vec<Vec<String>>,
     thinking_levels: Vec<ThinkingLevel>,
+    session_ids: Vec<Option<String>>,
     context_window: u64,
     stream_before_error: Option<String>,
     pending_after_text: Option<(String, Arc<Notify>)>,
@@ -63,6 +64,7 @@ impl Model for MockModel {
             script.requests.push(request.messages.to_vec());
             script.request_bytes.push(request_bytes(&request));
             script.thinking_levels.push(request.thinking_level);
+            script.session_ids.push(request.session_id.clone());
             script.system_prompts.push(request.system_prompt.to_owned());
             script
                 .offered
@@ -119,7 +121,7 @@ fn request_message(message: &Message) -> Value {
         Message::Assistant(assistant) => json!({
             "role":"assistant",
             "content": assistant.content.iter().map(|block| match block {
-                ContentBlock::Text { text } => json!({"type":"text", "text":text}),
+                ContentBlock::Text { text, .. } => json!({"type":"text", "text":text}),
                 ContentBlock::Thinking { thinking, .. } => json!({"type":"thinking", "thinking":thinking}),
                 ContentBlock::ToolCall(call) => json!({
                     "type":"toolCall", "id":call.id, "name":call.name, "arguments":call.arguments
@@ -357,6 +359,7 @@ fn response(content: &str, calls: Vec<ToolCall>) -> AssistantMessage {
     if !content.is_empty() {
         blocks.push(ContentBlock::Text {
             text: content.into(),
+            text_signature: None,
         });
     }
     blocks.extend(calls.into_iter().map(ContentBlock::ToolCall));
@@ -389,6 +392,7 @@ fn scripted(replies: Vec<Result<AssistantMessage, ModelError>>) -> Arc<Mutex<Scr
         system_prompts: Vec::new(),
         offered: Vec::new(),
         thinking_levels: Vec::new(),
+        session_ids: Vec::new(),
         context_window: ahx_core::DEFAULT_CONTEXT_WINDOW,
         stream_before_error: None,
         pending_after_text: None,
@@ -460,6 +464,26 @@ impl Plugin for Pack {
             .map(|name| Box::new(Named(name)) as Box<dyn Tool>)
             .collect()
     }
+}
+
+#[tokio::test]
+async fn model_requests_include_the_current_session_id_for_cache_keys() {
+    let script = scripted(vec![Ok(response("answer", vec![]))]);
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        ToolRegistry::new(),
+        AgentConfig::default(),
+    );
+    let expected_session_id = agent.session_id().to_string();
+    agent
+        .run_turn("hello", CancellationToken::new(), |_| {})
+        .await;
+    assert_eq!(
+        script.lock().unwrap().session_ids,
+        [Some(expected_session_id)]
+    );
 }
 
 #[test]
@@ -1880,6 +1904,7 @@ async fn length_truncation_is_logged_without_running_embedded_tools() {
             content: vec![
                 ContentBlock::Text {
                     text: "partial reply".into(),
+                    text_signature: None,
                 },
                 ContentBlock::ToolCall(ToolCall {
                     thought_signature: None,

@@ -8,6 +8,7 @@ pub(crate) struct SummaryOptions {
     pub turn_prefix: bool,
     pub thinking_level: ThinkingLevel,
     pub reason: CompactionReason,
+    pub session_id: crate::SessionId,
 }
 
 pub(crate) async fn summarize(
@@ -37,6 +38,7 @@ pub(crate) async fn summarize(
             temperature: None,
             thinking_level: options.thinking_level,
             max_output_tokens: Some(max_output_tokens),
+            session_id: Some(options.session_id.to_string()),
         };
         let mut on_text = |_: &str| {};
         let response = tokio::select! {
@@ -141,7 +143,7 @@ fn validate_response(
         .content
         .iter()
         .filter_map(|block| match block {
-            crate::ContentBlock::Text { text } => Some(text.as_str()),
+            crate::ContentBlock::Text { text, .. } => Some(text.as_str()),
             _ => None,
         })
         .collect::<Vec<_>>()
