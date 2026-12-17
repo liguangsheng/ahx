@@ -144,7 +144,18 @@ ahx --api-key-env PROJECT_LLM_KEY
 
 provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示名，`api` 是协议类型，`baseUrl` 对应 `base_url`，模型的 `id` 对应 `model`；`api` 和 `base_url` 既可以写在 provider 上，也可以写在单个模型上。价格等元数据 ahx 尚未使用；`context_window` 与 thinking 配置见下文。密钥只以 `api_key_env` 引用环境变量：Pi 里写成 `"$NAME"` 的 `apiKey` 对应 `api_key_env = "NAME"`，不要把明文密钥抄进配置文件。
 
-同一个模型 ID 出现在多个 provider 时，别名带 provider 前缀来区分，例如 `local` 也提供 `vendor/coder-model` 时写成 `[models."local/vendor/coder-model"]`（含 `/` 的键要加引号）。协议决定用哪个 adapter，ahx 目前只有 `openai-completions`：启动模型的协议是 `anthropic-messages`、`openai-responses`、`google-generative-ai` 等其他类型时，启动前即报错，不会把请求发到错误端点；`/model` 里这类模型只列出并标“不可用”。
+同一个模型 ID 出现在多个 provider 时，别名带 provider 前缀来区分，例如 `local` 也提供 `vendor/coder-model` 时写成 `[models."local/vendor/coder-model"]`（含 `/` 的键要加引号）。`api` 决定使用的 adapter；目前支持 `openai-completions`、`anthropic-messages`、`openai-responses` 和 `google-generative-ai`。未支持的协议会在启动前报错，不会把请求发到错误端点；`/model` 中暂未支持的模型会标为不可用。
+
+各协议的默认服务地址与认证方式：
+
+| `api` | 默认 `base_url` | 认证 |
+| --- | --- | --- |
+| `openai-completions` | `https://api.openai.com/v1` | `Authorization: Bearer` |
+| `anthropic-messages` | `https://api.anthropic.com` | `x-api-key` |
+| `openai-responses` | `https://api.openai.com/v1` | `Authorization: Bearer` |
+| `google-generative-ai` | `https://generativelanguage.googleapis.com/v1beta` | `x-goog-api-key` |
+
+兼容端点可以在 provider 或单个 model 上覆盖 `base_url`。
 
 `model` 既可以是 `[models.<alias>]` 中的别名，也可以直接是 provider 接受的模型 ID。`api_key_env` 只保存环境变量名，不保存密钥本身；优先级为模型、provider、顶层。命令行 `--api-key-env` 和 `AHX_API_KEY_ENV` 可覆盖配置；明文 `--api-key` / `AHX_API_KEY` 优先级最高。
 
