@@ -55,12 +55,13 @@ pub fn is_context_overflow(message: &AssistantMessage, context_window: u64) -> b
         }
     }
     if context_window > 0 {
-        if message.stop_reason == StopReason::Stop && message.usage.input > context_window {
+        let input_tokens = message.usage.input.saturating_add(message.usage.cache_read);
+        if message.stop_reason == StopReason::Stop && input_tokens > context_window {
             return true;
         }
         if message.stop_reason == StopReason::Length
             && message.usage.output == 0
-            && u128::from(message.usage.input) * 100 >= u128::from(context_window) * 99
+            && u128::from(input_tokens) * 100 >= u128::from(context_window) * 99
         {
             return true;
         }
@@ -80,8 +81,15 @@ mod tests {
         output: u64,
     ) -> AssistantMessage {
         AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: Vec::new(),
             usage: Usage {
+                cache_read: 0,
+                cache_write: 0,
+
                 input,
                 output,
                 total_tokens: input + output,
@@ -149,5 +157,8 @@ mod tests {
             &message(StopReason::Length, None, 98, 0),
             100
         ));
+        let mut cached = message(StopReason::Stop, None, 95, 2);
+        cached.usage.cache_read = 6;
+        assert!(is_context_overflow(&cached, 100));
     }
 }

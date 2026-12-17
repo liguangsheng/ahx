@@ -444,6 +444,8 @@ impl Agent {
             .await?;
             usage.input = usage.input.saturating_add(prefix_usage.input);
             usage.output = usage.output.saturating_add(prefix_usage.output);
+            usage.cache_read = usage.cache_read.saturating_add(prefix_usage.cache_read);
+            usage.cache_write = usage.cache_write.saturating_add(prefix_usage.cache_write);
             usage.total_tokens = usage.total_tokens.saturating_add(prefix_usage.total_tokens);
             format!(
                 "{history_summary}\n\n---\n\n**Turn Context (split turn):**\n\n{prefix_summary}"
@@ -513,8 +515,24 @@ impl Agent {
     }
 
     /// 记录一条不来自模型回合的消息（例如用户 `!` 命令）；下一轮投影时按规则带入。
-    pub fn record_message(&mut self, message: Message) {
+    pub fn record_message(&mut self, mut message: Message) {
+        self.stamp_message_metadata(&mut message);
         self.push_entry(EntryPayload::Message(message));
+    }
+
+    fn stamp_message_metadata(&self, message: &mut Message) {
+        let Message::Assistant(assistant) = message else {
+            return;
+        };
+        if assistant.api.is_none() {
+            assistant.api = self.model.api().map(str::to_owned);
+        }
+        if assistant.provider.is_none() {
+            assistant.provider = self.model.provider().map(str::to_owned);
+        }
+        if assistant.model.is_none() {
+            assistant.model = self.model.model_id().map(str::to_owned);
+        }
     }
 
     fn push_entry(&mut self, payload: EntryPayload) -> Entry {
@@ -669,6 +687,9 @@ impl Agent {
                             append_streamed_content(
                                 &mut streamed_content,
                                 crate::ContentBlock::Thinking {
+                                    thinking_signature: None,
+                                    redacted: false,
+
                                     thinking: text.clone(),
                                 },
                             );
@@ -897,6 +918,8 @@ impl Agent {
 
                 usage.input += message.usage.input;
                 usage.output += message.usage.output;
+                usage.cache_read += message.usage.cache_read;
+                usage.cache_write += message.usage.cache_write;
                 usage.total_tokens += message.usage.total_tokens;
                 let text = message.text();
                 let stop_reason = message.stop_reason;
@@ -1102,7 +1125,8 @@ impl Agent {
         }
     }
 
-    fn append_message(&mut self, message: Message, emit: &mut impl FnMut(AgentEvent)) {
+    fn append_message(&mut self, mut message: Message, emit: &mut impl FnMut(AgentEvent)) {
+        self.stamp_message_metadata(&mut message);
         self.push_entry(EntryPayload::Message(message.clone()));
         self.context_usage =
             crate::context::context_usage(&self.active_entries(), self.model.context_window());
@@ -1290,6 +1314,10 @@ fn finish_turn(
 
 fn aborted_assistant(content: Vec<crate::ContentBlock>) -> AssistantMessage {
     AssistantMessage {
+        api: None,
+        provider: None,
+        model: None,
+
         content,
         usage: Usage::default(),
         stop_reason: StopReason::Aborted,
@@ -1299,6 +1327,10 @@ fn aborted_assistant(content: Vec<crate::ContentBlock>) -> AssistantMessage {
 
 fn error_assistant(content: Vec<crate::ContentBlock>, error: String) -> AssistantMessage {
     AssistantMessage {
+        api: None,
+        provider: None,
+        model: None,
+
         content,
         usage: Usage::default(),
         stop_reason: StopReason::Error,
@@ -1309,8 +1341,16 @@ fn error_assistant(content: Vec<crate::ContentBlock>, error: String) -> Assistan
 fn append_streamed_content(content: &mut Vec<crate::ContentBlock>, block: crate::ContentBlock) {
     match (content.last_mut(), block) {
         (
-            Some(crate::ContentBlock::Thinking { thinking }),
-            crate::ContentBlock::Thinking { thinking: delta },
+            Some(crate::ContentBlock::Thinking {
+                thinking_signature: None,
+                redacted: false,
+                thinking,
+            }),
+            crate::ContentBlock::Thinking {
+                thinking_signature: None,
+                redacted: false,
+                thinking: delta,
+            },
         ) => {
             thinking.push_str(&delta);
         }

@@ -131,6 +131,7 @@ pub struct LoadedSession {
     pub cwd: PathBuf,
     pub name: Option<String>,
     pub provider: Option<String>,
+    pub api: Option<String>,
     pub model_id: Option<String>,
     pub thinking_level: Option<ahx_core::ThinkingLevel>,
 }
@@ -386,6 +387,7 @@ fn load_session(path: &Path) -> anyhow::Result<LoadedSession> {
         .filter_map(|entry| Some((entry.get("id")?.as_str()?, entry)))
         .collect();
     let mut provider = None;
+    let mut api = None;
     let mut model_id = None;
     let mut thinking_level = None;
     for entry in &active_entries {
@@ -403,6 +405,9 @@ fn load_session(path: &Path) -> anyhow::Result<LoadedSession> {
                     .get(entry.id.as_str())
                     .and_then(|entry| entry.get("message"))
                 {
+                    if let Some(value) = message.get("api").and_then(Value::as_str) {
+                        api = Some(value.to_owned());
+                    }
                     if let Some(value) = message.get("provider").and_then(Value::as_str) {
                         provider = Some(value.to_owned());
                     }
@@ -421,6 +426,7 @@ fn load_session(path: &Path) -> anyhow::Result<LoadedSession> {
         cwd,
         name,
         provider,
+        api,
         model_id,
         thinking_level,
     })
@@ -516,16 +522,38 @@ fn message_value(message: &Message, timestamp_ms: u64) -> Value {
         Message::Assistant(assistant) => {
             let content: Vec<Value> = assistant.content.iter().map(|block| match block {
                 ahx_core::ContentBlock::Text { text } => json!({"type":"text", "text":text}),
-                ahx_core::ContentBlock::Thinking { thinking } => json!({"type":"thinking", "thinking":thinking}),
+                ahx_core::ContentBlock::Thinking {
+                    thinking,
+                    thinking_signature,
+                    redacted,
+                } => {
+                    let mut value = json!({"type":"thinking", "thinking":thinking});
+                    if let Some(signature) = thinking_signature {
+                        value["thinkingSignature"] = json!(signature);
+                    }
+                    if *redacted {
+                        value["redacted"] = json!(true);
+                    }
+                    value
+                },
                 ahx_core::ContentBlock::ToolCall(call) => json!({"type":"toolCall", "id":call.id, "name":call.name, "arguments":call.arguments}),
             }).collect();
             let mut value = json!({
                 "role":"assistant", "content":content,
                 "usage":{"input":assistant.usage.input, "output":assistant.usage.output,
-                    "cacheRead":0, "cacheWrite":0, "totalTokens":assistant.usage.total_tokens,
+                    "cacheRead":assistant.usage.cache_read, "cacheWrite":assistant.usage.cache_write, "totalTokens":assistant.usage.total_tokens,
                     "cost":{"input":0.0,"output":0.0,"cacheRead":0.0,"cacheWrite":0.0,"total":0.0}},
                 "stopReason": stop_reason(assistant.stop_reason), "timestamp":timestamp_ms
             });
+            if let Some(api) = &assistant.api {
+                value["api"] = json!(api);
+            }
+            if let Some(provider) = &assistant.provider {
+                value["provider"] = json!(provider);
+            }
+            if let Some(model) = &assistant.model {
+                value["model"] = json!(model);
+            }
             if let Some(error) = &assistant.error_message {
                 value["errorMessage"] = json!(error);
             }
@@ -572,8 +600,8 @@ fn usage_value(usage: &ahx_core::Usage) -> Value {
     json!({
         "input": usage.input,
         "output": usage.output,
-        "cacheRead": 0,
-        "cacheWrite": 0,
+        "cacheRead": usage.cache_read,
+        "cacheWrite": usage.cache_write,
         "totalTokens": usage.total_tokens,
         "cost": {"input":0.0,"output":0.0,"cacheRead":0.0,"cacheWrite":0.0,"total":0.0}
     })
@@ -581,6 +609,14 @@ fn usage_value(usage: &ahx_core::Usage) -> Value {
 
 fn parse_usage(value: &Value) -> Option<ahx_core::Usage> {
     Some(ahx_core::Usage {
+        cache_read: value
+            .get("cacheRead")
+            .and_then(Value::as_u64)
+            .unwrap_or_default(),
+        cache_write: value
+            .get("cacheWrite")
+            .and_then(Value::as_u64)
+            .unwrap_or_default(),
         input: value.get("input")?.as_u64()?,
         output: value.get("output")?.as_u64()?,
         total_tokens: value
@@ -676,6 +712,14 @@ fn parse_message(value: &Value) -> Option<Message> {
                     }),
                     "thinking" => Some(ahx_core::ContentBlock::Thinking {
                         thinking: block["thinking"].as_str().unwrap_or_default().to_owned(),
+                        thinking_signature: block
+                            .get("thinkingSignature")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        redacted: block
+                            .get("redacted")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                     }),
                     "toolCall" => Some(ahx_core::ContentBlock::ToolCall(ahx_core::ToolCall {
                         id: block["id"].as_str()?.to_owned(),
@@ -687,6 +731,8 @@ fn parse_message(value: &Value) -> Option<Message> {
                 .collect();
             let usage = &value["usage"];
             let usage = ahx_core::Usage {
+                cache_read: usage["cacheRead"].as_u64().unwrap_or_default(),
+                cache_write: usage["cacheWrite"].as_u64().unwrap_or_default(),
                 input: usage["input"].as_u64().unwrap_or_default(),
                 output: usage["output"].as_u64().unwrap_or_default(),
                 total_tokens: usage["totalTokens"].as_u64().unwrap_or_default(),
@@ -699,6 +745,15 @@ fn parse_message(value: &Value) -> Option<Message> {
                 _ => ahx_core::StopReason::Stop,
             };
             Message::Assistant(ahx_core::AssistantMessage {
+                api: value.get("api").and_then(Value::as_str).map(str::to_owned),
+                provider: value
+                    .get("provider")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                model: value
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
                 content,
                 usage,
                 stop_reason,
@@ -938,6 +993,10 @@ mod tests {
                 "00000004",
                 Some("00000003"),
                 EntryPayload::Message(Message::Assistant(ahx_core::AssistantMessage {
+                    api: None,
+                    provider: None,
+                    model: None,
+
                     content: vec![ahx_core::ContentBlock::Text {
                         text: "old answer".into(),
                     }],
@@ -1002,6 +1061,71 @@ mod tests {
     }
 
     #[test]
+    fn assistant_identity_cached_usage_and_redacted_thinking_round_trip() {
+        let root = tempfile::tempdir().unwrap();
+        let cwd = root.path().join("workspace");
+        fs::create_dir_all(&cwd).unwrap();
+        let store = SessionStore::new(root.path(), &cwd, None);
+        let (_header, writer) = store.create().unwrap();
+        writer.append(&entry(
+            "00000001",
+            None,
+            EntryPayload::Message(Message::Assistant(ahx_core::AssistantMessage {
+                api: Some("anthropic-messages".into()),
+                provider: Some("anthropic".into()),
+                model: Some("claude-fixture".into()),
+                content: vec![ahx_core::ContentBlock::Thinking {
+                    thinking: "hidden".into(),
+                    thinking_signature: Some("opaque-payload".into()),
+                    redacted: true,
+                }],
+                usage: ahx_core::Usage {
+                    input: 8,
+                    output: 2,
+                    cache_read: 4,
+                    cache_write: 1,
+                    total_tokens: 15,
+                },
+                stop_reason: ahx_core::StopReason::Stop,
+                error_message: None,
+            })),
+        ));
+        let raw: Value = serde_json::from_str(
+            fs::read_to_string(writer.path())
+                .unwrap()
+                .lines()
+                .nth(1)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(raw["message"]["api"], "anthropic-messages");
+        assert_eq!(raw["message"]["provider"], "anthropic");
+        assert_eq!(raw["message"]["model"], "claude-fixture");
+        assert_eq!(raw["message"]["usage"]["cacheRead"], 4);
+        assert_eq!(raw["message"]["usage"]["cacheWrite"], 1);
+        assert_eq!(
+            raw["message"]["content"][0]["thinkingSignature"],
+            "opaque-payload"
+        );
+        assert_eq!(raw["message"]["content"][0]["redacted"], true);
+
+        let loaded = store.load(writer.path()).unwrap();
+        assert_eq!(loaded.api.as_deref(), Some("anthropic-messages"));
+        assert_eq!(loaded.provider.as_deref(), Some("anthropic"));
+        let EntryPayload::Message(Message::Assistant(message)) = &loaded.entries[0].payload else {
+            panic!("expected assistant entry");
+        };
+        assert_eq!(message.model.as_deref(), Some("claude-fixture"));
+        assert_eq!(message.usage.cache_read, 4);
+        assert_eq!(message.usage.cache_write, 1);
+        assert!(
+            matches!(&message.content[0], ahx_core::ContentBlock::Thinking {
+            thinking_signature: Some(signature), redacted: true, ..
+        } if signature == "opaque-payload")
+        );
+    }
+
+    #[test]
     fn fork_branch_copies_only_selected_path_and_rechains_parents() {
         let root = tempfile::tempdir().unwrap();
         let cwd = root.path().join("workspace");
@@ -1021,6 +1145,10 @@ mod tests {
                 "00000002",
                 Some("00000001"),
                 EntryPayload::Message(Message::Assistant(ahx_core::AssistantMessage {
+                    api: None,
+                    provider: None,
+                    model: None,
+
                     content: vec![ahx_core::ContentBlock::Text {
                         text: "reply".into(),
                     }],
@@ -1085,6 +1213,10 @@ mod tests {
                 "00000003",
                 Some("00000002"),
                 EntryPayload::Message(Message::Assistant(ahx_core::AssistantMessage {
+                    api: None,
+                    provider: None,
+                    model: None,
+
                     content: vec![ahx_core::ContentBlock::Text {
                         text: "summarized reply".into(),
                     }],
@@ -1108,6 +1240,9 @@ mod tests {
                     first_kept_entry_id: "00000004".into(),
                     tokens_before: 32_000,
                     usage: Some(ahx_core::Usage {
+                        cache_read: 0,
+                        cache_write: 0,
+
                         input: 100,
                         output: 20,
                         total_tokens: 120,

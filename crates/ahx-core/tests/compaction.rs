@@ -14,6 +14,10 @@ fn user(text: &str) -> EntryPayload {
 
 fn assistant(content: Vec<ContentBlock>) -> EntryPayload {
     EntryPayload::Message(Message::Assistant(AssistantMessage {
+        api: None,
+        provider: None,
+        model: None,
+
         stop_reason: if content
             .iter()
             .any(|block| matches!(block, ContentBlock::ToolCall(_)))
@@ -24,6 +28,9 @@ fn assistant(content: Vec<ContentBlock>) -> EntryPayload {
         },
         content,
         usage: Usage {
+            cache_read: 0,
+            cache_write: 0,
+
             input: 30,
             output: 3,
             total_tokens: 33,
@@ -118,6 +125,9 @@ fn cases() -> Vec<(&'static str, Vec<EntryPayload>, u64)> {
                 user("路径 🦀 中文"),
                 assistant(vec![
                     ContentBlock::Thinking {
+                        thinking_signature: None,
+                        redacted: false,
+
                         thinking: "hidden".into(),
                     },
                     text("one"),
@@ -164,8 +174,15 @@ fn cases() -> Vec<(&'static str, Vec<EntryPayload>, u64)> {
                 system(),
                 user("big input"),
                 EntryPayload::Message(Message::Assistant(AssistantMessage {
+                    api: None,
+                    provider: None,
+                    model: None,
+
                     content: vec![text("failed")],
                     usage: Usage {
+                        cache_read: 0,
+                        cache_write: 0,
+
                         input: 30,
                         output: 3,
                         total_tokens: 33,
@@ -388,6 +405,10 @@ fn overflow_patterns_match_pi_node_fixture() {
     let cases: Value = serde_json::from_str(include_str!("fixtures/pi_overflow.json")).unwrap();
     for case in cases.as_array().unwrap() {
         let message = AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: Vec::new(),
             usage: Usage::default(),
             stop_reason: StopReason::Error,

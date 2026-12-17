@@ -67,12 +67,29 @@ pub struct Switch {
     pub missing_key: Option<String>,
 }
 
-pub struct ConnectedModel(Box<dyn Model>);
+pub struct ConnectedModel {
+    model: Box<dyn Model>,
+    api: String,
+    provider: String,
+    model_id: String,
+}
 
 #[async_trait]
 impl Model for ConnectedModel {
     fn name(&self) -> &str {
-        self.0.name()
+        self.model.name()
+    }
+
+    fn api(&self) -> Option<&str> {
+        Some(&self.api)
+    }
+
+    fn provider(&self) -> Option<&str> {
+        Some(&self.provider)
+    }
+
+    fn model_id(&self) -> Option<&str> {
+        Some(&self.model_id)
     }
 
     async fn complete(
@@ -80,19 +97,19 @@ impl Model for ConnectedModel {
         request: CompletionRequest<'_>,
         on_text: &mut TextSink<'_>,
     ) -> Result<AssistantMessage, ModelError> {
-        self.0.complete(request, on_text).await
+        self.model.complete(request, on_text).await
     }
 
     fn thinking_settings(&self) -> ThinkingSettings {
-        self.0.thinking_settings()
+        self.model.thinking_settings()
     }
 
     fn context_window(&self) -> u64 {
-        self.0.context_window()
+        self.model.context_window()
     }
 
     fn max_output_tokens(&self) -> u64 {
-        self.0.max_output_tokens()
+        self.model.max_output_tokens()
     }
 
     async fn complete_with_deltas(
@@ -100,7 +117,7 @@ impl Model for ConnectedModel {
         request: CompletionRequest<'_>,
         on_delta: &mut DeltaSink<'_>,
     ) -> Result<AssistantMessage, ModelError> {
-        self.0.complete_with_deltas(request, on_delta).await
+        self.model.complete_with_deltas(request, on_delta).await
     }
 }
 
@@ -124,7 +141,12 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
             config.provider_name, config.model_name
         )
     })?;
-    Ok(ConnectedModel(Box::new(model)))
+    Ok(ConnectedModel {
+        model: Box::new(model),
+        api: config.api.clone(),
+        provider: config.provider.clone(),
+        model_id: config.model.clone(),
+    })
 }
 
 impl Catalog {
@@ -372,6 +394,9 @@ mod tests {
         let catalog = catalog();
         let flash = catalog.connect(0).unwrap();
         assert_eq!(flash.name, "GLM 5.3 Flash");
+        assert_eq!(flash.model.api(), Some("openai-completions"));
+        assert_eq!(flash.model.provider(), Some("compat"));
+        assert_eq!(flash.model.model_id(), Some("glm-5.3-flash"));
         assert_eq!(flash.temperature, Some(0.3));
         assert_eq!(
             flash.missing_key.as_deref(),

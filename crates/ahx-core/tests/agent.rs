@@ -120,7 +120,7 @@ fn request_message(message: &Message) -> Value {
             "role":"assistant",
             "content": assistant.content.iter().map(|block| match block {
                 ContentBlock::Text { text } => json!({"type":"text", "text":text}),
-                ContentBlock::Thinking { thinking } => json!({"type":"thinking", "thinking":thinking}),
+                ContentBlock::Thinking { thinking, .. } => json!({"type":"thinking", "thinking":thinking}),
                 ContentBlock::ToolCall(call) => json!({
                     "type":"toolCall", "id":call.id, "name":call.name, "arguments":call.arguments
                 }),
@@ -361,6 +361,10 @@ fn response(content: &str, calls: Vec<ToolCall>) -> AssistantMessage {
     }
     blocks.extend(calls.into_iter().map(ContentBlock::ToolCall));
     AssistantMessage {
+        api: None,
+        provider: None,
+        model: None,
+
         content: blocks,
         usage: Usage::default(),
         stop_reason,
@@ -399,6 +403,9 @@ fn response_with_usage(
 ) -> AssistantMessage {
     let mut message = response(content, calls);
     message.usage = Usage {
+        cache_read: 0,
+        cache_write: 0,
+
         input,
         output,
         total_tokens: input.saturating_add(output),
@@ -1852,6 +1859,10 @@ async fn max_tool_rounds_records_error_results_and_allows_a_followup_turn() {
 async fn length_truncation_is_logged_without_running_embedded_tools() {
     let script = scripted(vec![
         Ok(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: vec![
                 ContentBlock::Text {
                     text: "partial reply".into(),

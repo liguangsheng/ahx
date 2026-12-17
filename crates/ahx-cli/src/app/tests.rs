@@ -45,6 +45,10 @@ fn streaming_preserves_manual_scroll_and_commits_one_message() {
     assert_eq!(app.scroll.offset, Some(12));
     app.apply_event(AgentEvent::MessageAdded {
         message: Message::Assistant(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: vec![ContentBlock::Text {
                 text: "你好".into(),
             }],
@@ -64,6 +68,10 @@ fn interrupted_stream_card_is_reconstructed_from_the_assistant_message() {
     app.apply_event(AgentEvent::TextDelta("partial".into()));
     app.apply_event(AgentEvent::MessageAdded {
         message: Message::Assistant(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: vec![ContentBlock::Text {
                 text: "partial".into(),
             }],

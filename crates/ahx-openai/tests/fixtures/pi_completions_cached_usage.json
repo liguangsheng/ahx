@@ -1,0 +1,18 @@
+{
+  "wire": {
+    "prompt_tokens": 100,
+    "completion_tokens": 20,
+    "total_tokens": 120,
+    "prompt_tokens_details": {
+      "cached_tokens": 30,
+      "cache_write_tokens": 10
+    }
+  },
+  "expected": {
+    "input": 60,
+    "output": 20,
+    "cache_read": 30,
+    "cache_write": 10,
+    "total_tokens": 120
+  }
+}

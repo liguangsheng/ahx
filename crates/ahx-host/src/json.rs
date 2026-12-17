@@ -298,8 +298,19 @@ fn assistant_value(message: &AssistantMessage) -> Value {
         .iter()
         .map(|block| match block {
             ContentBlock::Text { text } => json!({"type": "text", "text": text}),
-            ContentBlock::Thinking { thinking } => {
-                json!({"type": "thinking", "thinking": thinking})
+            ContentBlock::Thinking {
+                thinking,
+                thinking_signature,
+                redacted,
+            } => {
+                let mut value = json!({"type": "thinking", "thinking": thinking});
+                if let Some(signature) = thinking_signature {
+                    value["thinkingSignature"] = json!(signature);
+                }
+                if *redacted {
+                    value["redacted"] = json!(true);
+                }
+                value
             }
             ContentBlock::ToolCall(call) => json!({
                 "type": "toolCall",
@@ -314,6 +325,15 @@ fn assistant_value(message: &AssistantMessage) -> Value {
     object.insert("content".into(), json!(content));
     object.insert("usage".into(), usage_value(&message.usage));
     object.insert("stopReason".into(), json!(stop_reason(message.stop_reason)));
+    if let Some(api) = &message.api {
+        object.insert("api".into(), json!(api));
+    }
+    if let Some(provider) = &message.provider {
+        object.insert("provider".into(), json!(provider));
+    }
+    if let Some(model) = &message.model {
+        object.insert("model".into(), json!(model));
+    }
     if let Some(error) = &message.error_message {
         object.insert("errorMessage".into(), json!(error));
     }
@@ -342,6 +362,8 @@ fn usage_value(usage: &Usage) -> Value {
     json!({
         "input": usage.input,
         "output": usage.output,
+        "cacheRead": usage.cache_read,
+        "cacheWrite": usage.cache_write,
         "totalTokens": usage.total_tokens
     })
 }
@@ -365,6 +387,9 @@ mod tests {
     #[test]
     fn serializes_messages_with_pi_roles_and_camel_case_keys() {
         let message = Message::Assistant(AssistantMessage {
+            api: Some("openai-completions".into()),
+            provider: Some("fixture".into()),
+            model: Some("fixture-model".into()),
             content: vec![
                 ContentBlock::Text {
                     text: "read".into(),
@@ -376,6 +401,8 @@ mod tests {
                 }),
             ],
             usage: Usage {
+                cache_read: 0,
+                cache_write: 0,
                 input: 2,
                 output: 3,
                 total_tokens: 5,
@@ -391,7 +418,10 @@ mod tests {
                     {"type":"text","text":"read"},
                     {"type":"toolCall","id":"call-1","name":"read","arguments":{"path":"README.md"}}
                 ],
-                "usage":{"input":2,"output":3,"totalTokens":5},
+                "api":"openai-completions",
+                "provider":"fixture",
+                "model":"fixture-model",
+                "usage":{"input":2,"output":3,"cacheRead":0,"cacheWrite":0,"totalTokens":5},
                 "stopReason":"toolUse"
             })
         );
@@ -404,14 +434,56 @@ mod tests {
     }
 
     #[test]
+    fn assistant_events_keep_model_identity_cached_usage_and_thinking_metadata() {
+        let message = AssistantMessage {
+            api: Some("anthropic-messages".into()),
+            provider: Some("anthropic".into()),
+            model: Some("claude-fixture".into()),
+            content: vec![ContentBlock::Thinking {
+                thinking: "redacted".into(),
+                thinking_signature: Some("opaque".into()),
+                redacted: true,
+            }],
+            usage: Usage {
+                input: 4,
+                output: 2,
+                cache_read: 3,
+                cache_write: 1,
+                total_tokens: 10,
+            },
+            stop_reason: StopReason::Stop,
+            error_message: None,
+        };
+        assert_eq!(
+            assistant_value(&message),
+            json!({
+                "role":"assistant",
+                "api":"anthropic-messages",
+                "provider":"anthropic",
+                "model":"claude-fixture",
+                "content":[{"type":"thinking","thinking":"redacted","thinkingSignature":"opaque","redacted":true}],
+                "usage":{"input":4,"output":2,"cacheRead":3,"cacheWrite":1,"totalTokens":10},
+                "stopReason":"stop"
+            })
+        );
+    }
+
+    #[test]
     fn thinking_deltas_and_blocks_keep_their_content_indices_and_shape() {
         let mut encoder = JsonEventEncoder::default();
         let mut records = encoder.event(&AgentEvent::AssistantStarted);
         records.extend(encoder.event(&AgentEvent::ThinkingDelta("reason".into())));
         records.extend(encoder.event(&AgentEvent::TextDelta("answer".into())));
         let assistant = Message::Assistant(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: vec![
                 ContentBlock::Thinking {
+                    thinking_signature: None,
+                    redacted: false,
+
                     thinking: "reason".into(),
                 },
                 ContentBlock::Text {
@@ -465,6 +537,9 @@ mod tests {
                 tokens_before: 150_000,
                 estimated_tokens_after: 20_000,
                 usage: Usage {
+                    cache_read: 0,
+                    cache_write: 0,
+
                     input: 100,
                     output: 10,
                     total_tokens: 110,
@@ -483,7 +558,7 @@ mod tests {
                 "result": {
                     "summary":"checkpoint", "firstKeptEntryId":"abcd1234", "tokensBefore":150000,
                     "estimatedTokensAfter":20000,
-                    "usage":{"input":100,"output":10,"totalTokens":110},
+                    "usage":{"input":100,"output":10,"cacheRead":0,"cacheWrite":0,"totalTokens":110},
                     "details":{"readFiles":[],"modifiedFiles":[]}
                 }
             })
@@ -499,6 +574,10 @@ mod tests {
             arguments: json!({"path":"README.md"}),
         };
         let assistant = Message::Assistant(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: vec![
                 ContentBlock::Text {
                     text: "file".into(),

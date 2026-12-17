@@ -283,7 +283,7 @@ impl App {
                 EntryPayload::Message(Message::Assistant(assistant)) => {
                     for block in &assistant.content {
                         match block {
-                            ahx_core::ContentBlock::Thinking { thinking }
+                            ahx_core::ContentBlock::Thinking { thinking, .. }
                                 if !thinking.is_empty() =>
                             {
                                 self.push(LineKind::Thinking, "THINKING", thinking.clone());

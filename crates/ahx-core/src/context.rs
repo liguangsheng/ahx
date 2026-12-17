@@ -35,7 +35,12 @@ pub(crate) fn assistant_usage_tokens(message: &AssistantMessage) -> Option<u64> 
     let tokens = if message.usage.total_tokens > 0 {
         message.usage.total_tokens
     } else {
-        message.usage.input.saturating_add(message.usage.output)
+        message
+            .usage
+            .input
+            .saturating_add(message.usage.output)
+            .saturating_add(message.usage.cache_read)
+            .saturating_add(message.usage.cache_write)
     };
     if matches!(message.stop_reason, StopReason::Error | StopReason::Aborted)
         || message.error_message.is_some()
@@ -53,7 +58,7 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
             .content
             .iter()
             .map(|block| match block {
-                ContentBlock::Text { text } | ContentBlock::Thinking { thinking: text } => {
+                ContentBlock::Text { text } | ContentBlock::Thinking { thinking: text, .. } => {
                     utf16_len(text)
                 }
                 ContentBlock::ToolCall(call) => utf16_len(&call.name).saturating_add(utf16_len(
@@ -361,6 +366,10 @@ mod tests {
         }];
         content.extend(calls.into_iter().map(ContentBlock::ToolCall));
         Message::Assistant(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content,
             usage: Default::default(),
             stop_reason,
@@ -382,6 +391,10 @@ mod tests {
         stop_reason: StopReason,
     ) -> Message {
         Message::Assistant(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content,
             usage,
             stop_reason,
@@ -407,6 +420,9 @@ mod tests {
         let messages = [ascii_assistant(
             "reply",
             Usage {
+                cache_read: 0,
+                cache_write: 0,
+
                 input: 10,
                 output: 5,
                 total_tokens: 30,
@@ -421,6 +437,9 @@ mod tests {
         let messages = [ascii_assistant(
             "abcdefgh",
             Usage {
+                cache_read: 0,
+                cache_write: 0,
+
                 input: 4,
                 output: 2,
                 total_tokens: 0,
@@ -431,12 +450,31 @@ mod tests {
     }
 
     #[test]
+    fn zero_total_usage_includes_cache_tokens_in_fallback() {
+        let messages = [ascii_assistant(
+            "reply",
+            Usage {
+                input: 10,
+                output: 4,
+                cache_read: 20,
+                cache_write: 6,
+                total_tokens: 0,
+            },
+            StopReason::Stop,
+        )];
+        assert_eq!(estimate_context_tokens(&messages), 40);
+    }
+
+    #[test]
     fn latest_valid_usage_skips_zero_usage_and_adds_trailing_messages() {
         let messages = [
             user("first"),
             ascii_assistant(
                 "earlier",
                 Usage {
+                    cache_read: 0,
+                    cache_write: 0,
+
                     input: 100,
                     output: 10,
                     total_tokens: 0,
@@ -477,6 +515,9 @@ mod tests {
             ascii_assistant(
                 "valid",
                 Usage {
+                    cache_read: 0,
+                    cache_write: 0,
+
                     input: 40,
                     output: 2,
                     total_tokens: 42,
@@ -486,6 +527,9 @@ mod tests {
             ascii_assistant(
                 "error text",
                 Usage {
+                    cache_read: 0,
+                    cache_write: 0,
+
                     input: 200,
                     output: 100,
                     total_tokens: 300,
@@ -495,6 +539,9 @@ mod tests {
             ascii_assistant(
                 "abort",
                 Usage {
+                    cache_read: 0,
+                    cache_write: 0,
+
                     input: 50,
                     output: 25,
                     total_tokens: 75,
@@ -508,6 +555,9 @@ mod tests {
             ascii_assistant(
                 "error",
                 Usage {
+                    cache_read: 0,
+                    cache_write: 0,
+
                     total_tokens: 80,
                     ..Usage::default()
                 },
@@ -521,9 +571,16 @@ mod tests {
     #[test]
     fn estimates_assistant_text_thinking_and_tool_calls() {
         let messages = [Message::Assistant(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: vec![
                 ContentBlock::Text { text: "ab".into() },
                 ContentBlock::Thinking {
+                    thinking_signature: None,
+                    redacted: false,
+
                     thinking: "cd".into(),
                 },
                 ContentBlock::ToolCall(ToolCall {
@@ -551,6 +608,10 @@ mod tests {
         let messages = vec![
             user("before"),
             Message::Assistant(AssistantMessage {
+                api: None,
+                provider: None,
+                model: None,
+
                 content: vec![ContentBlock::Text {
                     text: "partial".into(),
                 }],
@@ -559,6 +620,10 @@ mod tests {
                 error_message: Some("offline".into()),
             }),
             Message::Assistant(AssistantMessage {
+                api: None,
+                provider: None,
+                model: None,
+
                 content: vec![ContentBlock::Text {
                     text: "cancelled partial".into(),
                 }],

@@ -48,6 +48,10 @@ fn quota_error(text: &str) -> bool {
 fn provider_error(status: Option<u16>, message: String, retry_after_ms: Option<u64>) -> ModelError {
     let context_overflow = ahx_core::is_context_overflow(
         &AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: Vec::new(),
             usage: Default::default(),
             stop_reason: ahx_core::StopReason::Error,
@@ -324,6 +328,14 @@ impl Model for OpenAiCompatible {
             .unwrap_or(&self.config.model)
     }
 
+    fn api(&self) -> Option<&str> {
+        Some("openai-completions")
+    }
+
+    fn model_id(&self) -> Option<&str> {
+        Some(&self.config.model)
+    }
+
     fn thinking_settings(&self) -> ahx_core::ThinkingSettings {
         self.config.thinking.clone()
     }
@@ -400,6 +412,7 @@ impl Model for OpenAiCompatible {
             .and_then(|h| h.to_str().ok())
             .is_some_and(|v| v.starts_with("text/event-stream"));
         let mut reply = Reply::default();
+        reply.set_identity("openai-completions", &self.config.model);
         if is_sse {
             let mut stream = response.bytes_stream().eventsource();
             // eventsource 把 reqwest 的错误包在 Transport 里，取出来才能判断是不是超时。
@@ -497,8 +510,15 @@ mod tests {
     fn thinking_is_not_replayed_but_compat_can_add_empty_reasoning_content() {
         use ahx_core::{ThinkingLevel, ThinkingSettings};
         let message = Message::Assistant(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: vec![
                 ContentBlock::Thinking {
+                    thinking_signature: None,
+                    redacted: false,
+
                     thinking: "private reasoning".into(),
                 },
                 ContentBlock::Text {
@@ -521,6 +541,10 @@ mod tests {
         let off = wire_messages(
             "system",
             &[Message::Assistant(AssistantMessage {
+                api: None,
+                provider: None,
+                model: None,
+
                 content: vec![ContentBlock::Text {
                     text: "answer".into(),
                 }],
@@ -645,6 +669,10 @@ mod tests {
                 content: "hello".into(),
             }),
             Message::Assistant(AssistantMessage {
+                api: None,
+                provider: None,
+                model: None,
+
                 content: vec![
                     ContentBlock::Text {
                         text: "before".into(),
@@ -682,6 +710,10 @@ mod tests {
                 is_error: false,
             }),
             Message::Assistant(AssistantMessage {
+                api: None,
+                provider: None,
+                model: None,
+
                 content: vec![ContentBlock::Text {
                     text: "first round done".into(),
                 }],
@@ -693,6 +725,10 @@ mod tests {
                 content: "next turn".into(),
             }),
             Message::Assistant(AssistantMessage {
+                api: None,
+                provider: None,
+                model: None,
+
                 content: vec![ContentBlock::Text {
                     text: "second round".into(),
                 }],
@@ -722,6 +758,10 @@ mod tests {
     #[test]
     fn tool_only_assistant_uses_null_content() {
         let message = AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: vec![ContentBlock::ToolCall(ToolCall {
                 id: "call-1".into(),
                 name: "read".into(),

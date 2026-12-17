@@ -264,6 +264,9 @@ pub struct UserMessage {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AssistantMessage {
+    pub api: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
     pub content: Vec<ContentBlock>,
     pub usage: Usage,
     pub stop_reason: StopReason,
@@ -297,8 +300,14 @@ pub enum StreamDelta {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ContentBlock {
-    Text { text: String },
-    Thinking { thinking: String },
+    Text {
+        text: String,
+    },
+    Thinking {
+        thinking: String,
+        thinking_signature: Option<String>,
+        redacted: bool,
+    },
     ToolCall(ToolCall),
 }
 
@@ -363,6 +372,8 @@ impl Default for ContextUsage {
 pub struct Usage {
     pub input: u64,
     pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
     pub total_tokens: u64,
 }
 

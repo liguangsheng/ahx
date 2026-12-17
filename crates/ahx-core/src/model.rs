@@ -55,6 +55,18 @@ pub type DeltaSink<'a> = dyn FnMut(StreamDelta) + Send + 'a;
 pub trait Model: Send + Sync {
     fn name(&self) -> &str;
 
+    fn api(&self) -> Option<&str> {
+        None
+    }
+
+    fn provider(&self) -> Option<&str> {
+        None
+    }
+
+    fn model_id(&self) -> Option<&str> {
+        None
+    }
+
     fn context_window(&self) -> u64 {
         DEFAULT_CONTEXT_WINDOW
     }

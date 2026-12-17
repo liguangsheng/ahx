@@ -29,6 +29,10 @@ fn assistant(id: &str, parent: Option<&str>, text: &str) -> Entry {
         id,
         parent,
         EntryPayload::Message(Message::Assistant(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: vec![ahx_core::ContentBlock::Text { text: text.into() }],
             usage: Default::default(),
             stop_reason: StopReason::Stop,
@@ -50,6 +54,10 @@ async fn tree_navigation_restores_selected_user_message_and_keeps_other_branches
             content: "root".into(),
         }));
         agent.record_message(Message::Assistant(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: vec![ahx_core::ContentBlock::Text {
                 text: "root answer".into(),
             }],
@@ -62,6 +70,10 @@ async fn tree_navigation_restores_selected_user_message_and_keeps_other_branches
             content: "abandoned".into(),
         }));
         agent.record_message(Message::Assistant(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: vec![ahx_core::ContentBlock::Text {
                 text: "old answer".into(),
             }],
@@ -113,6 +125,10 @@ async fn tree_selection_of_current_leaf_is_a_noop() {
             content: "root".into(),
         }));
         agent.record_message(Message::Assistant(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: vec![ahx_core::ContentBlock::Text {
                 text: "answer".into(),
             }],

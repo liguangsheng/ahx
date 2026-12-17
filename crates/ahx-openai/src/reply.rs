@@ -54,21 +54,48 @@ fn classify_api_error(error: &Value) -> ModelError {
 }
 
 #[derive(Default, Deserialize)]
+struct WirePromptTokenDetails {
+    cached_tokens: Option<u64>,
+    cache_write_tokens: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
 struct WireUsage {
     #[serde(default)]
     prompt_tokens: u64,
     #[serde(default)]
     completion_tokens: u64,
-    #[serde(default)]
-    total_tokens: u64,
+    prompt_tokens_details: Option<WirePromptTokenDetails>,
+    prompt_cache_hit_tokens: Option<u64>,
+    cached_tokens: Option<u64>,
 }
 
 impl From<WireUsage> for Usage {
     fn from(value: WireUsage) -> Self {
+        let cache_read = value
+            .prompt_tokens_details
+            .as_ref()
+            .and_then(|details| details.cached_tokens)
+            .or(value.prompt_cache_hit_tokens)
+            .or(value.cached_tokens)
+            .unwrap_or_default();
+        let cache_write = value
+            .prompt_tokens_details
+            .and_then(|details| details.cache_write_tokens)
+            .unwrap_or_default();
+        let input = value
+            .prompt_tokens
+            .saturating_sub(cache_read)
+            .saturating_sub(cache_write);
         Self {
-            input: value.prompt_tokens,
+            input,
             output: value.completion_tokens,
-            total_tokens: value.total_tokens,
+            cache_read,
+            cache_write,
+            total_tokens: input
+                .saturating_add(value.completion_tokens)
+                .saturating_add(cache_read)
+                .saturating_add(cache_write),
         }
     }
 }
@@ -120,6 +147,8 @@ enum PendingBlock {
 
 #[derive(Default)]
 pub(super) struct Reply {
+    api: Option<String>,
+    model: Option<String>,
     content: String,
     thinking: String,
     order: Vec<PendingBlock>,
@@ -129,6 +158,11 @@ pub(super) struct Reply {
 }
 
 impl Reply {
+    pub(super) fn set_identity(&mut self, api: &str, model: &str) {
+        self.api = Some(api.to_owned());
+        self.model = Some(model.to_owned());
+    }
+
     pub(super) fn push(
         &mut self,
         data: &str,
@@ -251,7 +285,11 @@ impl Reply {
             match block {
                 PendingBlock::Text(text) => content.push(ContentBlock::Text { text }),
                 PendingBlock::Thinking(thinking) => {
-                    content.push(ContentBlock::Thinking { thinking });
+                    content.push(ContentBlock::Thinking {
+                        thinking,
+                        thinking_signature: None,
+                        redacted: false,
+                    });
                 }
                 PendingBlock::Tool(_) => {}
             }
@@ -263,6 +301,9 @@ impl Reply {
             content.push(ContentBlock::Text { text: self.content });
         }
         Ok(AssistantMessage {
+            api: self.api,
+            provider: None,
+            model: self.model,
             content,
             usage: self.usage,
             stop_reason,
@@ -276,6 +317,58 @@ mod tests {
     use super::*;
     use ahx_core::StreamDelta;
     use serde_json::json;
+
+    #[test]
+    fn cached_prompt_usage_matches_pi_node_fixture() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/pi_completions_cached_usage.json"
+        ))
+        .unwrap();
+        let chunk = json!({
+            "choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],
+            "usage":fixture["wire"]
+        });
+        let mut reply = Reply::default();
+        reply.push(&chunk.to_string(), &mut |_| {}).unwrap();
+        let message = reply.finish().unwrap();
+        let expected = &fixture["expected"];
+        assert_eq!(message.usage.input, expected["input"].as_u64().unwrap());
+        assert_eq!(message.usage.output, expected["output"].as_u64().unwrap());
+        assert_eq!(
+            message.usage.cache_read,
+            expected["cache_read"].as_u64().unwrap()
+        );
+        assert_eq!(
+            message.usage.cache_write,
+            expected["cache_write"].as_u64().unwrap()
+        );
+        assert_eq!(
+            message.usage.total_tokens,
+            expected["total_tokens"].as_u64().unwrap()
+        );
+    }
+
+    #[test]
+    fn cached_prompt_usage_accepts_provider_aliases() {
+        for key in ["prompt_cache_hit_tokens", "cached_tokens"] {
+            let usage = serde_json::json!({
+                "prompt_tokens": 50,
+                "completion_tokens": 10,
+                key: 12
+            });
+            let mut reply = Reply::default();
+            let chunk = serde_json::json!({
+                "choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],
+                "usage":usage
+            });
+            reply.push(&chunk.to_string(), &mut |_| {}).unwrap();
+            let message = reply.finish().unwrap();
+            assert_eq!(message.usage.input, 38, "{key}");
+            assert_eq!(message.usage.cache_read, 12, "{key}");
+            assert_eq!(message.usage.cache_write, 0, "{key}");
+            assert_eq!(message.usage.total_tokens, 60, "{key}");
+        }
+    }
 
     #[test]
     fn classifies_transient_and_quota_api_errors() {
@@ -314,12 +407,18 @@ mod tests {
             message.content,
             [
                 ContentBlock::Thinking {
+                    thinking_signature: None,
+                    redacted: false,
+
                     thinking: "consider ".into()
                 },
                 ContentBlock::Text {
                     text: "answer".into()
                 },
                 ContentBlock::Thinking {
+                    thinking_signature: None,
+                    redacted: false,
+
                     thinking: "again".into()
                 },
             ]
@@ -420,6 +519,9 @@ mod tests {
         assert_eq!(
             message.usage,
             Usage {
+                cache_read: 0,
+                cache_write: 0,
+
                 input: 4,
                 output: 2,
                 total_tokens: 6

@@ -102,10 +102,17 @@ fn squash(text: &str) -> String {
 fn conversation(app: &mut App) {
     app.apply_event(AgentEvent::MessageAdded {
         message: Message::Assistant(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: vec![ContentBlock::Text {
                 text: "## 一个清晰的边界\n\n用 **Rust** 组合能力，保留 `Model`、`Tool` 和 `Plugin` 三个接口。\n\n```rust\nregistry.register_plugin(WorkspacePlugin::new(root)?)?;\n```".into(),
             }],
             usage: Usage {
+                cache_read: 0,
+                cache_write: 0,
+
                 input: 1200,
                 output: 34,
                 total_tokens: 1234,
@@ -661,8 +668,15 @@ async fn resume_picker_filters_and_restores_session_history() {
         timestamp: "2026-12-16T00:00:01.000Z".into(),
         timestamp_ms: 2,
         payload: EntryPayload::Message(Message::Assistant(ahx_core::AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+
             content: vec![
                 ahx_core::ContentBlock::Thinking {
+                    thinking_signature: None,
+                    redacted: false,
+
                     thinking: "restored thought".into(),
                 },
                 ahx_core::ContentBlock::Text {

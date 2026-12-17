@@ -39,10 +39,50 @@ impl Model for MockModel {
     }
 }
 
+struct IdentifiedModel(MockModel);
+
+#[async_trait::async_trait]
+impl Model for IdentifiedModel {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn api(&self) -> Option<&str> {
+        Some("fixture-api")
+    }
+
+    fn provider(&self) -> Option<&str> {
+        Some("fixture-provider")
+    }
+
+    fn model_id(&self) -> Option<&str> {
+        Some("fixture-model")
+    }
+
+    fn thinking_settings(&self) -> ahx_core::ThinkingSettings {
+        self.0.thinking_settings()
+    }
+
+    async fn complete(
+        &self,
+        request: CompletionRequest<'_>,
+        sink: &mut TextSink<'_>,
+    ) -> Result<AssistantMessage, ModelError> {
+        self.0.complete(request, sink).await
+    }
+}
+
 fn reply(text: &str) -> AssistantMessage {
     AssistantMessage {
+        api: None,
+        provider: None,
+        model: None,
+
         content: vec![ContentBlock::Text { text: text.into() }],
         usage: Usage {
+            cache_read: 0,
+            cache_write: 0,
+
             input: 10,
             output: 2,
             total_tokens: 12,
@@ -141,6 +181,38 @@ async fn model_and_thinking_entries_are_not_projected() {
         estimate_entries_tokens(entries),
         estimate_context_tokens(&projected)
     );
+}
+
+#[tokio::test]
+async fn assistant_entries_record_adapter_identity_without_changing_requests() {
+    let script = Arc::new(Mutex::new(Script {
+        replies: VecDeque::from([reply("identified")]),
+        requests: Vec::new(),
+    }));
+    let mut agent = Agent::new(
+        IdentifiedModel(MockModel(script.clone())),
+        ToolRegistry::new(),
+        AgentConfig {
+            system_prompt: "system".into(),
+            ..AgentConfig::default()
+        },
+    );
+    agent
+        .run_turn("hello", ahx_core::CancellationToken::new(), |_| {})
+        .await;
+
+    let assistant = agent
+        .entries()
+        .iter()
+        .find_map(|entry| match &entry.payload {
+            EntryPayload::Message(Message::Assistant(message)) => Some(message),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(assistant.api.as_deref(), Some("fixture-api"));
+    assert_eq!(assistant.provider.as_deref(), Some("fixture-provider"));
+    assert_eq!(assistant.model.as_deref(), Some("fixture-model"));
+    assert_eq!(script.lock().unwrap().requests.len(), 1);
 }
 
 #[tokio::test]

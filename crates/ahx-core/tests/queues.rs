@@ -84,6 +84,10 @@ fn call(id: &str, wait: bool) -> ContentBlock {
 }
 fn answer(content: Vec<ContentBlock>) -> AssistantMessage {
     AssistantMessage {
+        api: None,
+        provider: None,
+        model: None,
+
         stop_reason: if content
             .iter()
             .any(|block| matches!(block, ContentBlock::ToolCall(_)))
