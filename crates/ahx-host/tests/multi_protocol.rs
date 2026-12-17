@@ -461,6 +461,7 @@ async fn developer_prompt_tracks_current_model_after_switch_and_resume() {
         workspace: Some(workspace.path().to_path_buf()),
         session_dir: Some(settings_root.path().join("sessions")),
         system_prompt: Some("CUSTOM PREAMBLE".into()),
+        append_system_prompt: vec![String::new()],
         no_tools: true,
         no_context_files: true,
         ..StartupOptions::default()
@@ -526,6 +527,79 @@ async fn developer_prompt_tracks_current_model_after_switch_and_resume() {
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn responses_developer_request_contains_tools_skills_and_model_sections() {
+    let endpoint = MockEndpoint::start(Protocol::Responses, 1);
+    let root = tempdir().unwrap();
+    let workspace = tempdir().unwrap();
+    let config = root.path().join("settings.json");
+    let skill = root.path().join("SKILL.md");
+    fs::write(
+        &skill,
+        "---\nname: inspect\ndescription: Inspect a workspace\n---\nPRIVATE SKILL BODY\n",
+    )
+    .unwrap();
+    fs::write(
+        &config,
+        json!({
+            "defaultProvider": "gateway",
+            "defaultModel": "reasoner",
+            "providers": {"gateway": {
+                "api": "openai-responses",
+                "baseUrl": endpoint.url,
+                "models": {"reasoner": {"model": "gpt-fixture", "reasoning": true}}
+            }}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut prepared = prepare(
+        StartupOptions {
+            config_path: Some(config),
+            workspace: Some(workspace.path().to_path_buf()),
+            system_prompt: Some(String::new()),
+            skills: vec![skill.clone()],
+            no_skills: true,
+            no_session: true,
+            no_context_files: true,
+            ..StartupOptions::default()
+        },
+        &mut NoProjectTrust,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let result = prepared
+        .agent
+        .run_turn("inspect", CancellationToken::new(), |_| {})
+        .await;
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    let request = endpoint.take().body;
+    assert_eq!(request["input"][0]["role"], "developer");
+    let prompt = request["input"][0]["content"].as_str().unwrap();
+    let mut previous = 0;
+    for section in ["<tools>", "<rules>", "<skills>", "<model>", "<cwd>"] {
+        let position = prompt
+            .find(section)
+            .unwrap_or_else(|| panic!("missing {section}"));
+        assert!(position >= previous, "{section} out of order");
+        previous = position;
+    }
+    for tool in ["read", "bash", "edit", "write"] {
+        assert!(prompt.contains(&format!("- {tool}:")));
+        assert!(
+            request["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["name"] == tool)
+        );
+    }
+    assert!(prompt.contains("<name>inspect</name>"));
+    assert!(prompt.contains(&format!("<location>{}</location>", skill.display())));
+    assert!(!prompt.contains("PRIVATE SKILL BODY"));
 }
 
 #[tokio::test]

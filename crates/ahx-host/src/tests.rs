@@ -180,7 +180,12 @@ fn render_prompt_case(
         config.provider = model["provider"].as_str().unwrap().into();
         crate::models::connect(&config).unwrap()
     });
-    crate::prompt::render(&prompt, &registry, &cwd)
+    let skills = crate::skills::Sources::new(global, &cwd, None, &[], &[], false).load(
+        case.get("trusted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    );
+    crate::prompt::render(&prompt, &registry, &cwd, &skills.skills)
         .render(model.as_ref().map(|model| model as &dyn ahx_core::Model))
 }
 
@@ -195,6 +200,30 @@ fn developer_prompt_model_section_matches_pi_fixture() {
         std::fs::create_dir_all(&workspace).unwrap();
         std::fs::create_dir_all(&global).unwrap();
         let actual = render_prompt_case(case, &workspace, &global)
+            .replace(&workspace.display().to_string(), "<WS>");
+        assert_eq!(
+            actual,
+            case["expected"].as_str().unwrap(),
+            "{}",
+            case["name"]
+        );
+    }
+}
+
+#[test]
+fn complete_tools_skills_and_model_prompt_matches_pi_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../tests/fixtures/pi_tools_skills_prompt.json"
+    ))
+    .unwrap();
+    for case in fixture["cases"].as_array().unwrap() {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let global = root.path().join("global");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&global).unwrap();
+        let actual = render_prompt_case(case, &workspace, &global)
+            .replace(&global.display().to_string(), "<GLOBAL>")
             .replace(&workspace.display().to_string(), "<WS>");
         assert_eq!(
             actual,

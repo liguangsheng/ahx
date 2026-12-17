@@ -565,6 +565,11 @@ def main():
             # 全局与项目提示词：信任后项目文件整体取代全局同名文件，不合并。
             Path(ahx_home, "SYSTEM.md").write_text("GLOBAL-SYSTEM-MARKER")
             Path(ahx_home, "APPEND_SYSTEM.md").write_text("GLOBAL-APPEND-MARKER")
+            skill_dir = Path(ahx_home, "skills", "inspect")
+            skill_dir.mkdir(parents=True)
+            (skill_dir / "SKILL.md").write_text(
+                "---\nname: inspect\ndescription: Inspect the smoke workspace\n---\nSKILL-BODY-MARKER\n"
+            )
             project = Path(workspace, ".ahx")
             project.mkdir()
             (project / "SYSTEM.md").write_text("PROJECT-SYSTEM-MARKER\n")
@@ -585,7 +590,7 @@ def main():
             }, ensure_ascii=False))
             # 不读用户的 ~/.ahx/settings.json 和 AHX_* 变量：结果只取决于脚本参数。
             env = {k: v for k, v in os.environ.items() if not k.startswith("AHX_")}
-            env.update(TERM="xterm-256color", COLORTERM="truecolor", AHX_HOME=ahx_home)
+            env.update(TERM="xterm-256color", COLORTERM="truecolor", HOME=ahx_home, AHX_HOME=ahx_home)
             startup_errors(binary, env, workspace)
             process = subprocess.Popen([
                 str(binary), "--base-url", f"http://127.0.0.1:{server.server_port}/v1",
@@ -622,7 +627,11 @@ def main():
             # 项目 SYSTEM.md 是自定义 preamble：Pi 不再输出 <tools> 与 <rules>。
             assert "AGENTS-MARKER" in prompt, prompt
             assert "<tools>" not in prompt, prompt
-            order = [prompt.find(s) for s in ("PROJECT-SYSTEM-MARKER", "PROJECT-APPEND-MARKER", "<cwd>")]
+            assert "<skills>" in prompt, prompt
+            assert "<name>inspect</name>" in prompt, prompt
+            assert str(skill_dir / "SKILL.md") in prompt, prompt
+            assert "SKILL-BODY-MARKER" not in prompt, prompt
+            order = [prompt.find(s) for s in ("PROJECT-SYSTEM-MARKER", "PROJECT-APPEND-MARKER", "<skills>", "<model>", "<cwd>")]
             assert -1 not in order and order == sorted(order), prompt
 
             # `!` 直接执行命令：卡片显示退出码，命令与输出进入下一轮上下文。

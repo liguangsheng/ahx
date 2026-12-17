@@ -262,6 +262,7 @@ pub fn command(
         .arg(workspace)
         .current_dir(workspace)
         .env_clear()
+        .env("HOME", home)
         .env("AHX_HOME", home);
     command
 }

@@ -85,6 +85,17 @@ struct Args {
     #[arg(long, help = "Disable AGENTS.md and CLAUDE.md discovery")]
     no_context_files: bool,
     #[arg(
+        long = "skill",
+        value_name = "PATH",
+        help = "Load a skill file or directory (repeatable)"
+    )]
+    skills: Vec<PathBuf>,
+    #[arg(
+        long,
+        help = "Disable discovered skills; explicit --skill paths still load"
+    )]
+    no_skills: bool,
+    #[arg(
         long,
         conflicts_with = "fork_session",
         help = "Use an in-memory session that is not persisted"
@@ -231,6 +242,8 @@ async fn run() -> Result<ExitCode> {
             _ => None,
         },
         no_context_files: args.no_context_files,
+        skills: args.skills,
+        no_skills: args.no_skills,
         no_session: args.no_session,
         session_dir: args.session_dir,
         continue_session: args.continue_session,
@@ -331,6 +344,9 @@ async fn run_tui(options: StartupOptions, messages: Vec<String>) -> Result<ExitC
     if !prepared.skipped_prompt_files.is_empty() {
         app.notify(skipped_prompt_message(&prepared.skipped_prompt_files));
     }
+    if !prepared.skill_warnings.is_empty() {
+        app.notify(prepared.skill_warnings.join("\n"));
+    }
     app.set_initial_prompts(messages);
     if prepared.resume_on_start {
         app.open_resume_picker();
@@ -348,6 +364,9 @@ async fn run_print(options: StartupOptions, messages: Vec<String>) -> Result<Exi
         return Ok(ExitCode::SUCCESS);
     };
     warn_skipped_prompts(&prepared.skipped_prompt_files);
+    for warning in &prepared.skill_warnings {
+        eprintln!("Warning: {warning}");
+    }
     if let Some(warning) = &prepared.thinking_warning {
         eprintln!("Warning: {warning}");
     }
@@ -409,6 +428,9 @@ async fn run_json(options: StartupOptions, messages: Vec<String>) -> Result<Exit
         return Ok(ExitCode::SUCCESS);
     };
     warn_skipped_prompts(&prepared.skipped_prompt_files);
+    for warning in &prepared.skill_warnings {
+        eprintln!("Warning: {warning}");
+    }
     if let Some(warning) = &prepared.thinking_warning {
         eprintln!("Warning: {warning}");
     }
@@ -502,10 +524,18 @@ fn warn_skipped_prompts(files: &[PathBuf]) {
 fn skipped_prompt_message(files: &[PathBuf]) -> String {
     let names: Vec<_> = files
         .iter()
-        .filter_map(|path| path.file_name())
-        .map(|name| name.to_string_lossy())
+        .map(|path| {
+            if path.file_name().is_some_and(|name| name == "skills") {
+                path.display().to_string()
+            } else {
+                format!(
+                    ".ahx/{}",
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                )
+            }
+        })
         .collect();
-    format!("未信任：已跳过 .ahx/{}", names.join("、"))
+    format!("未信任：已跳过 {}", names.join("、"))
 }
 
 fn write_json_line(writer: &mut impl Write, value: &Value) -> Result<()> {

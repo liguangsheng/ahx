@@ -3,7 +3,7 @@
 //! 基础段：--system-prompt > 已信任的项目 .ahx/SYSTEM.md > 全局 SYSTEM.md > 内置 preamble。
 //! 追加段：--append-system-prompt（可多次，按空行拼接）> 已信任的项目 .ahx/APPEND_SYSTEM.md > 全局 APPEND_SYSTEM.md。
 //! 上下文文件：全局目录的 AGENTS/CLAUDE，再从工作区根到 cwd 逐级；不要求项目信任。
-//! 自定义基础段存在时仍保留 addendum、project_context、model、cwd，不含默认工具与准则。
+//! 自定义基础段存在时仍保留 addendum、project_context、skills、model、cwd，不含默认工具与准则。
 
 use ahx_core::ToolRegistry;
 use anyhow::{Context, Result};
@@ -311,7 +311,12 @@ impl Template {
 }
 
 /// 静态段只组装一次，模型身份在启动、切换与恢复会话时按当前模型渲染。
-pub(crate) fn render(prompt: &Prompt, registry: &ToolRegistry, cwd: &Path) -> Template {
+pub(crate) fn render(
+    prompt: &Prompt,
+    registry: &ToolRegistry,
+    cwd: &Path,
+    skills: &[crate::skills::Skill],
+) -> Template {
     let mut parts = Vec::new();
     match prompt.preamble.as_deref().filter(|text| !text.is_empty()) {
         Some(custom) => parts.push(custom.to_owned()),
@@ -335,6 +340,14 @@ pub(crate) fn render(prompt: &Prompt, registry: &ToolRegistry, cwd: &Path) -> Te
             ));
         }
         parts.push(wrap("project_context", &body));
+    }
+    let reader = ["read", "bash"]
+        .into_iter()
+        .find(|name| registry.get(name).is_some());
+    if let Some(reader) = reader
+        && let Some(skills) = crate::skills::format(skills, reader)
+    {
+        parts.push(wrap("skills", &skills));
     }
     Template {
         parts,

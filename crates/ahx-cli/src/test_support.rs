@@ -94,6 +94,7 @@ pub(crate) async fn catalog_from_settings(contents: &str) -> ModelCatalog {
             workspace: Some(workspace),
             system_prompt: Some("test-system-prompt".into()),
             append_system_prompt: vec!["test-append-prompt".into()],
+            no_skills: true,
             ..StartupOptions::default()
         },
         &mut decider,

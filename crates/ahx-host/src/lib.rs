@@ -5,6 +5,7 @@ mod json;
 mod models;
 mod prompt;
 mod session;
+mod skills;
 pub use session::{LoadedSession, SessionStore, SessionSummary, SessionWriter};
 mod tools;
 mod trust;
@@ -50,6 +51,8 @@ pub struct StartupOptions {
     pub no_tools: bool,
     pub no_motion: Option<bool>,
     pub no_context_files: bool,
+    pub skills: Vec<PathBuf>,
+    pub no_skills: bool,
     pub no_session: bool,
     pub session_dir: Option<PathBuf>,
     pub continue_session: bool,
@@ -102,6 +105,7 @@ pub struct PreparedHost {
     pub catalog: ModelCatalog,
     pub current_model: Option<usize>,
     pub thinking_warning: Option<String>,
+    pub skill_warnings: Vec<String>,
     pub no_motion: bool,
     pub prompt_sources: Vec<PromptSource>,
     pub skipped_prompt_files: Vec<PathBuf>,
@@ -322,8 +326,17 @@ pub async fn prepare(
         workspace: &workspace,
         no_context_files: options.no_context_files,
     };
+    let skill_sources = skills::Sources::new(
+        &home,
+        &workspace,
+        dirs::home_dir().as_deref(),
+        &config.skills,
+        &options.skills,
+        options.no_skills,
+    );
     let store = TrustStore::new(&home);
-    let project_files = sources.project_files();
+    let mut project_files = sources.project_files();
+    project_files.extend(skill_sources.project_files());
     let trusted = if project_files.is_empty() {
         false
     } else {
@@ -355,8 +368,10 @@ pub async fn prepare(
         }
     };
     let prompt = sources.assemble(trusted)?;
-    let skipped_prompt_files = prompt.skipped.clone();
-    let prompt_template = prompt::render(&prompt, &registry, &workspace);
+    let mut skipped_prompt_files = prompt.skipped.clone();
+    skipped_prompt_files.extend(skill_sources.skipped(trusted));
+    let loaded_skills = skill_sources.load(trusted);
+    let prompt_template = prompt::render(&prompt, &registry, &workspace, &loaded_skills.skills);
     let system_prompt = prompt_template.render(Some(&model));
     let requested_thinking_level = runtime_thinking;
     let agent_config = AgentConfig {
@@ -432,6 +447,7 @@ pub async fn prepare(
         catalog,
         current_model,
         thinking_warning,
+        skill_warnings: loaded_skills.warnings,
         no_motion: config.no_motion,
         prompt_sources: prompt.sources,
         skipped_prompt_files,

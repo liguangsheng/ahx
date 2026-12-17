@@ -235,16 +235,27 @@ HTTP 429、500、502、503、504、520、524、525、网络错误、流中断和
 3. **`<rules>`**：只有 bash 时给出 `Use bash for file operations like ls, rg, find`，随后是各启用工具的准则，最后是 `Be concise in your responses`、`Show file paths clearly when working with files`。
 4. **`<addendum>`**：`--append-system-prompt`（可多次，空行拼接）> 已信任的项目 `.ahx/APPEND_SYSTEM.md` > `~/.ahx/APPEND_SYSTEM.md`。
 5. **`<project_context>`**：上下文文件，见下。
-6. **`<model>`**：当前模型的显示名、模型 ID 和 provider；显示名与 ID 相同时省略重复 ID。启动、切换模型和恢复会话时使用当前选择。
-7. **`<cwd>`**：工作区路径。
+6. **`<skills>`**：可用技能的名称、描述和绝对路径，供模型按需读取；需要启用 `read` 或 `bash`。
+7. **`<model>`**：当前模型的显示名、模型 ID 和 provider；显示名与 ID 相同时省略重复 ID。启动、切换模型和恢复会话时使用当前选择。
+8. **`<cwd>`**：工作区路径。
 
-- 自定义 preamble 存在时，仍保留 addendum、project_context、model、cwd，不输出默认 `<tools>` 与 `<rules>`。
+- 自定义 preamble 存在时，仍保留 addendum、project_context、skills、model、cwd，不输出默认 `<tools>` 与 `<rules>`。希望保留默认工具说明时，把额外约束放进 `APPEND_SYSTEM.md`，而不是 `SYSTEM.md`。
 - 不输出 Pi 的 `<docs>` 段：那是指向 Pi 安装包文档的路径，ahx 没有等价文件。`bash` 的“可以查看 `PI_*` 环境变量”准则按 Pi 原样保留，但 ahx 目前不注入这些变量。
 - 同名提示词文件不合并：已信任的项目文件存在时取代全局同名文件；文件为空则使用内置 preamble，不回落到全局文件。
 - `--system-prompt <TEXT|PATH>` 优先于所有 `SYSTEM.md`；`--append-system-prompt <TEXT|PATH>` 可多次给出，取代 `APPEND_SYSTEM.md`。参数指向已存在的文件时读文件，否则按字面文本处理。旧参数 `--system` 仍可用。
 - 启动页显示实际生效的来源，例如 `SYSTEM.md · 项目`。
 - OpenAI 的指令角色按 Pi 的规则选择：推理模型的 Responses 默认使用 `developer`；Chat Completions 在 `openai` provider 或官方端点默认使用 `developer`，其他兼容端点默认使用 `system`。provider / model 的 `compat.supportsDeveloperRole` 可显式覆盖，模型级优先；非推理模型始终使用 `system`。选择 `--thinking off` 不会改变模型本身的角色规则。
-- Pi 1.10 对照样本可用 `node scripts/pi_developer_fixtures.mjs <Pi 的 node_modules 目录>` 重新生成，测试不依赖本机安装 Pi。
+- Pi 1.10 对照样本可用 `node scripts/pi_developer_fixtures.mjs <Pi 的 node_modules 目录>` 重新生成；完整 tools / skills / model 组合用 `node scripts/pi_skills_fixtures.mjs <Pi 的 node_modules 目录>`。测试本身不依赖本机安装 Pi。
+
+### 技能
+
+AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML frontmatter 提供 `name`、`description`；省略 `name` 时取父目录名称。只有元信息进入 `<skills>`，正文由模型在匹配任务时用 `read`（优先）或 `bash` 按需读取。没有这两种工具时不输出技能段。
+
+默认扫描 `~/.ahx/skills/`、`~/.agents/skills/`，以及受信任项目中的 `.ahx/skills/` 和 `.agents/skills/`。项目 `.agents/skills/` 从工作目录向上发现，到最近的 Git 仓库根目录停止；没有仓库时到文件系统根目录。`AHX_HOME` 可替换 `~/.ahx`。
+
+可在全局 `settings.json` 的 `"skills": ["~/my-skills", "extra-skills"]` 增加目录或 Markdown 文件；相对路径基于 AHX 配置目录。命令行 `--skill <路径>` 可重复，相对路径基于工作目录。`--no-skills` 禁用自动发现和 settings 中的路径，显式 `--skill` 仍生效。`--no-context-files` 只控制 AGENTS / CLAUDE，不会禁用技能。
+
+显式路径优先，其次是项目技能，再是全局技能；同名保留先发现的技能并提示。同一真实文件通过符号链接重复发现时只保留一次，目录循环会跳过。递归扫描遵循 `.gitignore`、`.ignore`、`.fdignore`，跳过隐藏目录和 `node_modules`；找到 `SKILL.md` 后不再扫描其子目录。`disable-model-invocation: true` 的技能不出现在提示词中。缺少 description 或 YAML 无效的文件会跳过并提示；提示中的名称、描述和路径按 XML 转义。
 
 ### 上下文文件
 

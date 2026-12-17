@@ -53,6 +53,7 @@ pub(crate) struct Settings {
     /// 对应 Pi 的 shellCommandPrefix：每条命令前先跑这段。
     pub(crate) shell_command_prefix: Option<String>,
     pub(crate) no_motion: Option<bool>,
+    pub(crate) skills: Vec<PathBuf>,
     pub(crate) retry: RetrySettings,
     pub(crate) compaction: CompactionSettingsConfig,
 }
@@ -215,6 +216,7 @@ pub(crate) struct Config {
     pub(crate) shell_path: Option<PathBuf>,
     pub(crate) shell_command_prefix: Option<String>,
     pub(crate) no_motion: bool,
+    pub(crate) skills: Vec<PathBuf>,
     pub(crate) retry: RetryConfig,
     pub(crate) compaction: ahx_core::CompactionSettings,
 }
@@ -424,6 +426,7 @@ impl Settings {
                 .map(|path| expand_tilde(path.clone())),
             shell_command_prefix: self.shell_command_prefix.clone(),
             no_motion,
+            skills: self.skills.clone(),
             retry,
             compaction: self.compaction.clone().into(),
         })

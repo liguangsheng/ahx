@@ -14,10 +14,12 @@ ahx-shell.workspace = true
 ahx-workspace.workspace = true
 anyhow.workspace = true
 dirs.workspace = true
+ignore = "0.4"
 nucleo-matcher = "0.3"
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml_ng = "0.10"
 tempfile.workspace = true
 uuid.workspace = true
 

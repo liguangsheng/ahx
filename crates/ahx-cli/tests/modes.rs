@@ -39,6 +39,100 @@ fn last_user(request: &Value) -> &str {
 }
 
 #[test]
+fn tools_and_skills_are_sent_in_the_actual_model_request() {
+    for (flags, project_visible, skills_visible) in [
+        (vec!["--approve"], true, true),
+        (vec!["--no-approve"], false, true),
+        (vec!["--no-skills"], false, false),
+    ] {
+        let server = MockServer::start(Scenario::Success);
+        let (home, workspace) = layout();
+        for (base, relative, name) in [
+            (home.path(), "skills/global/SKILL.md", "global-skill"),
+            (
+                home.path(),
+                ".agents/skills/shared/SKILL.md",
+                "shared-skill",
+            ),
+            (
+                workspace.path(),
+                ".agents/skills/local/SKILL.md",
+                "local-skill",
+            ),
+        ] {
+            let path = base.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(
+                path,
+                format!("---\nname: {name}\ndescription: Use {name}\n---\nPRIVATE SKILL BODY\n"),
+            )
+            .unwrap();
+        }
+        let mut args = vec!["--no-session", "--no-context-files"];
+        args.extend(flags);
+        args.push("inspect");
+        let output = invoke(&server, home.path(), workspace.path(), &args, None);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let requests = server.requests();
+        let text = requests[0]["messages"][0]["content"].as_str().unwrap();
+        for tool in ["read", "bash", "edit", "write"] {
+            assert!(text.contains(&format!("- {tool}:")));
+        }
+        assert!(text.contains("<tools>"));
+        assert!(text.contains("<model>"));
+        assert_eq!(text.contains("<skills>"), skills_visible);
+        assert_eq!(text.contains("<name>local-skill</name>"), project_visible);
+        assert_eq!(text.contains("<name>global-skill</name>"), skills_visible);
+        assert_eq!(text.contains("<name>shared-skill</name>"), skills_visible);
+        assert!(!text.contains("PRIVATE SKILL BODY"));
+        if skills_visible {
+            assert!(text.find("<tools>").unwrap() < text.find("<skills>").unwrap());
+            assert!(text.find("<skills>").unwrap() < text.find("<model>").unwrap());
+        }
+    }
+}
+
+#[test]
+fn explicit_skill_loads_when_discovery_is_disabled() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let skill = workspace.path().join("manual/SKILL.md");
+    fs::create_dir_all(skill.parent().unwrap()).unwrap();
+    fs::write(
+        &skill,
+        "---\nname: explicit-skill\ndescription: Explicitly selected\n---\nBODY\n",
+    )
+    .unwrap();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &[
+            "--no-session",
+            "--no-context-files",
+            "--no-skills",
+            "--skill",
+            skill.to_str().unwrap(),
+            "inspect",
+        ],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let requests = server.requests();
+    let text = requests[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(text.contains("<name>explicit-skill</name>"));
+    assert!(text.contains(&format!("<location>{}</location>", skill.display())));
+}
+
+#[test]
 fn piped_input_is_prepended_and_messages_share_history() {
     let server = MockServer::start(Scenario::Success);
     let (home, workspace) = layout();
