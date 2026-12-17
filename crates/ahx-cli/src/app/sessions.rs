@@ -253,6 +253,13 @@ impl App {
         self.streaming_thinking_line = None;
         self.streaming_started = false;
         let selected = ahx_core::context_entries(entries);
+        let initial_model_change = entries.iter().find_map(|entry| {
+            matches!(entry.payload, EntryPayload::ModelChange { .. }).then_some(entry.id.as_str())
+        });
+        let initial_thinking_change = entries.iter().find_map(|entry| {
+            matches!(entry.payload, EntryPayload::ThinkingLevelChange { .. })
+                .then_some(entry.id.as_str())
+        });
         let latest_compaction_id = entries.iter().rev().find_map(|entry| {
             matches!(entry.payload, EntryPayload::Compaction(_)).then_some(entry.id.as_str())
         });
@@ -271,12 +278,18 @@ impl App {
                     self.push_compaction(summary, *tokens_before);
                 }
                 EntryPayload::Message(Message::System(_)) | EntryPayload::SessionInfo { .. } => {}
-                EntryPayload::ModelChange { provider, model_id } => {
+                EntryPayload::ModelChange { provider, model_id }
+                    if Some(entry.id.as_str()) != initial_model_change =>
+                {
                     self.push(LineKind::System, "MODEL", format!("{provider}/{model_id}"));
                 }
-                EntryPayload::ThinkingLevelChange { level } => {
+                EntryPayload::ModelChange { .. } => {}
+                EntryPayload::ThinkingLevelChange { level }
+                    if Some(entry.id.as_str()) != initial_thinking_change =>
+                {
                     self.push(LineKind::System, "THINKING", level.to_string());
                 }
+                EntryPayload::ThinkingLevelChange { .. } => {}
                 EntryPayload::Message(Message::User(user)) => {
                     self.push(LineKind::User, "YOU", user.content.clone());
                 }

@@ -460,6 +460,27 @@ async fn ctrl_l_opens_the_model_picker_like_pi() {
 }
 
 #[tokio::test]
+async fn initial_session_metadata_is_hidden_but_later_changes_remain_visible() {
+    let mut app = test_support::app();
+    let entries = {
+        let mut agent = app.agent.lock().await;
+        agent.begin_session();
+        agent.record_model_change("initial", "model");
+        agent.record_thinking_level();
+        agent.record_model_change("later", "model");
+        agent.record_thinking_level();
+        agent.entries().to_vec()
+    };
+
+    app.rebuild_session_lines(&entries);
+
+    assert_eq!(app.lines.len(), 2);
+    assert_eq!(app.lines[0].label, "MODEL");
+    assert_eq!(app.lines[0].text, "later/model");
+    assert_eq!(app.lines[1].label, "THINKING");
+}
+
+#[tokio::test]
 async fn ctrl_p_cycles_usable_models_and_keeps_one_marker() {
     let mut app = model_app().await;
     let ctrl = KeyModifiers::CONTROL;
