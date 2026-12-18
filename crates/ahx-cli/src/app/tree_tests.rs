@@ -48,6 +48,57 @@ fn enter() -> Event {
     Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
 }
 
+fn escape() -> Event {
+    Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE))
+}
+
+#[tokio::test]
+async fn double_escape_opens_tree_picker() {
+    let mut app = test_support::app();
+    app.agent
+        .lock()
+        .await
+        .record_message(Message::User(UserMessage {
+            content: "root".into(),
+        }));
+
+    app.handle_event(escape()).await;
+    assert!(app.show_help);
+    app.handle_event(escape()).await;
+
+    assert!(!app.show_help);
+    assert!(app.tree_picker.is_some());
+}
+
+#[tokio::test]
+async fn tree_picker_pages_through_older_entries_and_jumps_to_edges() {
+    let mut app = test_support::app();
+    let entries = (0..31)
+        .map(|index| user(&format!("id-{index}"), None, &format!("entry-{index}")))
+        .collect();
+    app.tree_picker = Some(TreePicker::new(entries, TreePickerMode::Navigate));
+    assert_eq!(app.tree_picker.as_ref().unwrap().selected, 30);
+
+    app.handle_event(Event::Key(KeyEvent::new(
+        KeyCode::PageUp,
+        KeyModifiers::NONE,
+    )))
+    .await;
+    assert_eq!(app.tree_picker.as_ref().unwrap().selected, 20);
+    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE)))
+        .await;
+    assert_eq!(app.tree_picker.as_ref().unwrap().selected, 0);
+    app.handle_event(Event::Key(KeyEvent::new(
+        KeyCode::PageDown,
+        KeyModifiers::NONE,
+    )))
+    .await;
+    assert_eq!(app.tree_picker.as_ref().unwrap().selected, 10);
+    app.handle_event(Event::Key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE)))
+        .await;
+    assert_eq!(app.tree_picker.as_ref().unwrap().selected, 30);
+}
+
 #[tokio::test]
 async fn tree_navigation_restores_selected_user_message_and_keeps_other_branches() {
     let mut app = test_support::app();

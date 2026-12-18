@@ -6,14 +6,16 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Clear, Paragraph},
 };
+use unicode_width::UnicodeWidthStr;
 
 // 按键与动作；动作只用几个字。
-const KEYS: [(&str, &str); 13] = [
+const KEYS: [(&str, &str); 14] = [
     ("Enter", "发送 / 引导消息"),
     ("Shift-Enter", "换行"),
     ("Alt-Enter / Tab（忙时）", "后续消息"),
     ("Alt-Up", "取回排队消息"),
     ("Esc", "取消请求"),
+    ("Esc Esc（空编辑器）", "打开会话树"),
     ("PgUp / PgDn", "滚动"),
     ("Ctrl-End", "回到最新"),
     ("Ctrl-L", "选择模型"),
@@ -96,14 +98,14 @@ pub(super) fn sessions(frame: &mut Frame, picker: &crate::app::SessionPicker) {
 }
 
 pub(super) fn tree(frame: &mut Frame, picker: &crate::app::tree::TreePicker) {
-    use crate::app::tree::{TreePickerMode, entry_kind, entry_text};
+    use crate::app::tree::{TreePickerMode, entry_text};
     let screen = frame.area();
-    let width = screen.width.saturating_sub(8).min(92);
+    let width = (u32::from(screen.width) * 4).div_ceil(5) as u16;
+    let height = (u32::from(screen.height) * 4).div_ceil(5) as u16;
     let visible = picker.visible();
-    let height = (visible.len().min(14) as u16 + 6).min(screen.height.saturating_sub(2));
     let area = Rect::new(
         screen.x + screen.width.saturating_sub(width) / 2,
-        screen.y + screen.height.saturating_sub(height) / 3,
+        screen.y + screen.height.saturating_sub(height) / 2,
         width,
         height,
     );
@@ -119,55 +121,172 @@ pub(super) fn tree(frame: &mut Frame, picker: &crate::app::tree::TreePicker) {
     let inside = card.inner(area);
     frame.render_widget(card, area);
     let mut lines = vec![Line::styled(
-        format!("Filter: {}", picker.filter),
-        style(MUTED),
+        "↑↓ move · PgUp/PgDn page · Enter choose · Esc close",
+        style(DIM),
     )];
+    lines.push(Line::from(vec![
+        Span::styled("Type to search: ", style(MUTED)),
+        Span::styled(picker.filter.clone(), bold(BLUE)),
+    ]));
     let row_count = height.saturating_sub(5) as usize;
-    let start = picker.selected.saturating_sub(row_count.saturating_sub(1));
+    let start = picker
+        .selected
+        .saturating_sub(row_count / 2)
+        .min(visible.len().saturating_sub(row_count));
+    let end = start.saturating_add(row_count).min(visible.len());
+    let range = if start < end {
+        format!("{}–{}", start + 1, end)
+    } else {
+        "0–0".to_owned()
+    };
+    let by_id: std::collections::HashMap<_, _> = picker
+        .entries
+        .iter()
+        .map(|entry| (entry.id.as_str(), entry))
+        .collect();
+    let last_sibling_by_parent: std::collections::HashMap<_, _> = picker
+        .entries
+        .iter()
+        .map(|entry| (entry.parent_id.as_deref(), entry.id.as_str()))
+        .collect();
+    let sibling_count_by_parent =
+        picker
+            .entries
+            .iter()
+            .fold(std::collections::HashMap::new(), |mut counts, entry| {
+                *counts.entry(entry.parent_id.as_deref()).or_insert(0usize) += 1;
+                counts
+            });
+    let active_path: std::collections::HashSet<_> =
+        ahx_core::branch_entries(&picker.entries, picker.current_leaf_id.as_deref())
+            .into_iter()
+            .map(|entry| entry.id)
+            .collect();
     for (index, entry) in visible.iter().enumerate().skip(start).take(row_count) {
         let selected = index == picker.selected;
-        let depth = entry_depth(&picker.entries, entry);
-        let row = format!(
-            "{}{}{}: {}",
-            "  ".repeat(depth.min(8)),
-            if selected { "› " } else { "  " },
-            entry_kind(entry),
-            entry_text(entry).replace(['\n', '\r'], " ")
+        let guide = entry_tree_guide(
+            entry,
+            &by_id,
+            &last_sibling_by_parent,
+            &sibling_count_by_parent,
         );
-        lines.push(Line::styled(
-            fit(&row, inside.width),
-            if selected { bold(MINT) } else { style(TEXT) },
-        ));
+        let (label, label_color) = tree_entry_label(entry);
+        let mut content = entry_text(entry).replace(['\n', '\r'], " ");
+        if content.is_empty()
+            && matches!(
+                &entry.payload,
+                ahx_core::EntryPayload::Message(ahx_core::Message::Assistant(_))
+            )
+        {
+            content = "(no content)".into();
+        }
+        let cursor = if selected { "› " } else { "  " };
+        let is_active = active_path.contains(entry.id.as_str());
+        let path_marker = if is_active { "• " } else { "  " };
+        let fixed_width = UnicodeWidthStr::width(cursor)
+            + UnicodeWidthStr::width(path_marker)
+            + UnicodeWidthStr::width(label.as_str());
+        let guide = fit(&guide, inside.width.saturating_sub(fixed_width as u16));
+        let content_width = inside
+            .width
+            .saturating_sub((fixed_width + UnicodeWidthStr::width(guide.as_str())) as u16);
+        let content = fit(&content, content_width);
+        let used_width = fixed_width
+            + UnicodeWidthStr::width(guide.as_str())
+            + UnicodeWidthStr::width(content.as_str());
+        let mut row = Line::from(vec![
+            Span::styled(cursor, if selected { bold(BLUE) } else { style(DIM) }),
+            Span::styled(guide, style(DIM)),
+            Span::styled(path_marker, if is_active { bold(MINT) } else { style(DIM) }),
+            Span::styled(label, style(label_color)),
+            Span::styled(content, if selected { bold(TEXT) } else { style(TEXT) }),
+            Span::raw(" ".repeat(inside.width.saturating_sub(used_width as u16) as usize)),
+        ]);
+        if selected {
+            row = row.style(ratatui::style::Style::default().bg(RAISED));
+        }
+        lines.push(row);
     }
     if visible.is_empty() {
         lines.push(Line::styled("No matching entries", style(DIM)));
     }
-    lines.push(Line::styled(
-        "↑↓ select  Enter choose  Esc close",
-        style(DIM),
-    ));
+    let footer = format!(
+        "  ({}/{}) · entries {range} · Home/End first/last",
+        if visible.is_empty() {
+            0
+        } else {
+            picker.selected + 1
+        },
+        visible.len()
+    );
+    lines.push(Line::styled(fit(&footer, inside.width), style(MUTED)));
     frame.render_widget(Paragraph::new(lines), inside);
 }
 
-fn entry_depth(entries: &[ahx_core::Entry], entry: &ahx_core::Entry) -> usize {
-    let by_id: std::collections::HashMap<_, _> = entries
-        .iter()
-        .map(|item| (item.id.as_str(), item))
-        .collect();
-    let mut depth = 0;
+fn tree_entry_label(entry: &ahx_core::Entry) -> (String, ratatui::style::Color) {
+    use ahx_core::{EntryPayload, Message};
+    match &entry.payload {
+        EntryPayload::Message(Message::User(_)) => ("user: ".into(), BLUE),
+        EntryPayload::Message(Message::Assistant(_)) => ("assistant: ".into(), MINT),
+        EntryPayload::Message(Message::ToolResult(result)) => {
+            (format!("[{}]: ", result.tool_name), MUTED)
+        }
+        EntryPayload::Message(Message::BashExecution(_)) => ("[bash]: ".into(), DIM),
+        EntryPayload::Message(Message::System(_)) => ("[system]: ".into(), DIM),
+        EntryPayload::Message(Message::CompactionSummary { .. }) | EntryPayload::Compaction(_) => {
+            ("[compaction]: ".into(), LILAC)
+        }
+        EntryPayload::ModelChange { .. } => ("[model]: ".into(), BLUE),
+        EntryPayload::ThinkingLevelChange { .. } => ("[thinking]: ".into(), AMBER),
+        EntryPayload::SessionInfo { .. } => ("[session]: ".into(), DIM),
+        EntryPayload::ContextOmission { .. } => ("[context edit]: ".into(), DIM),
+        EntryPayload::TurnStatus { .. } => ("[turn]: ".into(), DIM),
+    }
+}
+
+fn entry_tree_guide<'a>(
+    entry: &'a ahx_core::Entry,
+    by_id: &std::collections::HashMap<&'a str, &'a ahx_core::Entry>,
+    last_sibling_by_parent: &std::collections::HashMap<Option<&'a str>, &'a str>,
+    sibling_count_by_parent: &std::collections::HashMap<Option<&'a str>, usize>,
+) -> String {
+    let mut path = vec![entry];
     let mut parent = entry.parent_id.as_deref();
     let mut seen = std::collections::HashSet::new();
     while let Some(id) = parent {
         if !seen.insert(id) {
             break;
         }
-        let Some(entry) = by_id.get(id) else {
+        let Some(ancestor) = by_id.get(id) else {
             break;
         };
-        depth += 1;
-        parent = entry.parent_id.as_deref();
+        path.push(*ancestor);
+        parent = ancestor.parent_id.as_deref();
     }
-    depth
+    path.reverse();
+
+    let mut guide = String::new();
+    for (index, node) in path.iter().enumerate() {
+        let is_branch_child = sibling_count_by_parent
+            .get(&node.parent_id.as_deref())
+            .is_some_and(|count| *count > 1);
+        if !is_branch_child {
+            continue;
+        }
+        let has_later_sibling = last_sibling_by_parent
+            .get(&node.parent_id.as_deref())
+            .is_some_and(|last_id| *last_id != node.id);
+        if index + 1 == path.len() {
+            guide.push_str(if has_later_sibling {
+                "├─ "
+            } else {
+                "└─ "
+            });
+        } else {
+            guide.push_str(if has_later_sibling { "│  " } else { "   " });
+        }
+    }
+    guide
 }
 
 pub(super) fn thinking(frame: &mut Frame, app: &App) {

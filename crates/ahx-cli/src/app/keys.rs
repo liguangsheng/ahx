@@ -1,6 +1,8 @@
 use super::*;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
 
+const DOUBLE_ESCAPE_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
+
 impl App {
     pub(crate) async fn handle_event(&mut self, event: Event) {
         match event {
@@ -81,7 +83,11 @@ impl App {
             return;
         }
         if self.show_help {
-            if matches!(key.code, KeyCode::Esc | KeyCode::F(1) | KeyCode::Enter) {
+            if key.code == KeyCode::Esc && self.double_escape_tree(key.kind) {
+                self.show_help = false;
+                self.open_tree_picker(crate::app::tree::TreePickerMode::Navigate)
+                    .await;
+            } else if matches!(key.code, KeyCode::Esc | KeyCode::F(1) | KeyCode::Enter) {
                 self.show_help = false;
             }
             return;
@@ -120,6 +126,10 @@ impl App {
             KeyCode::F(1) => self.open_help(),
             KeyCode::Esc if self.busy => self.cancel_turn().await,
             KeyCode::Esc if self.bash_running() => self.cancel_bash(),
+            KeyCode::Esc if self.double_escape_tree(key.kind) => {
+                self.open_tree_picker(crate::app::tree::TreePickerMode::Navigate)
+                    .await
+            }
             KeyCode::Esc => self.open_help(),
             KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
             KeyCode::Char('t') if ctrl => self.toggle_thinking(),
@@ -190,6 +200,24 @@ impl App {
                 }
             }
         }
+    }
+
+    fn double_escape_tree(&mut self, kind: KeyEventKind) -> bool {
+        if kind == KeyEventKind::Repeat
+            || self.busy
+            || self.compacting
+            || self.bash_running()
+            || !self.input_command().is_empty()
+        {
+            self.last_escape_at = None;
+            return false;
+        }
+        let now = std::time::Instant::now();
+        let is_double = self
+            .last_escape_at
+            .is_some_and(|last| now.duration_since(last) < DOUBLE_ESCAPE_WINDOW);
+        self.last_escape_at = if is_double { None } else { Some(now) };
+        is_double
     }
 
     fn open_help(&mut self) {

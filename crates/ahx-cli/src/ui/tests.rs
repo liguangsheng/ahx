@@ -25,6 +25,99 @@ async fn picker_app(query: &str, selected: usize) -> App {
 }
 
 #[tokio::test]
+async fn tree_picker_uses_large_overlay_and_draws_branch_guides() {
+    let mut app = test_support::app();
+    let make_user = |id: &str, parent: Option<&str>, content: &str| Entry {
+        id: id.into(),
+        parent_id: parent.map(str::to_owned),
+        timestamp: "2026-01-01T00:00:00.000Z".into(),
+        timestamp_ms: 1,
+        payload: EntryPayload::Message(Message::User(UserMessage {
+            content: content.into(),
+        })),
+    };
+    app.tree_picker = Some(crate::app::tree::TreePicker::new(
+        vec![
+            make_user("root", None, "root prompt"),
+            make_user("first", Some("root"), "first branch"),
+            make_user("nested", Some("first"), "nested prompt"),
+            make_user("second", Some("root"), "second branch"),
+        ],
+        crate::app::tree::TreePickerMode::Navigate,
+    ));
+
+    let output = render(&mut app, 100, 40);
+    let rows: Vec<_> = output.lines().collect();
+    let (top, top_line) = rows
+        .iter()
+        .enumerate()
+        .find(|(_, line)| line.contains("Session Tree"))
+        .unwrap();
+    let left = top_line
+        .chars()
+        .position(|character| character == '╭')
+        .unwrap();
+    let right = top_line
+        .chars()
+        .enumerate()
+        .filter(|(_, character)| *character == '╮')
+        .map(|(index, _)| index)
+        .last()
+        .unwrap();
+    assert_eq!(right - left + 1, 80);
+    assert_eq!(top, 4);
+    let bottom = rows
+        .iter()
+        .position(|line| line.chars().nth(left) == Some('╰'))
+        .unwrap();
+    assert_eq!(bottom - top + 1, 32);
+    assert!(output.contains("(4/4)"), "{output}");
+    assert!(output.contains("├─ "), "{output}");
+    assert!(output.contains("│  "), "{output}");
+    assert!(output.contains("└─ "), "{output}");
+}
+
+#[tokio::test]
+async fn linear_session_entries_do_not_render_as_a_deep_tree() {
+    let mut app = test_support::app();
+    let mut entries = Vec::new();
+    let mut parent = None;
+    for index in 0..12 {
+        let id = format!("linear-{index}");
+        entries.push(Entry {
+            id: id.clone(),
+            parent_id: parent,
+            timestamp: "2026-01-01T00:00:00.000Z".into(),
+            timestamp_ms: index,
+            payload: EntryPayload::Message(Message::User(UserMessage {
+                content: format!("prompt {index}"),
+            })),
+        });
+        parent = Some(id);
+    }
+    app.tree_picker = Some(crate::app::tree::TreePicker::new(
+        entries,
+        crate::app::tree::TreePickerMode::Navigate,
+    ));
+
+    let output = render(&mut app, 100, 40);
+    assert!(!output.contains("├─"), "{output}");
+    assert!(!output.contains("└─"), "{output}");
+    let user_columns: Vec<_> = output
+        .lines()
+        .filter_map(|line| {
+            line.find("user: prompt")
+                .map(|byte| line[..byte].chars().count())
+        })
+        .collect();
+    assert_eq!(user_columns.len(), 12, "{output}");
+    assert!(
+        user_columns.iter().all(|column| *column == user_columns[0]),
+        "{output}"
+    );
+}
+
+#[tokio::test]
 async fn completion_menu_sits_below_the_composer() {
     let mut app = test_support::app();
     app.catalog = test_support::catalog().await;

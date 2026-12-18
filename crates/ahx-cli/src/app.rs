@@ -210,6 +210,8 @@ pub(crate) struct App {
     pub(crate) completion: Option<Completion>,
     pub(crate) motion: Motion,
     pub(crate) help_opened: Duration,
+    /// 上一次空编辑器 Esc，用于 Pi 风格的双击 Esc 快捷键。
+    last_escape_at: Option<std::time::Instant>,
     pub(crate) turn_started: Option<Duration>,
     pub(crate) context_usage: ContextUsage,
     pub(crate) toast: Option<(String, Duration)>,
@@ -286,6 +288,7 @@ impl App {
             completion: None,
             motion: Motion::new(reduced_motion),
             help_opened: Duration::ZERO,
+            last_escape_at: None,
             turn_started: None,
             context_usage,
             toast: None,

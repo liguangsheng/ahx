@@ -2,6 +2,8 @@ use super::*;
 use ahx_core::{Entry, EntryPayload};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+const TREE_PAGE_STEP: isize = 10;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TreePickerMode {
     Navigate,
@@ -13,17 +15,48 @@ pub(crate) struct TreePicker {
     pub(crate) mode: TreePickerMode,
     pub(crate) filter: String,
     pub(crate) selected: usize,
+    pub(crate) current_leaf_id: Option<String>,
 }
 
 impl TreePicker {
+    #[cfg(test)]
     pub(crate) fn new(entries: Vec<Entry>, mode: TreePickerMode) -> Self {
+        let active_leaf = entries.last().map(|entry| entry.id.clone());
+        Self::new_at_leaf(entries, mode, active_leaf)
+    }
+
+    pub(crate) fn new_at_leaf(
+        entries: Vec<Entry>,
+        mode: TreePickerMode,
+        current_leaf_id: Option<String>,
+    ) -> Self {
         let mut picker = Self {
             entries,
             mode,
             filter: String::new(),
             selected: 0,
+            current_leaf_id,
         };
-        picker.selected = picker.visible().len().saturating_sub(1);
+        let visible = picker.visible();
+        let by_id: std::collections::HashMap<_, _> = picker
+            .entries
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry))
+            .collect();
+        let mut current = picker.current_leaf_id.as_deref();
+        let mut seen = std::collections::HashSet::new();
+        let mut selected = None;
+        while let Some(id) = current {
+            if !seen.insert(id) {
+                break;
+            }
+            if let Some(index) = visible.iter().position(|entry| entry.id == id) {
+                selected = Some(index);
+                break;
+            }
+            current = by_id.get(id).and_then(|entry| entry.parent_id.as_deref());
+        }
+        picker.selected = selected.unwrap_or_else(|| visible.len().saturating_sub(1));
         picker
     }
 
@@ -63,8 +96,14 @@ impl App {
             self.notify("请求进行中");
             return;
         }
-        let entries = self.agent.lock().await.entries().to_vec();
-        let picker = TreePicker::new(entries, mode);
+        let (entries, current_leaf_id) = {
+            let agent = self.agent.lock().await;
+            (
+                agent.entries().to_vec(),
+                agent.active_leaf_id().map(str::to_owned),
+            )
+        };
+        let picker = TreePicker::new_at_leaf(entries, mode, current_leaf_id);
         if picker.visible().is_empty() {
             self.notify(if mode == TreePickerMode::Fork {
                 "No messages to fork from"
@@ -89,6 +128,26 @@ impl App {
             KeyCode::Down => {
                 if let Some(picker) = &mut self.tree_picker {
                     picker.move_selection(1)
+                }
+            }
+            KeyCode::PageUp => {
+                if let Some(picker) = &mut self.tree_picker {
+                    picker.move_selection(-TREE_PAGE_STEP)
+                }
+            }
+            KeyCode::PageDown => {
+                if let Some(picker) = &mut self.tree_picker {
+                    picker.move_selection(TREE_PAGE_STEP)
+                }
+            }
+            KeyCode::Home => {
+                if let Some(picker) = &mut self.tree_picker {
+                    picker.selected = 0;
+                }
+            }
+            KeyCode::End => {
+                if let Some(picker) = &mut self.tree_picker {
+                    picker.selected = picker.visible().len().saturating_sub(1);
                 }
             }
             KeyCode::Backspace => {
@@ -300,22 +359,5 @@ pub(crate) fn entry_text(entry: &Entry) -> String {
         EntryPayload::TurnStatus {
             outcome, ended_at, ..
         } => format!("{outcome} · {ended_at}"),
-    }
-}
-
-pub(crate) fn entry_kind(entry: &Entry) -> &'static str {
-    match &entry.payload {
-        EntryPayload::Message(ahx_core::Message::User(_)) => "User",
-        EntryPayload::Message(ahx_core::Message::Assistant(_)) => "Assistant",
-        EntryPayload::Message(ahx_core::Message::ToolResult(_)) => "Tool result",
-        EntryPayload::Message(ahx_core::Message::BashExecution(_)) => "Bash",
-        EntryPayload::Message(ahx_core::Message::System(_)) => "System",
-        EntryPayload::Message(ahx_core::Message::CompactionSummary { .. })
-        | EntryPayload::Compaction(_) => "Compaction",
-        EntryPayload::ModelChange { .. } => "Model",
-        EntryPayload::ThinkingLevelChange { .. } => "Thinking",
-        EntryPayload::SessionInfo { .. } => "Session",
-        EntryPayload::ContextOmission { .. } => "Context edit",
-        EntryPayload::TurnStatus { .. } => "Turn status",
     }
 }
