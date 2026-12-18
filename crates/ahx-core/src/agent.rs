@@ -5,6 +5,7 @@ use crate::{
     TurnEndReason, TurnResult, Usage, UserMessage, estimate_entries_tokens,
     model::is_transient_error, new_entry_id, now_iso8601, now_unix_ms,
 };
+use futures::{StreamExt, stream::FuturesUnordered};
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
@@ -1157,71 +1158,56 @@ impl Agent {
                     );
                 }
 
-                for (index, call) in calls.iter().enumerate() {
-                    if cancellation.is_cancelled() {
-                        for pending in &calls[index..] {
-                            self.reject_tool_call(
-                                pending,
-                                "Tool execution cancelled.",
-                                true,
-                                true,
-                                &mut emit,
-                            );
-                        }
-                        return finish_run(
-                            text,
-                            usage,
-                            round + 1,
-                            TurnEndReason::Interrupted,
+                if cancellation.is_cancelled() {
+                    for call in &calls {
+                        self.reject_tool_call(
+                            call,
+                            "Tool execution cancelled.",
+                            true,
+                            true,
                             &mut emit,
                         );
                     }
-                    match self.execute(call, &cancellation, &mut emit).await {
+                    return finish_run(
+                        text,
+                        usage,
+                        round + 1,
+                        TurnEndReason::Interrupted,
+                        &mut emit,
+                    );
+                }
+                let tool_results = self
+                    .execute_tool_batch(&calls, &cancellation, &mut emit)
+                    .await;
+                let interrupted =
+                    cancellation.is_cancelled() || tool_results.iter().any(Option::is_none);
+                for (call, result) in calls.iter().zip(tool_results) {
+                    match result {
                         Some((result, duration_ms)) => {
-                            if cancellation.is_cancelled() {
-                                for (pending_index, pending) in calls[index..].iter().enumerate() {
-                                    self.reject_tool_call(
-                                        pending,
-                                        "Tool execution cancelled.",
-                                        pending_index > 0,
-                                        true,
-                                        &mut emit,
-                                    );
-                                }
-                                return finish_run(
-                                    text,
-                                    usage,
-                                    round + 1,
-                                    TurnEndReason::Interrupted,
-                                    &mut emit,
-                                );
-                            }
                             self.append_message(Message::ToolResult(result.clone()), &mut emit);
                             emit(AgentEvent::ToolCallFinished {
-                                call_id: result.tool_call_id.clone(),
+                                call_id: result.tool_call_id,
                                 duration_ms,
                                 cancelled: false,
                             });
                         }
-                        None => {
-                            for (pending_index, pending) in calls[index..].iter().enumerate() {
-                                self.reject_tool_call(
-                                    pending,
-                                    "Tool execution cancelled.",
-                                    pending_index > 0,
-                                    true,
-                                    &mut emit,
-                                );
-                            }
-                            return finish_run(
-                                text,
-                                usage,
-                                round + 1,
-                                TurnEndReason::Interrupted,
-                                &mut emit,
-                            );
-                        }
+                        None => self.reject_tool_call(
+                            call,
+                            "Tool execution cancelled.",
+                            false,
+                            true,
+                            &mut emit,
+                        ),
                     }
+                }
+                if interrupted {
+                    return finish_run(
+                        text,
+                        usage,
+                        round + 1,
+                        TurnEndReason::Interrupted,
+                        &mut emit,
+                    );
                 }
                 if crate::compaction::should_compact(
                     self.context_usage.used_tokens,
@@ -1254,17 +1240,58 @@ impl Agent {
         });
     }
 
+    async fn execute_tool_batch(
+        &self,
+        calls: &[ToolCall],
+        cancellation: &CancellationToken,
+        emit: &mut impl FnMut(AgentEvent),
+    ) -> Vec<Option<(ToolResultMessage, u128)>> {
+        for call in calls {
+            emit(AgentEvent::ToolCallStarted {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                arguments: call.arguments.clone(),
+            });
+        }
+
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let mut executions = FuturesUnordered::new();
+        for (index, call) in calls.iter().cloned().enumerate() {
+            let cancellation = cancellation.clone();
+            let event_tx = event_tx.clone();
+            executions.push(async move {
+                let result = self
+                    .execute(&call, &cancellation, &mut |event| {
+                        let _ = event_tx.send(event);
+                    })
+                    .await;
+                (index, result)
+            });
+        }
+        drop(event_tx);
+
+        let mut results: Vec<Option<Option<(ToolResultMessage, u128)>>> =
+            std::iter::repeat_with(|| None).take(calls.len()).collect();
+        while !executions.is_empty() {
+            tokio::select! {
+                Some(event) = event_rx.recv() => emit(event),
+                Some((index, result)) = executions.next() => {
+                    results[index] = Some(if cancellation.is_cancelled() { None } else { result });
+                }
+            }
+        }
+        while let Some(event) = event_rx.recv().await {
+            emit(event);
+        }
+        results.into_iter().map(Option::flatten).collect()
+    }
+
     async fn execute(
         &self,
         call: &ToolCall,
         cancellation: &CancellationToken,
         emit: &mut impl FnMut(AgentEvent),
     ) -> Option<(ToolResultMessage, u128)> {
-        emit(AgentEvent::ToolCallStarted {
-            call_id: call.id.clone(),
-            name: call.name.clone(),
-            arguments: call.arguments.clone(),
-        });
         let started = Instant::now();
         let (progress_tx, mut progress_rx) = mpsc::unbounded_channel();
         let mut queue_updates = self.queue.subscribe();

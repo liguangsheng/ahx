@@ -4,7 +4,10 @@ use crate::search::{self, FindRequest, GrepRequest, Output as SearchOutput};
 use ahx_core::{Tool, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolPrompt, async_trait};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy)]
 pub(super) enum Action {
@@ -296,88 +299,103 @@ impl Tool for FileTool {
         }
     }
 
-    async fn execute(&self, input: Value, _: ToolContext) -> Result<ToolOutput, ToolError> {
+    async fn execute(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
         let workspace = Arc::clone(&self.workspace);
         let action = self.action;
-        tokio::task::spawn_blocking(move || match action {
+        let mutation_guard = match action {
             Action::Edit => {
-                let input = prepare_edit_arguments(input);
-                let (path, edits) = parse_edit_arguments(&input)?;
-                workspace
-                    .edit(&path, &edits)
-                    .map(edit_output)
-                    .map_err(|error| ToolError::Direct(error.to_string()))
+                let prepared = prepare_edit_arguments(input.clone());
+                let (path, _) = parse_edit_arguments(&prepared)?;
+                Some(lock_file_mutation(&workspace, &path, &context).await?)
             }
-            Action::Find => {
-                let Find {
-                    pattern,
-                    path,
-                    limit,
-                } = parse(input)?;
-                let resolved = workspace
-                    .resolve(&path.unwrap_or_else(|| ".".into()))
-                    .map_err(|error| ToolError::Direct(error.to_string()))?;
-                search::find(
-                    &resolved,
-                    FindRequest {
-                        pattern: &pattern,
+            Action::Write => {
+                let request: Write = parse(input.clone())?;
+                Some(lock_file_mutation(&workspace, &request.path, &context).await?)
+            }
+            _ => None,
+        };
+        tokio::task::spawn_blocking(move || {
+            let _mutation_guard = mutation_guard;
+            match action {
+                Action::Edit => {
+                    let input = prepare_edit_arguments(input);
+                    let (path, edits) = parse_edit_arguments(&input)?;
+                    workspace
+                        .edit(&path, &edits)
+                        .map(edit_output)
+                        .map_err(|error| ToolError::Direct(error.to_string()))
+                }
+                Action::Find => {
+                    let Find {
+                        pattern,
+                        path,
                         limit,
-                    },
-                )
-                .map(search_output)
-                .map_err(|error| ToolError::Direct(error.to_string()))
-            }
-            Action::List => {
-                let List { path, limit } = parse(input)?;
-                workspace
-                    .list(&path.unwrap_or_else(|| ".".into()), limit)
-                    .map(list_output)
+                    } = parse(input)?;
+                    let resolved = workspace
+                        .resolve(&path.unwrap_or_else(|| ".".into()))
+                        .map_err(|error| ToolError::Direct(error.to_string()))?;
+                    search::find(
+                        &resolved,
+                        FindRequest {
+                            pattern: &pattern,
+                            limit,
+                        },
+                    )
+                    .map(search_output)
                     .map_err(|error| ToolError::Direct(error.to_string()))
-            }
-            Action::Read => {
-                let Read {
-                    path,
-                    offset,
-                    limit,
-                } = parse(input)?;
-                workspace
-                    .read(&path, offset, limit)
-                    .map(read_output)
-                    .map_err(|error| ToolError::Direct(error.to_string()))
-            }
-            Action::Search => {
-                let Search {
-                    pattern,
-                    path,
-                    glob,
-                    ignore_case,
-                    literal,
-                    context,
-                    limit,
-                } = parse(input)?;
-                let resolved = workspace
-                    .resolve(&path.unwrap_or_else(|| ".".into()))
-                    .map_err(|error| ToolError::Direct(error.to_string()))?;
-                search::grep(
-                    &resolved,
-                    GrepRequest {
-                        pattern: &pattern,
-                        glob: glob.as_deref(),
+                }
+                Action::List => {
+                    let List { path, limit } = parse(input)?;
+                    workspace
+                        .list(&path.unwrap_or_else(|| ".".into()), limit)
+                        .map(list_output)
+                        .map_err(|error| ToolError::Direct(error.to_string()))
+                }
+                Action::Read => {
+                    let Read {
+                        path,
+                        offset,
+                        limit,
+                    } = parse(input)?;
+                    workspace
+                        .read(&path, offset, limit)
+                        .map(read_output)
+                        .map_err(|error| ToolError::Direct(error.to_string()))
+                }
+                Action::Search => {
+                    let Search {
+                        pattern,
+                        path,
+                        glob,
                         ignore_case,
                         literal,
                         context,
                         limit,
-                    },
-                )
-                .map(search_output)
-                .map_err(|error| ToolError::Direct(error.to_string()))
-            }
-            Action::Write => {
-                let Write { path, content } = parse(input)?;
-                workspace
-                    .write(&path, &content)
-                    .map(write_output)
+                    } = parse(input)?;
+                    let resolved = workspace
+                        .resolve(&path.unwrap_or_else(|| ".".into()))
+                        .map_err(|error| ToolError::Direct(error.to_string()))?;
+                    search::grep(
+                        &resolved,
+                        GrepRequest {
+                            pattern: &pattern,
+                            glob: glob.as_deref(),
+                            ignore_case,
+                            literal,
+                            context,
+                            limit,
+                        },
+                    )
+                    .map(search_output)
                     .map_err(|error| ToolError::Direct(error.to_string()))
+                }
+                Action::Write => {
+                    let Write { path, content } = parse(input)?;
+                    workspace
+                        .write(&path, &content)
+                        .map(write_output)
+                        .map_err(|error| ToolError::Direct(error.to_string()))
+                }
             }
         })
         .await
@@ -385,6 +403,22 @@ impl Tool for FileTool {
     }
 }
 
+async fn lock_file_mutation(
+    workspace: &Workspace,
+    path: &Path,
+    context: &ToolContext,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, ToolError> {
+    let queue = workspace
+        .mutation_queue(path)
+        .map_err(|error| ToolError::Direct(error.to_string()))?;
+    tokio::select! {
+        biased;
+        _ = context.cancellation_token().cancelled() => {
+            Err(ToolError::Direct("Operation aborted".into()))
+        }
+        guard = queue.lock_owned() => Ok(guard),
+    }
+}
 fn list_output(result: ListResult) -> ToolOutput {
     ToolOutput {
         content: result.content,
@@ -417,5 +451,75 @@ fn write_output(result: WriteResult) -> ToolOutput {
     ToolOutput {
         content: format!("Successfully wrote to {}", result.path),
         details: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ahx_core::{CancellationToken, SessionId};
+    use tempfile::tempdir;
+
+    #[tokio::test]
+    async fn write_waits_for_the_shared_file_mutation_queue() {
+        let root = tempdir().unwrap();
+        let workspace = Arc::new(Workspace::open(root.path()).unwrap());
+        let path = root.path().join("shared.txt");
+        let queue = workspace.mutation_queue(&path).unwrap();
+        let held = queue.lock_owned().await;
+        let tool = FileTool::new(Action::Write, Arc::clone(&workspace));
+        let context = ToolContext::new(SessionId::nil(), root.path().to_path_buf());
+        let tool_task = tokio::spawn(async move {
+            tool.execute(json!({"path":"shared.txt", "content":"written"}), context)
+                .await
+        });
+
+        tokio::task::yield_now().await;
+        assert!(
+            !path.exists(),
+            "write must wait while the same-file lock is held"
+        );
+        drop(held);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(1), tool_task)
+            .await
+            .expect("write should resume when the lock is released")
+            .unwrap()
+            .unwrap();
+        assert_eq!(output.content, "Successfully wrote to shared.txt");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "written");
+    }
+
+    #[tokio::test]
+    async fn cancelled_write_waiting_for_file_lock_does_not_mutate_file() {
+        let root = tempdir().unwrap();
+        let workspace = Arc::new(Workspace::open(root.path()).unwrap());
+        let path = root.path().join("shared.txt");
+        let queue = workspace.mutation_queue(&path).unwrap();
+        let held = queue.lock_owned().await;
+        let tool = FileTool::new(Action::Write, Arc::clone(&workspace));
+        let cancellation = CancellationToken::new();
+        let context = ToolContext::with_cancellation(
+            SessionId::nil(),
+            root.path().to_path_buf(),
+            cancellation.clone(),
+        );
+        let tool_task = tokio::spawn(async move {
+            tool.execute(
+                json!({"path":"shared.txt", "content":"must not be written"}),
+                context,
+            )
+            .await
+        });
+
+        tokio::task::yield_now().await;
+        cancellation.cancel();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(1), tool_task)
+            .await
+            .expect("cancelled lock wait should finish promptly")
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.to_string(), "Operation aborted");
+        drop(held);
+        assert!(!path.exists());
     }
 }

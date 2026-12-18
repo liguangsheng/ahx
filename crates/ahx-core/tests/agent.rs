@@ -12,7 +12,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 use std::time::Duration;
-use tokio::sync::Notify;
+use tokio::sync::{Barrier, Notify};
 
 struct Script {
     replies: VecDeque<Result<AssistantMessage, ModelError>>,
@@ -174,6 +174,134 @@ impl Tool for EchoTool {
             details: Some(json!({"echo": content})),
         })
     }
+}
+
+struct BarrierTool {
+    barrier: Arc<Barrier>,
+}
+
+#[async_trait]
+impl Tool for BarrierTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "barrier".into(),
+            description: "Wait until both concurrent tool calls start.".into(),
+            parameters: json!({"type":"object", "properties":{"value":{"type":"string"}}, "required":["value"]}),
+        }
+    }
+
+    async fn execute(&self, input: Value, _: ToolContext) -> Result<ToolOutput, ToolError> {
+        self.barrier.wait().await;
+        Ok(ToolOutput {
+            content: input["value"].as_str().unwrap_or_default().into(),
+            details: None,
+        })
+    }
+}
+
+struct BarrierPlugin {
+    barrier: Arc<Barrier>,
+}
+
+impl Plugin for BarrierPlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            name: "barrier-plugin".into(),
+            version: "1".into(),
+            description: "Test concurrent tool calls.".into(),
+        }
+    }
+
+    fn tools(&self) -> Vec<Box<dyn Tool>> {
+        vec![Box::new(BarrierTool {
+            barrier: Arc::clone(&self.barrier),
+        })]
+    }
+}
+
+#[tokio::test]
+async fn independent_tool_calls_run_concurrently_and_commit_results_in_call_order() {
+    let script = scripted(vec![
+        Ok(response(
+            "",
+            vec![
+                ToolCall {
+                    thought_signature: None,
+                    id: "first-call".into(),
+                    name: "barrier".into(),
+                    arguments: json!({"value":"first result"}),
+                },
+                ToolCall {
+                    thought_signature: None,
+                    id: "second-call".into(),
+                    name: "barrier".into(),
+                    arguments: json!({"value":"second result"}),
+                },
+            ],
+        )),
+        Ok(response("finished", vec![])),
+    ]);
+    let mut tools = ToolRegistry::new();
+    tools
+        .register_plugin(BarrierPlugin {
+            barrier: Arc::new(Barrier::new(2)),
+        })
+        .unwrap();
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        tools,
+        AgentConfig::default(),
+    );
+    let mut events = Vec::new();
+    let result = tokio::time::timeout(
+        Duration::from_secs(1),
+        agent.run_turn("run both tools", CancellationToken::new(), |event| {
+            events.push(event);
+        }),
+    )
+    .await
+    .expect("the first tool must not block the second from starting");
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+
+    let results: Vec<_> = agent
+        .history()
+        .iter()
+        .filter_map(|message| match message {
+            Message::ToolResult(result) => {
+                Some((result.tool_call_id.clone(), result.content.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [
+            ("first-call".into(), "first result".into()),
+            ("second-call".into(), "second result".into()),
+        ]
+    );
+
+    let last_start = events
+        .iter()
+        .rposition(|event| matches!(event, AgentEvent::ToolCallStarted { .. }))
+        .unwrap();
+    let first_result = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                AgentEvent::MessageAdded {
+                    message: Message::ToolResult(_)
+                }
+            )
+        })
+        .unwrap();
+    assert!(
+        last_start < first_result,
+        "all calls start before results are committed"
+    );
 }
 
 struct ProgressTool {
@@ -1780,22 +1908,28 @@ async fn cancelling_a_tool_keeps_finished_results_and_records_remaining_calls() 
                 .count(),
             1
         );
-        for call_id in ["slow-call", "later-call"] {
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::ToolCallFinished {
+                call_id,
+                cancelled: true,
+                ..
+            } if call_id == "slow-call"
+        )));
+        for call_id in ["fast-call", "later-call"] {
             assert!(events.iter().any(|event| matches!(event,
-                AgentEvent::ToolCallFinished { call_id: id, cancelled: true, .. } if id == call_id)));
+                AgentEvent::ToolCallFinished { call_id: id, cancelled: false, .. } if id == call_id)));
         }
-        assert!(events.iter().any(|event| matches!(event,
-            AgentEvent::ToolCallFinished { call_id, cancelled: false, .. } if call_id == "fast-call")));
     }
     assert_eq!(log.len(), 5);
     assert!(matches!(&log[2], Message::ToolResult(result)
         if result.tool_call_id == "fast-call" && result.content == "echo: completed" && !result.is_error));
-    for (index, call_id) in [(3, "slow-call"), (4, "later-call")] {
-        assert!(matches!(&log[index], Message::ToolResult(result)
-            if result.tool_call_id == call_id
-                && result.content == "Tool execution cancelled."
-                && result.is_error));
-    }
+    assert!(matches!(&log[3], Message::ToolResult(result)
+        if result.tool_call_id == "slow-call"
+            && result.content == "Tool execution cancelled."
+            && result.is_error));
+    assert!(matches!(&log[4], Message::ToolResult(result)
+        if result.tool_call_id == "later-call" && result.content == "echo: not run" && !result.is_error));
     drop(events);
 
     assert_eq!(
@@ -1810,13 +1944,12 @@ async fn cancelling_a_tool_keeps_finished_results_and_records_remaining_calls() 
     let context = &script.lock().unwrap().requests[1];
     assert_eq!(context.len(), 6);
     assert!(matches!(&context[2], Message::ToolResult(result) if !result.is_error));
-    assert!(
+    assert_eq!(
         context
             .iter()
-            .filter(|message| matches!(message,
-        Message::ToolResult(result) if result.is_error))
-            .count()
-            == 2
+            .filter(|message| matches!(message, Message::ToolResult(result) if result.is_error))
+            .count(),
+        1
     );
 }
 

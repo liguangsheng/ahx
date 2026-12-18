@@ -391,6 +391,33 @@ class Model(http.server.BaseHTTPRequestHandler):
                 choice = {"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "queue-read", "type": "function", "function": {"name": "read", "arguments": json.dumps({"path": "README.md"})}}]}, "finish_reason": "tool_calls"}
             else:
                 choice = {"index": 0, "delta": {"content": "QUEUE_CURRENT_DONE"}, "finish_reason": "stop"}
+        elif user == "parallel tool smoke":
+            if messages[-1]["role"] != "tool":
+                commands = [
+                    ("parallel-a", "parallel-b", "PARALLEL_A_DONE"),
+                    ("parallel-b", "parallel-a", "PARALLEL_B_DONE"),
+                ]
+                calls = []
+                for index, (ready, other, marker) in enumerate(commands):
+                    command = (
+                        f"printf ready > {ready}; "
+                        f"for i in $(seq 1 100); do "
+                        f"[ -e {other} ] && {{ printf {marker}; exit 0; }}; "
+                        "sleep 0.02; done; exit 1"
+                    )
+                    calls.append({
+                        "index": index,
+                        "id": f"parallel-{index}",
+                        "type": "function",
+                        "function": {"name": "bash", "arguments": json.dumps({"command": command})},
+                    })
+                choice = {"index": 0, "delta": {"tool_calls": calls}, "finish_reason": "tool_calls"}
+            else:
+                results = [message for message in messages if message["role"] == "tool"][-2:]
+                assert [message["tool_call_id"] for message in results] == ["parallel-0", "parallel-1"], results
+                assert "PARALLEL_A_DONE" in results[0]["content"], results
+                assert "PARALLEL_B_DONE" in results[1]["content"], results
+                choice = {"index": 0, "delta": {"content": "PARALLEL_TOOLS_COMPLETED"}, "finish_reason": "stop"}
         elif user == "QUEUE_FOLLOW":
             assert any(m["role"] == "assistant" and m.get("content") == "QUEUE_CURRENT_DONE" for m in messages)
             choice = {"index": 0, "delta": {"content": "QUEUE_FOLLOW_DONE"}, "finish_reason": "stop"}
@@ -561,6 +588,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix="ahx-ui-") as workspace, \
                 tempfile.TemporaryDirectory(prefix="ahx-home-") as ahx_home:
             Path(workspace, "README.md").write_text("sandbox fixture")
+            Path(workspace, "src").mkdir()
+            Path(workspace, "src", "main.rs").write_text("fn main() {}\n")
             Path(workspace, "AGENTS.md").write_text("AGENTS-MARKER\n")
             # 全局与项目提示词：信任后项目文件整体取代全局同名文件，不合并。
             Path(ahx_home, "SYSTEM.md").write_text("GLOBAL-SYSTEM-MARKER")
@@ -619,6 +648,19 @@ def main():
             # 默认工具同 Pi：read、bash、edit、write，顺序也一致。
             offered = [t["function"]["name"] for t in server.requests[0]["tools"]]
             assert offered == ["read", "bash", "edit", "write"], offered
+            parallel_start = len(server.requests)
+            parallel_models = turn(b"parallel tool smoke\r")
+            assert parallel_models == ["smoke-model"] * len(parallel_models), parallel_models
+            expect("PARALLEL_TOOLS_COMPLETED")
+            parallel_messages = server.requests[parallel_start + 1]["messages"]
+            tool_calls = [
+                message["tool_calls"]
+                for message in parallel_messages
+                if message["role"] == "assistant" and message.get("tool_calls")
+            ][-1]
+            tool_results = [message for message in parallel_messages if message["role"] == "tool"]
+            assert len(tool_calls) == 2, tool_calls
+            assert [message["tool_call_id"] for message in tool_results[-2:]] == ["parallel-0", "parallel-1"], tool_results
             assert server.requests[1]["messages"][-1]["tool_call_id"] == "smoke-1"
             system = server.requests[0]["messages"][0]
             prompt = system["content"]
@@ -859,7 +901,7 @@ def main():
                 "echo SMOKE_BASH_MARKER", "echo SMOKE_EXCLUDED_MARKER"
             }, bash_entries
             assert {message["excludeFromContext"] for message in bash_entries} == {False, True}, bash_entries
-            print("PASS: 信任对话框、会话落盘与压缩、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复")
+            print("PASS: 信任对话框、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复")
     finally:
         if process and process.poll() is None:
             process.kill()

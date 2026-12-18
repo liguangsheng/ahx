@@ -1,9 +1,12 @@
 use serde_json::{Value, json};
 use std::{
+    collections::HashMap,
     fs,
     io::{self, Error, ErrorKind},
     path::{Component, Path, PathBuf},
+    sync::{Mutex, Weak},
 };
+use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
 use crate::edit_diff::{self, EditBlock};
@@ -34,6 +37,7 @@ pub(super) struct EditResult {
 pub(super) struct Workspace {
     root: PathBuf,
     home: Option<PathBuf>,
+    mutation_queues: Mutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>,
 }
 
 impl Workspace {
@@ -42,6 +46,7 @@ impl Workspace {
         Ok(Self {
             root,
             home: dirs::home_dir(),
+            mutation_queues: Mutex::new(HashMap::new()),
         })
     }
 
@@ -51,6 +56,30 @@ impl Workspace {
 
     pub(super) fn resolve(&self, path: &Path) -> io::Result<PathBuf> {
         resolve_path(path, &self.root, self.home.as_deref())
+    }
+
+    pub(super) fn mutation_queue(&self, path: &Path) -> io::Result<std::sync::Arc<AsyncMutex<()>>> {
+        let resolved = self.resolve(path)?;
+        let key = match resolved.canonicalize() {
+            Ok(real_path) => real_path,
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) =>
+            {
+                resolved
+            }
+            Err(error) => return Err(error),
+        };
+        let mut queues = self
+            .mutation_queues
+            .lock()
+            .map_err(|_| Error::other("file mutation queue poisoned"))?;
+        queues.retain(|_, queue| queue.strong_count() > 0);
+        if let Some(queue) = queues.get(&key).and_then(Weak::upgrade) {
+            return Ok(queue);
+        }
+        let queue = std::sync::Arc::new(AsyncMutex::new(()));
+        queues.insert(key, std::sync::Arc::downgrade(&queue));
+        Ok(queue)
     }
 
     /// 同 Pi 的 ls：按小写名排序，目录加 `/`；条目数和字节数各自封顶。
@@ -461,6 +490,33 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
+    #[tokio::test]
+    async fn mutation_queues_serialize_same_file_and_allow_distinct_files() {
+        let root = tempdir().unwrap();
+        let first_path = root.path().join("first.txt");
+        let second_path = root.path().join("second.txt");
+        fs::write(&first_path, "first").unwrap();
+        fs::write(&second_path, "second").unwrap();
+        let workspace = Workspace::open(root.path()).unwrap();
+        let first_queue = workspace.mutation_queue(&first_path).unwrap();
+        let alias_queue = workspace
+            .mutation_queue(&root.path().join("nested/../first.txt"))
+            .unwrap();
+        assert!(std::sync::Arc::ptr_eq(&first_queue, &alias_queue));
+
+        let first_guard = first_queue.clone().try_lock_owned().unwrap();
+        assert!(alias_queue.clone().try_lock_owned().is_err());
+
+        let other_queue = workspace.mutation_queue(&second_path).unwrap();
+        let other_guard = other_queue
+            .try_lock_owned()
+            .expect("different files should use independent locks");
+        drop(other_guard);
+        drop(first_guard);
+        let available = alias_queue.try_lock_owned().unwrap();
+        drop(available);
+    }
+
     #[test]
     fn resolves_relative_absolute_and_home_paths() {
         let root = tempdir().unwrap();
@@ -471,6 +527,7 @@ mod tests {
         let workspace = Workspace {
             root: root.path().to_path_buf(),
             home: Some(home.path().to_path_buf()),
+            mutation_queues: Mutex::new(HashMap::new()),
         };
 
         assert_eq!(
