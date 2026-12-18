@@ -120,6 +120,7 @@ pub struct PreparedHost {
     pub session_name_override: Option<String>,
     pub resume_on_start: bool,
     pub session_enabled: bool,
+    /// 启动时用于重建对话和输入历史的活动分支。完整会话树保留在 `agent.entries()` 中。
     pub session_entries: Vec<ahx_core::Entry>,
 }
 
@@ -432,7 +433,7 @@ pub async fn prepare(
         resumed_name = agent.record_session_name(Some(name.clone()));
     }
 
-    let session_entries = agent.entries().to_vec();
+    let session_entries = agent.active_entries();
     let thinking_warning = (thinking_selection_explicit
         && agent.thinking_level() != requested_thinking_level)
         .then(|| {

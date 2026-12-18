@@ -332,14 +332,17 @@ impl App {
                             ahx_core::ContentBlock::Thinking { thinking, .. }
                                 if !thinking.is_empty() =>
                             {
-                                self.push(LineKind::Thinking, "THINKING", thinking.clone());
+                                self.apply_event(AgentEvent::ThinkingDelta(thinking.clone()));
                             }
                             ahx_core::ContentBlock::Text { text, .. } if !text.is_empty() => {
-                                self.push(LineKind::Assistant, "AHX", text.clone());
+                                self.apply_event(AgentEvent::TextDelta(text.clone()));
                             }
                             _ => {}
                         }
                     }
+                    self.apply_event(AgentEvent::MessageAdded {
+                        message: Message::Assistant(assistant.clone()),
+                    });
                     for call in assistant.tool_calls() {
                         let args =
                             serde_json::to_string_pretty(&call.arguments).unwrap_or_default();

@@ -100,6 +100,70 @@ async fn tree_picker_pages_through_older_entries_and_jumps_to_edges() {
 }
 
 #[tokio::test]
+async fn startup_restores_the_active_conversation_and_keeps_both_branches_in_tree() {
+    fn conversation(app: &super::App) -> Vec<&str> {
+        app.lines.iter().map(|line| line.text.as_str()).collect()
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    fs::create_dir(&workspace).unwrap();
+    let config = root.path().join("settings.json");
+    fs::write(&config, "{}").unwrap();
+    let store = ahx_host::SessionStore::new(root.path(), &workspace, None);
+    let (_, writer) = store.create().unwrap();
+    for item in [
+        user("00000001", None, "root"),
+        assistant("00000002", Some("00000001"), "shared reply"),
+        user("00000003", Some("00000002"), "old prompt"),
+        assistant("00000004", Some("00000003"), "old reply"),
+        user("00000005", Some("00000002"), "new prompt"),
+        assistant("00000006", Some("00000005"), "new reply"),
+    ] {
+        writer.append(&item);
+    }
+    let path = writer.path().display().to_string();
+    drop(writer);
+
+    for session in [None, Some(path)] {
+        let options = ahx_host::StartupOptions {
+            workspace: Some(workspace.clone()),
+            config_path: Some(config.clone()),
+            session_dir: Some(store.current_dir()),
+            continue_session: session.is_none(),
+            session,
+            interactive: true,
+            no_skills: true,
+            no_context_files: true,
+            ..Default::default()
+        };
+        let prepared = ahx_host::prepare(options, &mut crate::NonInteractiveTrust)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut app = super::App::new(prepared.agent, prepared.workspace, true);
+        app.rebuild_session_lines(&prepared.session_entries);
+        assert_eq!(
+            conversation(&app),
+            ["root", "shared reply", "new prompt", "new reply"]
+        );
+        assert_eq!(app.input_history, ["root", "new prompt"]);
+
+        app.open_tree_picker(TreePickerMode::Navigate).await;
+        let picker = app.tree_picker.as_mut().unwrap();
+        assert_eq!(picker.visible().len(), 6);
+        assert_eq!(picker.visible()[picker.selected].id, "00000006");
+        picker.append_filter("old reply");
+        app.handle_event(enter()).await;
+        assert_eq!(
+            conversation(&app),
+            ["root", "shared reply", "old prompt", "old reply"]
+        );
+        assert_eq!(app.input_history, ["root", "old prompt"]);
+    }
+}
+
+#[tokio::test]
 async fn tree_navigation_restores_selected_user_message_and_keeps_other_branches() {
     let mut app = test_support::app();
     {

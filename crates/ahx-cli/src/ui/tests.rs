@@ -926,6 +926,113 @@ async fn resume_picker_filters_and_restores_session_history() {
 }
 
 #[tokio::test]
+async fn resume_restores_assistant_error_and_cancelled_cards() {
+    let error = "model API error: upstream_error: Upstream request failed";
+    for (stop_reason, error_message, notice, label, color) in [
+        (
+            StopReason::Error,
+            Some(error),
+            error,
+            crate::app::FAILED,
+            RED,
+        ),
+        (
+            StopReason::Error,
+            None,
+            "assistant reply failed",
+            crate::app::FAILED,
+            RED,
+        ),
+        (
+            StopReason::Aborted,
+            None,
+            "Operation aborted",
+            crate::app::CANCELLED,
+            AMBER,
+        ),
+    ] {
+        let text = |text: &str| ContentBlock::Text {
+            text: text.into(),
+            text_signature: None,
+        };
+        let thought = ContentBlock::Thinking {
+            thinking: "unfinished thought".into(),
+            thinking_signature: None,
+            redacted: false,
+        };
+        for content in [
+            vec![],
+            vec![text("\n")],
+            vec![thought.clone()],
+            vec![text("partial answer")],
+            vec![text("partial "), text("answer")],
+            vec![thought.clone(), text("partial answer")],
+            vec![text("first part"), thought.clone(), text("last part")],
+            vec![text("partial answer"), thought],
+        ] {
+            let message = Message::Assistant(AssistantMessage {
+                api: None,
+                provider: None,
+                model: None,
+                content: content.clone(),
+                usage: Usage::default(),
+                stop_reason,
+                error_message: error_message.map(str::to_owned),
+            });
+            let mut live = test_support::app();
+            live.apply_event(AgentEvent::AssistantStarted);
+            for block in &content {
+                match block {
+                    ContentBlock::Text { text, .. } => {
+                        live.apply_event(AgentEvent::TextDelta(text.clone()));
+                    }
+                    ContentBlock::Thinking { thinking, .. } => {
+                        live.apply_event(AgentEvent::ThinkingDelta(thinking.clone()));
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            live.apply_event(AgentEvent::MessageAdded {
+                message: message.clone(),
+            });
+
+            let root = tempdir().unwrap();
+            let store = SessionStore::new(root.path(), "/workspace/ahx", None);
+            let (_, writer) = store.create().unwrap();
+            writer.append(&Entry {
+                id: "a1b2c3d4".into(),
+                parent_id: None,
+                timestamp: "2026-12-18T08:58:47.009Z".into(),
+                timestamp_ms: 0,
+                payload: EntryPayload::Message(message),
+            });
+            let mut resumed = test_support::app();
+            resumed.session_store = Some(store);
+            resumed.resume_session(writer.path()).await.unwrap();
+
+            let snapshot = |app: &App| {
+                app.lines
+                    .iter()
+                    .map(|line| (line.label.clone(), line.text.clone()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(snapshot(&resumed), snapshot(&live), "{stop_reason:?}");
+            assert_eq!(resumed.lines.last().unwrap().label, label);
+            let output = render(&mut resumed, 120, 24);
+            assert!(output.contains(notice), "{output}");
+            let status = resumed.lines.last().unwrap().rendered.as_ref().unwrap();
+            assert!(
+                status
+                    .text
+                    .lines
+                    .iter()
+                    .any(|line| line.style.fg == Some(color))
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn new_and_name_commands_leave_an_empty_session_unwritten() {
     let root = tempdir().unwrap();
     let cwd = root.path().join("workspace");
