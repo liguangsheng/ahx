@@ -1,6 +1,6 @@
 use crate::{
     AgentEvent, AssistantMessage, CancellationToken, CompactionReason, CompletionRequest, Message,
-    Model, RetryConfig, StopReason, ThinkingLevel, Usage, UserMessage,
+    Model, RetryConfig, StopReason, ThinkingLevel, Usage, UserMessage, model::is_transient_error,
 };
 use std::time::Duration;
 
@@ -49,27 +49,29 @@ pub(crate) async fn summarize(
             }
             response = model.complete(request, &mut on_text) => response,
         };
-        let (response, retryable, error) = match response {
+        let (response, transient, retry_after_ms, error) = match response {
             Ok(response) => {
                 let error = response
                     .error_message
                     .clone()
                     .unwrap_or_else(|| "Unknown error".into());
-                let retryable =
-                    response.stop_reason == StopReason::Error && transient_error(&error);
-                (Some(response), retryable, error)
+                let transient =
+                    response.stop_reason == StopReason::Error && is_transient_error(&error);
+                (Some(response), transient, None, error)
             }
-            Err(error) => (None, error.retry_info().is_some(), error.to_string()),
-        };
-        if retryable && retry.enabled && attempt < retry.max_retries {
-            attempt += 1;
-            let delay_ms = retry
-                .base_delay_ms
-                .saturating_mul(
-                    1u64.checked_shl(attempt.saturating_sub(1).min(63) as u32)
-                        .unwrap_or(u64::MAX),
+            Err(error) => {
+                let retry_info = error.retry_info();
+                (
+                    None,
+                    retry_info.is_some(),
+                    retry_info.and_then(|info| info.retry_after_ms),
+                    error.to_string(),
                 )
-                .min(retry.max_delay_ms);
+            }
+        };
+        if retry.should_retry(transient) && attempt < retry.max_retries {
+            attempt += 1;
+            let delay_ms = retry.delay_ms(attempt, retry_after_ms);
             emit(AgentEvent::SummarizationRetryScheduled {
                 attempt,
                 max_attempts: retry.max_retries,
@@ -149,46 +151,6 @@ fn validate_response(
         .collect::<Vec<_>>()
         .join("\n");
     Ok((text, response.usage))
-}
-
-fn transient_error(error: &str) -> bool {
-    let lower = error.to_ascii_lowercase();
-    if [
-        "insufficient_quota",
-        "quota exceeded",
-        "billing",
-        "out of budget",
-        "usage limit",
-    ]
-    .iter()
-    .any(|pattern| lower.contains(pattern))
-    {
-        return false;
-    }
-    [
-        "overloaded",
-        "server_busy",
-        "rate limit",
-        "too many requests",
-        "temporarily unavailable",
-        "connection",
-        "terminated",
-        "timeout",
-        "timed out",
-        "socket",
-        "503",
-        "529",
-        "500",
-        "502",
-        "504",
-        "520",
-        "524",
-        "525",
-        "stream ended",
-        "fetch failed",
-    ]
-    .iter()
-    .any(|pattern| lower.contains(pattern))
 }
 
 #[cfg(test)]

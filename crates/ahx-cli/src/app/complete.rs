@@ -74,6 +74,7 @@ impl App {
         self.input.delete_line_by_head();
         self.input
             .insert_str(format!("{}{}{suffix}", completion.keep, item.value));
+        self.reset_input_history_navigation();
         completion.command
     }
 

@@ -7,7 +7,7 @@ mod tests;
 mod theme;
 pub(crate) mod trust;
 
-use crate::app::{App, Outcome};
+use crate::app::App;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
@@ -15,9 +15,11 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Paragraph},
 };
+use std::{path::Path, time::Duration};
 use theme::*;
+use unicode_width::UnicodeWidthStr;
 
-/// 三段：一行顶栏、对话、输入框。没有侧栏和底栏。
+/// 对话、排队消息、输入框和底部状态行；顶部不设标题栏。
 pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     let screen = frame.area();
     frame.render_widget(Block::default().style(style(TEXT).bg(BG)), screen);
@@ -46,20 +48,24 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
             .saturating_add(1)
             .min(usize::from(screen.height / 3)) as u16
     };
-    let [top, _, chat, _, queued, input] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
+    let available_completion_height = screen.height.saturating_sub(
+        input_height.saturating_add(queue_height).saturating_add(3), // 对话区至少一行、间隔一行、底部状态一行。
+    );
+    let completion_height = complete::height(app, available_completion_height);
+    let [chat, _, queued, input, completion, status] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(1),
         Constraint::Length(queue_height),
         Constraint::Length(input_height),
+        Constraint::Length(completion_height),
+        Constraint::Length(1),
     ])
     .areas(column);
-    top_bar(frame, top, app);
     conversation::draw(frame, chat, app);
     queued_messages(frame, queued, app);
     composer(frame, input, app);
-    complete::draw(frame, input, app);
+    complete::draw(frame, input, completion, app);
+    status_bar(frame, status, app);
     if app.show_help {
         panels::help(frame, app);
     }
@@ -108,16 +114,9 @@ fn queued_messages(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-/// 左边品牌；右边只放会变的东西：可写（例外状态才显示）、耗时或上下文占用、模型、状态点。
-fn top_bar(frame: &mut Frame, area: Rect, app: &App) {
-    let fade = app.motion.reveal(std::time::Duration::ZERO, 0.6);
-    let mut right = Vec::new();
-    if app.write_enabled {
-        right.extend([Span::styled("可写", bold(AMBER)), Span::raw("   ")]);
-    }
-    let (meter, meter_color) = if app.busy {
-        (format!("{:.1}s", app.elapsed().as_secs_f32()), DIM)
-    } else if app.context_usage.unknown {
+/// 输入框下方始终显示工作区路径、上下文用量，以及模型和 thinking 档位。
+fn status_bar(frame: &mut Frame, area: Rect, app: &App) {
+    let (meter, meter_color) = if app.context_usage.unknown {
         (
             format!("?/{}", format_tokens(app.context_usage.context_window)),
             DIM,
@@ -131,38 +130,51 @@ fn top_bar(frame: &mut Frame, area: Rect, app: &App) {
             ),
         )
     };
-    right.extend([Span::styled(meter, style(meter_color)), Span::raw("   ")]);
-    right.extend([
-        Span::styled(fit(&app.model, area.width / 2), style(MUTED)),
-        Span::raw(" · "),
-        Span::styled(app.thinking_level.to_string(), style(DIM)),
-        Span::raw("  "),
-        status_dot(app),
-    ]);
-    let right = Line::from(right);
-    let [brand, status] =
-        Layout::horizontal([Constraint::Min(3), Constraint::Length(right.width() as u16)])
-            .areas(area);
-    frame.render_widget(
-        Paragraph::new(Span::styled("ahx", bold(mix(BG, TEXT, fade)))),
-        brand,
-    );
-    frame.render_widget(Paragraph::new(right).right_aligned(), status);
-}
+    let thinking = app.thinking_level.to_string();
+    let fixed_width = UnicodeWidthStr::width(meter.as_str()) as u16
+        + 3 // meter 后间隔
+        + 3 // thinking 前的分隔符
+        + UnicodeWidthStr::width(thinking.as_str()) as u16;
+    let path_text = status_path(&app.workspace);
+    let path_limit = area
+        .width
+        .saturating_div(4)
+        .min(32)
+        .min(area.width.saturating_sub(fixed_width + 3));
+    let path = fit(&path_text, path_limit);
+    let path_width = UnicodeWidthStr::width(path.as_str()) as u16;
+    let path_gap = if path.is_empty() { 0 } else { 2 };
+    let model_width = area
+        .width
+        .saturating_sub(path_width + path_gap + fixed_width);
 
-fn status_dot(app: &App) -> Span<'static> {
-    if app.busy {
-        return Span::styled(app.motion.spinner(), style(MINT));
+    let mut right = Vec::new();
+    if !path.is_empty() {
+        right.extend([Span::styled(path, style(DIM)), Span::raw("  ")]);
     }
-    let color = match app.outcome {
-        Outcome::Done => MINT,
-        Outcome::Cancelled => AMBER,
-        Outcome::Failed => RED,
-    };
-    Span::styled("●", style(color))
+    right.extend([
+        Span::styled(meter, style(meter_color)),
+        Span::raw("   "),
+        Span::styled(fit(&app.model, model_width), style(MUTED)),
+        Span::raw(" · "),
+        Span::styled(thinking, style(DIM)),
+    ]);
+    frame.render_widget(Paragraph::new(Line::from(right)), area);
 }
 
-/// 圆角输入框：没有标题和占位说明。提示嵌在底边，历史阅读时右上角一个 ↓。
+fn status_path(path: &Path) -> String {
+    match dirs::home_dir().and_then(|home| {
+        path.strip_prefix(&home)
+            .ok()
+            .map(|relative| relative.to_path_buf())
+    }) {
+        Some(relative) if relative.as_os_str().is_empty() => "~".into(),
+        Some(relative) => format!("~/{}", relative.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// 圆角输入框：运行状态显示在顶边，提示嵌在底边，历史阅读时右上角一个 ↓。
 fn composer(frame: &mut Frame, area: Rect, app: &mut App) {
     let overlay = app.show_help
         || app.picker.is_some()
@@ -179,6 +191,14 @@ fn composer(frame: &mut Frame, area: Rect, app: &mut App) {
     if let Some((message, _)) = &app.toast {
         let text = format!(" {} ", fit(message, area.width.saturating_sub(8)));
         card = card.title_bottom(Line::styled(text, style(MUTED)).right_aligned());
+    }
+    if app.busy {
+        card = card.title_top(Line::from(vec![
+            Span::styled("─", style(color)),
+            Span::raw("  "),
+            Span::styled(app.motion.spinner(), style(MINT)),
+            Span::styled(format!(" {} ", format_elapsed(app.elapsed())), style(MUTED)),
+        ]));
     }
     if app.scroll.offset.is_some() {
         card = card.title_top(Line::styled(" ↓ ", style(MUTED)).right_aligned());
@@ -200,6 +220,33 @@ fn composer(frame: &mut Frame, area: Rect, app: &mut App) {
         style(BG).bg(MINT)
     });
     frame.render_widget(&app.input, text);
+}
+
+fn format_elapsed(elapsed: Duration) -> String {
+    if elapsed < Duration::from_secs(60) {
+        let tenths = elapsed.as_millis() / 100;
+        return format!("{}.{:01}s", tenths / 10, tenths % 10);
+    }
+
+    let mut seconds = elapsed.as_secs();
+    let days = seconds / 86_400;
+    seconds %= 86_400;
+    let hours = seconds / 3_600;
+    seconds %= 3_600;
+    let minutes = seconds / 60;
+    seconds %= 60;
+    let mut parts = Vec::with_capacity(4);
+    if days > 0 {
+        parts.push(format!("{days}d"));
+    }
+    if hours > 0 {
+        parts.push(format!("{hours}h"));
+    }
+    if minutes > 0 {
+        parts.push(format!("{minutes}m"));
+    }
+    parts.push(format!("{seconds}s"));
+    parts.join(" ")
 }
 
 fn context_meter(app: &App) -> String {

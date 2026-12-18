@@ -87,37 +87,65 @@ impl From<CompactionSettingsConfig> for ahx_core::CompactionSettings {
     }
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct RetrySettings {
-    pub(crate) enabled: bool,
-    pub(crate) max_retries: usize,
-    pub(crate) base_delay_ms: u64,
-    pub(crate) max_delay_ms: u64,
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RetryStrategySetting {
+    All,
+    None,
+    Partial,
 }
 
-impl Default for RetrySettings {
-    fn default() -> Self {
-        let retry = RetryConfig::default();
-        Self {
-            enabled: retry.enabled,
-            max_retries: retry.max_retries,
-            base_delay_ms: retry.base_delay_ms,
-            max_delay_ms: retry.max_delay_ms,
-        }
-    }
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct RetrySettings {
+    strategy: Option<RetryStrategySetting>,
+    /// Legacy switch; replaced by `strategy`.
+    enabled: Option<bool>,
+    max_retries: Option<usize>,
+    interval_seconds: Option<u64>,
+    /// Legacy delay fields retained for existing settings files.
+    base_delay_ms: Option<u64>,
+    max_delay_ms: Option<u64>,
 }
 
 impl RetrySettings {
     fn resolve(&self) -> Result<RetryConfig> {
-        if self.base_delay_ms > self.max_delay_ms && self.max_delay_ms != 0 {
-            bail!("settings: retry.baseDelayMs 不能超过 retry.maxDelayMs");
+        let defaults = RetryConfig::default();
+        let strategy = self
+            .strategy
+            .map(|strategy| match strategy {
+                RetryStrategySetting::All => ahx_core::RetryStrategy::All,
+                RetryStrategySetting::None => ahx_core::RetryStrategy::None,
+                RetryStrategySetting::Partial => ahx_core::RetryStrategy::Partial,
+            })
+            .unwrap_or_else(|| match self.enabled {
+                Some(false) => ahx_core::RetryStrategy::None,
+                Some(true) | None => defaults.strategy,
+            });
+        let (base_delay_ms, exponential_backoff) = if let Some(seconds) = self.interval_seconds {
+            let Some(milliseconds) = seconds.checked_mul(1_000) else {
+                bail!("settings: retry.intervalSeconds 超出范围");
+            };
+            (milliseconds, false)
+        } else {
+            (self.base_delay_ms.unwrap_or(defaults.base_delay_ms), true)
+        };
+        let mut max_delay_ms = self.max_delay_ms.unwrap_or(defaults.max_delay_ms);
+        if (self.max_delay_ms.is_some() || self.interval_seconds.is_none())
+            && max_delay_ms != 0
+            && base_delay_ms > max_delay_ms
+        {
+            bail!("settings: retry.baseDelayMs/intervalSeconds 不能超过 retry.maxDelayMs");
+        }
+        if self.interval_seconds.is_some() && self.max_delay_ms.is_none() {
+            max_delay_ms = max_delay_ms.max(base_delay_ms);
         }
         Ok(RetryConfig {
-            enabled: self.enabled,
-            max_retries: self.max_retries,
-            base_delay_ms: self.base_delay_ms,
-            max_delay_ms: self.max_delay_ms,
+            strategy,
+            max_retries: self.max_retries.unwrap_or(defaults.max_retries),
+            base_delay_ms,
+            max_delay_ms,
+            exponential_backoff,
         })
     }
 }
@@ -1352,11 +1380,47 @@ mod tests {
         )
         .unwrap();
         let config = settings.resolve(Overrides::default()).unwrap();
-        assert!(!config.retry.enabled);
+        assert_eq!(config.retry.strategy, ahx_core::RetryStrategy::None);
         assert_eq!(config.retry.max_retries, 5);
         assert_eq!(config.retry.base_delay_ms, 7);
         assert_eq!(config.retry.max_delay_ms, 19);
+        assert!(config.retry.exponential_backoff);
     }
+
+    #[test]
+    fn retry_strategy_and_fixed_interval_settings_are_supported() {
+        let settings: Settings = serde_json::from_str(
+            r#"{
+    "retry": {
+        "strategy": "all",
+        "maxRetries": 5,
+        "intervalSeconds": 5
+    }
+}"#,
+        )
+        .unwrap();
+        let retry = settings.resolve(Overrides::default()).unwrap().retry;
+        assert_eq!(retry.strategy, ahx_core::RetryStrategy::All);
+        assert_eq!(retry.max_retries, 5);
+        assert_eq!(retry.base_delay_ms, 5_000);
+        assert!(!retry.exponential_backoff);
+
+        let long_interval: Settings =
+            serde_json::from_str(r#"{"retry":{"intervalSeconds":90}}"#).unwrap();
+        let retry = long_interval.resolve(Overrides::default()).unwrap().retry;
+        assert_eq!(retry.max_delay_ms, 90_000);
+
+        let no_retry: Settings = serde_json::from_str(r#"{"retry":{"strategy":"none"}}"#).unwrap();
+        assert_eq!(
+            no_retry
+                .resolve(Overrides::default())
+                .unwrap()
+                .retry
+                .strategy,
+            ahx_core::RetryStrategy::None
+        );
+    }
+
     #[test]
     fn default_project_trust_follows_pi_values() {
         let ask = Settings::default().resolve(Overrides::default()).unwrap();

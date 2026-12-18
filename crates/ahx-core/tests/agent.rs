@@ -753,10 +753,11 @@ async fn manual_compaction_uses_pi_summary_request_and_resumes_projection() {
         ToolRegistry::new(),
         AgentConfig {
             retry: RetryConfig {
-                enabled: true,
+                strategy: ahx_core::RetryStrategy::Partial,
                 max_retries: 1,
                 base_delay_ms: 0,
                 max_delay_ms: 0,
+                exponential_backoff: true,
             },
             compaction: CompactionSettings {
                 keep_recent_tokens: 0,
@@ -1493,6 +1494,37 @@ async fn retryable_model_errors_are_recorded_and_retried_in_place() {
             ..
         }
     )));
+}
+
+#[tokio::test]
+async fn retry_strategy_all_retries_non_transient_model_errors() {
+    let script = scripted(vec![
+        Err(ModelError::Api("HTTP 400: invalid request".into())),
+        Ok(response("recovered", vec![])),
+    ]);
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        ToolRegistry::new(),
+        AgentConfig {
+            retry: RetryConfig {
+                strategy: ahx_core::RetryStrategy::All,
+                max_retries: 1,
+                base_delay_ms: 0,
+                max_delay_ms: 0,
+                exponential_backoff: false,
+            },
+            ..AgentConfig::default()
+        },
+    );
+    let result = agent
+        .run_turn("retry all", CancellationToken::new(), |_| {})
+        .await;
+
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    assert_eq!(result.response, "recovered");
+    assert_eq!(script.lock().unwrap().requests.len(), 2);
 }
 
 #[tokio::test]

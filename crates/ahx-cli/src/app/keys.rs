@@ -27,6 +27,7 @@ impl App {
                     .take(32_768)
                     .collect();
                 self.input.insert_str(text);
+                self.reset_input_history_navigation();
                 // 同 Pi：粘贴关闭补全菜单。
                 self.completion = None;
             }
@@ -98,8 +99,22 @@ impl App {
             });
             return;
         }
+        if key.code == KeyCode::Tab && self.busy && !input_text.is_empty() {
+            self.queue_input(true);
+            return;
+        }
         if self.completion_key(key) {
             return;
+        }
+        if key.modifiers == KeyModifiers::NONE {
+            if key.code == KeyCode::Up && self.input.cursor().0 == 0 {
+                self.history_previous();
+                return;
+            }
+            if key.code == KeyCode::Down && self.input.cursor().0 + 1 == self.input.lines().len() {
+                self.history_next();
+                return;
+            }
         }
         match key.code {
             KeyCode::F(1) => self.open_help(),
@@ -128,6 +143,7 @@ impl App {
                 .down(self.scroll.viewport.saturating_sub(2).max(1)),
             KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
                 self.input.insert_newline();
+                self.reset_input_history_navigation();
                 self.completion = None;
             }
             KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
@@ -139,6 +155,7 @@ impl App {
             }
             KeyCode::Char('j') if ctrl => {
                 self.input.insert_newline();
+                self.reset_input_history_navigation();
                 self.completion = None;
             }
             // 忙时仍允许 `!` / `!!`：Pi 会把它排到本轮结束后再写进日志。
@@ -158,13 +175,17 @@ impl App {
             // 同 Pi：Tab 在命令里打开补全，否则照常输入。
             KeyCode::Tab => {
                 self.refresh_completion();
-                if self.completion.is_none() {
-                    self.input.input(key);
+                if self.completion.is_none() && self.input.input(key) {
+                    self.reset_input_history_navigation();
                 }
             }
             // 改了文本就重算菜单；菜单打开时光标移动也要重算，因为只看光标前的文本。
             _ => {
-                if self.input.input(key) || self.completion.is_some() {
+                let changed = self.input.input(key);
+                if changed {
+                    self.reset_input_history_navigation();
+                }
+                if changed || self.completion.is_some() {
                     self.refresh_completion();
                 }
             }
@@ -174,6 +195,60 @@ impl App {
     fn open_help(&mut self) {
         self.show_help = true;
         self.help_opened = self.motion.now;
+    }
+
+    pub(super) fn reset_input_history_navigation(&mut self) {
+        self.input_history_index = None;
+        self.input_history_draft = None;
+    }
+
+    pub(super) fn record_input_history(&mut self, prompt: &str) {
+        if self
+            .input_history
+            .last()
+            .is_none_or(|entry| entry != prompt)
+        {
+            self.input_history.push(prompt.to_owned());
+            if self.input_history.len() > super::INPUT_HISTORY_LIMIT {
+                self.input_history.remove(0);
+            }
+        }
+        self.reset_input_history_navigation();
+    }
+
+    fn history_previous(&mut self) {
+        if self.input_history.is_empty() {
+            return;
+        }
+        let index = match self.input_history_index {
+            Some(index) => index.saturating_sub(1),
+            None => {
+                self.input_history_draft = Some(self.input.lines().join("\n"));
+                self.input_history.len() - 1
+            }
+        };
+        self.input_history_index = Some(index);
+        self.show_history_input(self.input_history[index].clone());
+    }
+
+    fn history_next(&mut self) {
+        let Some(index) = self.input_history_index else {
+            return;
+        };
+        if index + 1 < self.input_history.len() {
+            self.input_history_index = Some(index + 1);
+            self.show_history_input(self.input_history[index + 1].clone());
+        } else {
+            let draft = self.input_history_draft.take().unwrap_or_default();
+            self.reset_input_history_navigation();
+            self.show_history_input(draft);
+        }
+    }
+
+    fn show_history_input(&mut self, prompt: String) {
+        self.input = editor();
+        self.input.insert_str(prompt);
+        self.refresh_completion();
     }
 
     fn input_command(&self) -> String {
@@ -186,6 +261,7 @@ impl App {
         if command.is_empty() {
             return;
         }
+        self.record_input_history(&prompt);
         self.input = editor();
         self.completion = None;
         // 同 Pi：`!!` 不进上下文；空命令按普通输入处理。

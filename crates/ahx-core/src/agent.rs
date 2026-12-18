@@ -2,8 +2,8 @@ use crate::{
     AgentConfig, AgentEvent, AgentQueue, AssistantMessage, CompletionRequest, ContextUsage, Entry,
     EntryPayload, Message, Model, ModelError, SessionId, StopReason, StreamDelta, SystemMessage,
     ThinkingLevel, ToolCall, ToolContext, ToolError, ToolRegistry, ToolResultMessage,
-    TurnEndReason, TurnResult, Usage, UserMessage, estimate_entries_tokens, new_entry_id,
-    now_iso8601, now_unix_ms,
+    TurnEndReason, TurnResult, Usage, UserMessage, estimate_entries_tokens,
+    model::is_transient_error, new_entry_id, now_iso8601, now_unix_ms,
 };
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -194,6 +194,24 @@ impl Agent {
         let name = name.map(normalize_session_name);
         self.push_entry(EntryPayload::SessionInfo { name: name.clone() });
         name.filter(|name| !name.is_empty())
+    }
+
+    /// Persist a UI-only turn summary without adding it to model history or context usage.
+    pub fn record_turn_status(
+        &mut self,
+        outcome: String,
+        ended_at: String,
+        duration_ms: u64,
+        total_tokens: u64,
+        rounds: usize,
+    ) -> Entry {
+        self.push_entry(EntryPayload::TurnStatus {
+            outcome,
+            ended_at,
+            duration_ms,
+            total_tokens,
+            rounds,
+        })
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -540,7 +558,8 @@ impl Agent {
                 | EntryPayload::ThinkingLevelChange { .. }
                 | EntryPayload::SessionInfo { .. }
                 | EntryPayload::Compaction(_)
-                | EntryPayload::ContextOmission { .. } => None,
+                | EntryPayload::ContextOmission { .. }
+                | EntryPayload::TurnStatus { .. } => None,
             })
             .collect()
     }
@@ -770,7 +789,67 @@ impl Agent {
                         );
                     };
                     match response {
-                        Ok(message) => break message,
+                        Ok(mut message) => {
+                            let error = if message.stop_reason == StopReason::Error {
+                                Some(message.error_message.clone().unwrap_or_else(|| {
+                                    "assistant message stopped with an error".into()
+                                }))
+                            } else {
+                                validate(&message).err().map(|error| error.to_string())
+                            };
+                            if let Some(error) = error {
+                                let overflow = self.config.compaction.enabled
+                                    && crate::compaction::is_context_overflow(
+                                        &message,
+                                        self.model.context_window(),
+                                    );
+                                if !overflow
+                                    && self.config.retry.should_retry(is_transient_error(&error))
+                                    && retry_attempt < self.config.retry.max_retries
+                                {
+                                    if message.stop_reason != StopReason::Error {
+                                        message.stop_reason = StopReason::Error;
+                                        message.error_message = Some(error.clone());
+                                    }
+                                    self.append_message(Message::Assistant(message), &mut emit);
+                                    let next_attempt = retry_attempt + 1;
+                                    let delay_ms = self.config.retry.delay_ms(next_attempt, None);
+                                    emit(AgentEvent::RetryStarted {
+                                        attempt: next_attempt,
+                                        max_attempts: self.config.retry.max_retries,
+                                        delay_ms,
+                                        error_message: error,
+                                    });
+                                    let delay = tokio::time::sleep(Duration::from_millis(delay_ms));
+                                    tokio::pin!(delay);
+                                    tokio::select! {
+                                        biased;
+                                        _ = cancellation.cancelled() => {
+                                            self.append_message(
+                                                Message::Assistant(aborted_assistant(Vec::new())),
+                                                &mut emit,
+                                            );
+                                            emit(AgentEvent::RetryFinished {
+                                                success: false,
+                                                attempt: next_attempt,
+                                                final_error: Some("Retry cancelled".into()),
+                                            });
+                                            return finish_run(
+                                                String::new(),
+                                                usage,
+                                                round + 1,
+                                                TurnEndReason::Interrupted,
+                                                &mut emit,
+                                            );
+                                        }
+                                        _ = &mut delay => {}
+                                    }
+                                    retry_attempt = next_attempt;
+                                    continue;
+                                }
+                            }
+                            break message;
+                        }
                         Err(error) => {
                             let error_text = error.to_string();
                             let retry_info = error.retry_info();
@@ -811,8 +890,7 @@ impl Agent {
                                 }
                                 return failed_turn;
                             }
-                            let can_retry = retry_info.is_some()
-                                && self.config.retry.enabled
+                            let can_retry = self.config.retry.should_retry(retry_info.is_some())
                                 && retry_attempt < self.config.retry.max_retries;
                             if !can_retry {
                                 if retry_attempt > 0 {
@@ -1311,12 +1389,7 @@ fn emit_tool_updates(
 }
 
 fn retry_delay(config: &crate::RetryConfig, attempt: usize, retry_after_ms: Option<u64>) -> u64 {
-    let shift = attempt.saturating_sub(1).min(63) as u32;
-    let exponential = config
-        .base_delay_ms
-        .saturating_mul(1_u64.checked_shl(shift).unwrap_or(u64::MAX));
-    let requested = exponential.max(retry_after_ms.unwrap_or_default());
-    requested.min(config.max_delay_ms)
+    config.delay_ms(attempt, retry_after_ms)
 }
 
 fn finish_run(

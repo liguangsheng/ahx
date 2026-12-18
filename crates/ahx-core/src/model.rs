@@ -48,6 +48,46 @@ impl ModelError {
     }
 }
 
+pub(crate) fn is_transient_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    if [
+        "insufficient_quota",
+        "quota exceeded",
+        "billing",
+        "out of budget",
+        "usage limit",
+    ]
+    .iter()
+    .any(|pattern| lower.contains(pattern))
+    {
+        return false;
+    }
+    [
+        "overloaded",
+        "server_busy",
+        "rate limit",
+        "too many requests",
+        "temporarily unavailable",
+        "connection",
+        "terminated",
+        "timeout",
+        "timed out",
+        "socket",
+        "503",
+        "529",
+        "500",
+        "502",
+        "504",
+        "520",
+        "524",
+        "525",
+        "stream ended",
+        "fetch failed",
+    ]
+    .iter()
+    .any(|pattern| lower.contains(pattern))
+}
+
 pub type TextSink<'a> = dyn FnMut(&str) + Send + 'a;
 pub type DeltaSink<'a> = dyn FnMut(StreamDelta) + Send + 'a;
 

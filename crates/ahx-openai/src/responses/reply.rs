@@ -465,6 +465,8 @@ fn classify_stream_error(message: String) -> ModelError {
         "overloaded",
         "server_error",
         "temporarily unavailable",
+        "timeout",
+        "timed out",
     ]
     .iter()
     .any(|pattern| lower.contains(pattern))
@@ -538,14 +540,66 @@ mod tests {
     }
 
     #[test]
-    fn stream_error_codes_distinguish_retryable_and_quota_failures() {
+    fn stream_timeouts_are_retryable() {
+        for event in [
+            serde_json::json!({
+                "type": "error",
+                "code": "stream_timeout",
+                "message": "Upstream response unavailable"
+            }),
+            serde_json::json!({
+                "type": "error",
+                "message": "Upstream response stream timed out"
+            }),
+            serde_json::json!({
+                "type": "response.failed",
+                "response": {
+                    "status": "failed",
+                    "error": {
+                        "code": "stream_timeout",
+                        "message": "Upstream response stream timed out"
+                    }
+                }
+            }),
+            serde_json::json!({
+                "type": "response.completed",
+                "response": {
+                    "status": "failed",
+                    "error": {
+                        "code": "stream_timeout",
+                        "message": "Upstream response stream timed out"
+                    }
+                }
+            }),
+        ] {
+            let error = Reply::new(&config())
+                .push(&event.to_string(), &mut |_| {})
+                .unwrap_err();
+            assert!(
+                matches!(error, ModelError::RetryableApi { .. }),
+                "{event}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn stream_error_codes_distinguish_retryable_and_permanent_failures() {
         assert!(matches!(
             classify_stream_error("rate_limit_exceeded".into()),
             ModelError::RetryableApi { .. }
         ));
-        assert!(matches!(
-            classify_stream_error("insufficient_quota".into()),
-            ModelError::Api(_)
-        ));
+        for message in [
+            "insufficient_quota: upstream timed out",
+            "billing: upstream timeout",
+            "usage limit reached after timeout",
+            "input exceeds the context window after timeout",
+            "invalid_api_key",
+            "invalid_request_error",
+        ] {
+            assert!(
+                matches!(classify_stream_error(message.into()), ModelError::Api(_)),
+                "{message}"
+            );
+        }
     }
 }

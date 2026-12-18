@@ -136,7 +136,7 @@ impl ThinkingSettings {
 
 pub type SessionId = Uuid;
 
-/// 会话日志条目：消息、模型切换、thinking 档位切换。parentId 形成分支树，时间用 ISO 8601。
+/// 会话日志条目：消息、模型切换、thinking 档位切换和界面状态。parentId 形成分支树，时间用 ISO 8601。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub id: String,
@@ -150,11 +150,28 @@ pub struct Entry {
 #[derive(Clone, Debug, PartialEq)]
 pub enum EntryPayload {
     Message(Message),
-    ModelChange { provider: String, model_id: String },
-    ThinkingLevelChange { level: ThinkingLevel },
-    SessionInfo { name: Option<String> },
+    ModelChange {
+        provider: String,
+        model_id: String,
+    },
+    ThinkingLevelChange {
+        level: ThinkingLevel,
+    },
+    SessionInfo {
+        name: Option<String>,
+    },
     Compaction(crate::CompactionEntry),
-    ContextOmission { target_id: String },
+    ContextOmission {
+        target_id: String,
+    },
+    /// 仅用于界面历史展示；上下文投影和消息历史都必须忽略它。
+    TurnStatus {
+        outcome: String,
+        ended_at: String,
+        duration_ms: u64,
+        total_tokens: u64,
+        rounds: usize,
+    },
 }
 
 /// 条目 id：8 位十六进制，同 Pi 的常见形状。
@@ -390,21 +407,55 @@ pub struct CompletionRequest<'a> {
     pub session_id: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RetryStrategy {
+    All,
+    None,
+    #[default]
+    Partial,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetryConfig {
-    pub enabled: bool,
+    pub strategy: RetryStrategy,
     pub max_retries: usize,
     pub base_delay_ms: u64,
     pub max_delay_ms: u64,
+    /// Legacy `baseDelayMs` configurations keep exponential backoff; a configured
+    /// `intervalSeconds` uses a fixed interval instead.
+    pub exponential_backoff: bool,
+}
+
+impl RetryConfig {
+    pub fn should_retry(&self, transient: bool) -> bool {
+        match self.strategy {
+            RetryStrategy::All => true,
+            RetryStrategy::None => false,
+            RetryStrategy::Partial => transient,
+        }
+    }
+
+    pub fn delay_ms(&self, attempt: usize, retry_after_ms: Option<u64>) -> u64 {
+        let requested = if self.exponential_backoff {
+            let shift = attempt.saturating_sub(1).min(63) as u32;
+            self.base_delay_ms
+                .saturating_mul(1_u64.checked_shl(shift).unwrap_or(u64::MAX))
+        } else {
+            self.base_delay_ms
+        }
+        .max(retry_after_ms.unwrap_or_default());
+        requested.min(self.max_delay_ms)
+    }
 }
 
 impl Default for RetryConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            strategy: RetryStrategy::Partial,
             max_retries: 3,
             base_delay_ms: 2_000,
             max_delay_ms: 60_000,
+            exponential_backoff: true,
         }
     }
 }

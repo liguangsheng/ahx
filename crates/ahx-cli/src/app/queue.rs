@@ -6,6 +6,7 @@ impl App {
         if prompt.trim().is_empty() {
             return;
         }
+        self.record_input_history(&prompt);
         self.input = editor();
         self.completion = None;
         self.queued_messages = if follow_up {
@@ -30,6 +31,7 @@ impl App {
         }
         self.input = editor();
         self.input.insert_str(messages.join("\n\n"));
+        self.reset_input_history_navigation();
         self.completion = None;
         count
     }
@@ -49,11 +51,22 @@ impl App {
         self.turn_task = Some(tokio::spawn(async move {
             let mut agent = agent.lock().await;
             agent.set_thinking_level(thinking_level);
-            agent
+            let started = std::time::Instant::now();
+            if let Some(result) = agent
                 .run_queued(cancellation, |event| {
                     let _ = events.send(event);
                 })
-                .await;
+                .await
+            {
+                let entry = agent.record_turn_status(
+                    events::turn_outcome_label(&result.end_reason).into(),
+                    events::local_timestamp(),
+                    started.elapsed().as_millis() as u64,
+                    result.usage.total_tokens,
+                    result.rounds,
+                );
+                let _ = events.send(AgentEvent::EntryAppended { entry });
+            }
         }));
         true
     }

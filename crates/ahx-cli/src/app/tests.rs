@@ -25,6 +25,30 @@ fn scroll_tracks_the_real_viewport_without_jumping_on_append() {
     assert!(scroll.offset.is_none());
 }
 
+#[tokio::test]
+async fn up_down_navigate_input_history_and_restore_the_draft() {
+    let mut app = test_support::app();
+    app.input_history = vec!["first prompt".into(), "second prompt".into()];
+    app.input.insert_str("unfinished draft");
+
+    app.handle_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
+    assert_eq!(app.input.lines().join("\n"), "second prompt");
+    app.handle_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
+    assert_eq!(app.input.lines().join("\n"), "first prompt");
+    app.handle_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
+    assert_eq!(app.input.lines().join("\n"), "first prompt");
+
+    app.handle_event(key(KeyCode::Down, KeyModifiers::NONE))
+        .await;
+    assert_eq!(app.input.lines().join("\n"), "second prompt");
+    app.handle_event(key(KeyCode::Down, KeyModifiers::NONE))
+        .await;
+    assert_eq!(app.input.lines().join("\n"), "unfinished draft");
+    app.handle_event(key(KeyCode::Down, KeyModifiers::NONE))
+        .await;
+    assert_eq!(app.input.lines().join("\n"), "unfinished draft");
+}
+
 #[test]
 fn scroll_clamps_when_content_shrinks() {
     let mut scroll = Scroll::default();
@@ -64,6 +88,103 @@ fn streaming_preserves_manual_scroll_and_commits_one_message() {
 }
 
 #[test]
+fn thinking_stream_starts_a_new_card_after_bash() {
+    let mut app = test_support::app();
+    app.apply_event(AgentEvent::AssistantStarted);
+    app.apply_event(AgentEvent::ModelThinking { round: 1 });
+    app.apply_event(AgentEvent::ThinkingDelta("before ".into()));
+    app.apply_event(AgentEvent::ThinkingDelta("bash".into()));
+    let arguments = json!({"command": "printf result"});
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::Assistant(AssistantMessage {
+            api: None,
+            provider: None,
+            model: None,
+            content: vec![
+                ContentBlock::Thinking {
+                    thinking: "before bash".into(),
+                    thinking_signature: None,
+                    redacted: false,
+                },
+                ContentBlock::ToolCall(ahx_core::ToolCall {
+                    id: "bash-1".into(),
+                    name: "bash".into(),
+                    arguments: arguments.clone(),
+                    thought_signature: None,
+                }),
+            ],
+            usage: Usage::default(),
+            stop_reason: StopReason::ToolUse,
+            error_message: None,
+        }),
+    });
+    app.apply_event(AgentEvent::ToolCallStarted {
+        call_id: "bash-1".into(),
+        name: "bash".into(),
+        arguments,
+    });
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::ToolResult(ToolResultMessage {
+            tool_call_id: "bash-1".into(),
+            tool_name: "bash".into(),
+            content: "result".into(),
+            details: None,
+            is_error: false,
+        }),
+    });
+    app.apply_event(AgentEvent::ToolCallFinished {
+        call_id: "bash-1".into(),
+        duration_ms: 1,
+        cancelled: false,
+    });
+    app.apply_event(AgentEvent::AssistantStarted);
+    app.apply_event(AgentEvent::ModelThinking { round: 2 });
+    app.apply_event(AgentEvent::ThinkingDelta("after ".into()));
+    app.apply_event(AgentEvent::ThinkingDelta("bash".into()));
+    app.apply_event(AgentEvent::TextDelta("done".into()));
+
+    let text: Vec<_> = app.lines.iter().map(|line| line.text.as_str()).collect();
+    assert_eq!(text, ["before bash", "result", "after bash", "done"]);
+    assert!(app.lines[0].kind == LineKind::Thinking);
+    assert_eq!(app.lines[1].tool_id.as_deref(), Some("bash-1"));
+    assert!(app.lines[2].kind == LineKind::Thinking);
+    assert!(app.lines[3].kind == LineKind::Assistant);
+}
+
+#[test]
+fn thinking_stream_closes_when_assistant_message_is_committed() {
+    for stop_reason in [StopReason::Stop, StopReason::Error, StopReason::Aborted] {
+        let mut app = test_support::app();
+        app.apply_event(AgentEvent::AssistantStarted);
+        app.apply_event(AgentEvent::ThinkingDelta("first thought".into()));
+        app.apply_event(AgentEvent::MessageAdded {
+            message: Message::Assistant(AssistantMessage {
+                api: None,
+                provider: None,
+                model: None,
+                content: vec![ContentBlock::Thinking {
+                    thinking: "first thought".into(),
+                    thinking_signature: None,
+                    redacted: false,
+                }],
+                usage: Usage::default(),
+                stop_reason,
+                error_message: None,
+            }),
+        });
+
+        app.apply_event(AgentEvent::ThinkingDelta("second thought".into()));
+
+        assert_eq!(app.lines[0].text, "first thought", "{stop_reason:?}");
+        assert_eq!(
+            app.lines.last().unwrap().text,
+            "second thought",
+            "{stop_reason:?}"
+        );
+    }
+}
+
+#[test]
 fn interrupted_stream_card_is_reconstructed_from_the_assistant_message() {
     let mut app = test_support::app();
     app.apply_event(AgentEvent::TextDelta("partial".into()));
@@ -90,7 +211,7 @@ fn interrupted_stream_card_is_reconstructed_from_the_assistant_message() {
 
     assert_eq!(app.lines.len(), 1);
     assert_eq!(app.lines[0].label, CANCELLED);
-    assert_eq!(app.lines[0].text, "partial");
+    assert_eq!(app.lines[0].text, "partial\n\nOperation aborted");
     assert_eq!(app.outcome, Outcome::Cancelled);
 }
 

@@ -25,7 +25,7 @@ use tokio::{
     task::JoinHandle,
 };
 
-/// 上一轮的结局，决定空闲时顶栏状态点的颜色。
+/// 上一轮的结局，用于生成会话流状态消息。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Outcome {
     #[default]
@@ -37,6 +37,7 @@ pub(crate) enum Outcome {
 // 流式回复被打断时的内部标记；界面只用它给色条上色，不显示文字。
 pub(crate) const CANCELLED: &str = "cancelled";
 pub(crate) const FAILED: &str = "failed";
+const INPUT_HISTORY_LIMIT: usize = 100;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LineKind {
@@ -48,6 +49,7 @@ pub(crate) enum LineKind {
     Compaction,
     Thinking,
     Error,
+    TurnStatus,
 }
 
 enum BashEvent {
@@ -78,6 +80,8 @@ pub(crate) struct UiLine {
     pub(crate) text: String,
     pub(crate) arrived: Duration,
     pub(crate) tool_id: Option<String>,
+    /// 工具调用原始参数；与结果分开保存，展开时同时展示调用和输出。
+    pub(crate) call_arguments: Option<serde_json::Value>,
     /// 工具结果的结构化数据；expand 时用它显示带颜色的 diff。
     pub(crate) details: Option<serde_json::Value>,
     pub(crate) bash: Option<BashInfo>,
@@ -134,7 +138,7 @@ impl Scroll {
 /// 补全菜单一次显示的行数，同 Pi 的 autocompleteMaxVisible；翻页也按这个步长。
 pub(crate) const COMPLETION_ROWS: usize = 5;
 
-/// 输入框上方的补全菜单，同 Pi：输入 /命令 或 /model 参数时实时模糊筛选。
+/// 输入框下方的补全菜单，同 Pi：输入 /命令 或 /model 参数时实时模糊筛选。
 pub(crate) struct Completion {
     pub(crate) items: Vec<Suggestion>,
     pub(crate) selected: usize,
@@ -182,6 +186,9 @@ pub(crate) struct App {
     pub(crate) lines: Vec<UiLine>,
     pub(crate) tool_states: Vec<ToolState>,
     pub(crate) input: TextArea<'static>,
+    pub(crate) input_history: Vec<String>,
+    pub(crate) input_history_index: Option<usize>,
+    pub(crate) input_history_draft: Option<String>,
     pub(crate) busy: bool,
     pub(crate) outcome: Outcome,
     pub(crate) should_quit: bool,
@@ -201,7 +208,6 @@ pub(crate) struct App {
     pub(crate) current_model: Option<usize>,
     pub(crate) picker: Option<Picker>,
     pub(crate) completion: Option<Completion>,
-    pub(crate) write_enabled: bool,
     pub(crate) motion: Motion,
     pub(crate) help_opened: Duration,
     pub(crate) turn_started: Option<Duration>,
@@ -245,7 +251,6 @@ impl App {
             .iter()
             .map(|p| format!("{} · {}", p.name, p.version))
             .collect();
-        let write_enabled = agent.tools().get("write").is_some();
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         Self {
             agent_queue: agent.queue_handle(),
@@ -259,6 +264,9 @@ impl App {
             lines: Vec::new(),
             tool_states: Vec::new(),
             input: editor(),
+            input_history: Vec::new(),
+            input_history_index: None,
+            input_history_draft: None,
             busy: false,
             outcome: Outcome::Done,
             should_quit: false,
@@ -276,7 +284,6 @@ impl App {
             current_model: None,
             picker: None,
             completion: None,
-            write_enabled,
             motion: Motion::new(reduced_motion),
             help_opened: Duration::ZERO,
             turn_started: None,
@@ -355,10 +362,6 @@ impl App {
         self.streaming_line == Some(index)
     }
 
-    pub(crate) fn is_thinking_streaming(&self, index: usize) -> bool {
-        self.streaming_thinking_line == Some(index)
-    }
-
     pub(crate) fn elapsed(&self) -> Duration {
         self.turn_started.map_or(Duration::ZERO, |started| {
             self.motion.now.saturating_sub(started)
@@ -369,6 +372,23 @@ impl App {
         self.toast = Some((message.into(), self.motion.now + Duration::from_secs(3)));
     }
 
+    pub(crate) fn push_turn_status_line(
+        &mut self,
+        outcome: String,
+        ended_at: String,
+        duration_ms: u64,
+        total_tokens: u64,
+        rounds: usize,
+    ) -> usize {
+        let index = self.push(LineKind::TurnStatus, outcome, ended_at);
+        self.lines[index].details = Some(serde_json::json!({
+            "durationMs": duration_ms,
+            "totalTokens": total_tokens,
+            "rounds": rounds,
+        }));
+        index
+    }
+
     fn push(&mut self, kind: LineKind, label: impl Into<String>, text: String) -> usize {
         let index = self.lines.len();
         self.lines.push(UiLine {
@@ -377,6 +397,7 @@ impl App {
             text,
             arrived: self.motion.now,
             tool_id: None,
+            call_arguments: None,
             details: None,
             bash: None,
             rendered: None,
@@ -402,9 +423,18 @@ impl App {
             let result = self.turn_task.take().expect("finished task").await;
             self.drain_events();
             if let Err(error) = result {
+                let duration = self.elapsed();
                 self.finish();
                 self.outcome = Outcome::Failed;
                 self.push(LineKind::Error, "ERROR", format!("请求任务异常：{error}"));
+                let entry = self.agent.lock().await.record_turn_status(
+                    "Failed".into(),
+                    events::local_timestamp(),
+                    duration.as_millis() as u64,
+                    0,
+                    0,
+                );
+                self.apply_event(AgentEvent::EntryAppended { entry });
             } else if self.busy && self.agent_queue.has_items() {
                 self.finish();
                 self.start_queued_turn();

@@ -16,6 +16,11 @@ impl App {
 
     pub(crate) fn toggle_thinking(&mut self) {
         self.show_thinking = !self.show_thinking;
+        for line in &mut self.lines {
+            if line.kind == LineKind::Thinking {
+                line.rendered = None;
+            }
+        }
         self.scroll.offset = None;
     }
 

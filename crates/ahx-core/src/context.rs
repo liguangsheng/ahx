@@ -169,6 +169,7 @@ pub(crate) fn projected_entries(entries: &[Entry]) -> Vec<(&Entry, Vec<Message>)
                         });
                         messages
                     }
+                    EntryPayload::TurnStatus { .. } => Vec::new(),
                     _ => Vec::new(),
                 }
             };

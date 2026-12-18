@@ -195,20 +195,21 @@ provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示
 
 `timeoutSeconds` 是空闲超时，不是总时限：等响应头的最长时间，以及流式响应相邻两段数据之间的最长间隔。只要数据还在来，长回复和推理模型就不会被切断。默认 300 秒，同 Pi 的 `httpIdleTimeoutMs`；取值 1–3600，优先级为模型、provider、顶层，`--timeout-seconds` / `AHX_TIMEOUT_SECONDS` 可覆盖。连接超时固定 30 秒，地址不通时不必等满空闲超时。超时的报错写明是哪一种、多少秒，例如 `timed out waiting for stream data after 300s (idle timeout)`。
 
-模型请求失败时，Agent 默认按 Pi 的规则自动重试 transient 错误：最多 3 次，初始等待 2 秒，按 2 倍指数退避，单次最多 60 秒。失败 assistant 会保留在日志中，但不会进入下一次请求的上下文。可用 `retry` 调整：
+模型请求失败时，自动重试策略通过 `retry.strategy` 统一选择：`partial`（默认，只重试 transient 错误）、`all`（重试所有模型请求错误）或 `none`（不自动重试）。可配置重试次数和固定间隔：
 
 ```json
 {
   "retry": {
-    "enabled": true,
-    "maxRetries": 3,
-    "baseDelayMs": 2000,
-    "maxDelayMs": 60000
+    "strategy": "partial",
+    "maxRetries": 5,
+    "intervalSeconds": 5
   }
 }
 ```
 
-HTTP 429、500、502、503、504、520、524、525、网络错误、流中断和超时可重试；认证、参数、额度/账单耗尽和上下文溢出不会重试。服务端的 `Retry-After` 会与指数退避取较大值，但仍受 `maxDelayMs` 限制。重试等待可被 Esc 或 SIGINT 取消；全屏界面显示状态，打印模式写 stderr，JSON 模式发 `auto_retry_start` / `auto_retry_end` 事件。
+`maxRetries` 是首次请求之外的重试次数；`intervalSeconds` 是每次重试前等待的秒数。服务端的 `Retry-After` 会与该间隔取较大值，并受 `maxDelayMs` 限制（默认 60 秒；当固定间隔更长时上限随之增加）。`partial` 会重试 HTTP 408、409、429、500、502、503、504、520、524、525、529，以及网络错误、流中断和超时；认证、参数、额度/账单耗尽等其他错误不会重试。`all` 会重试这些错误，可能重复请求无效认证或额度错误；启用上下文压缩时，上下文溢出仍优先走单独的压缩恢复流程。失败 assistant 会保留在日志中，但不会进入下一次请求上下文。重试等待可被 Esc 或 SIGINT 取消；全屏界面显示状态，打印模式写 stderr，JSON 模式发 `auto_retry_start` / `auto_retry_end` 事件。
+
+为兼容旧配置，`enabled`、`baseDelayMs` 和 `maxDelayMs` 仍可使用：`enabled: false` 等同于 `strategy: "none"`，旧的 `baseDelayMs` 配置保留指数退避；设置 `intervalSeconds` 时则使用固定间隔。
 
 `defaultTools` 对应 Pi 的 `defaultTools`，决定启动时的默认工具选择：
 
@@ -271,15 +272,14 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 
 ## 全屏工作台
 
-界面使用 `ratatui` + `ratatui-textarea`，极简深色风格，不依赖 Nerd Font。屏幕只有三段：
+界面使用 `ratatui` + `ratatui-textarea`，深色风格，不依赖 Nerd Font。顶部不设标题栏；会话流占主要区域，输入框固定在底部，补全菜单出现在输入框下方。
 
-- **顶栏**：左边 `ahx`，右边依次是可写标记（仅最终工具选择包含 `write` 时）、本轮耗时或累计 tokens、模型、当前 thinking 档位、状态点。状态点请求中转动，空闲时为绿色；上一轮被取消为琥珀色，失败为红色。
-- **对话**：每条消息是一张没有标题的卡片，只靠左侧色条区分：蓝色是你，绿色是回复，thinking 块为低亮文本，琥珀色是进行中的工具，紫色是系统消息，红色是错误。回答支持 Markdown、代码块和表格。工具调用压成一行（名称、关键参数、状态与耗时），`Ctrl-O` 展开参数与结果；`Ctrl-T` 显示或隐藏 thinking 块。bash 卡片在运行时滚动显示输出尾部，结束后在状态里给出退出码；edit 展开显示彩色 diff；write 显示路径与字节数。宽屏上内容列随终端宽度自适应，保留侧边距并居中布局。
-- **输入框**：圆角边框，没有标题和占位说明。短暂提示嵌在底边右侧；向上翻看历史时右上角显示 `↓`。以 `!` 开头的输入直接在当前 shell 执行并把命令与输出放进上下文，`!!` 执行但不进上下文；执行期间按 Esc 取消。忙时 Enter 排队为引导消息，当前 assistant 回复及本批工具结束后、下一次模型请求前送达；Alt+Enter 排队为后续消息，当前任务结束后送达。队列显示在输入框上方，Alt+Up 取回全部排队文本；Esc 取消当前运行并把未送达文本放回输入框。忙时 `!` 命令仍等本轮结束后再写入日志。
+- **会话流**：用户与助手消息都按 Markdown 渲染，不显示重复的 `YOU` / `AHX` 前缀；消息与工具块之间留一行间隔。左侧色条区分用户、助手、thinking、工具和错误。thinking 默认可见并以斜体显示，`Ctrl-T` 隐藏时保留 `Thinking...` 占位。工具调用显示名称、关键参数、状态和耗时；结果按工具类型提供紧凑预览（read 默认折叠结果、write 展示最多 10 行内容、bash 显示末尾 5 行、grep/find/ls 显示前 15/20 行、edit 显示 diff 预览），`Ctrl-O` 展开或收起调用参数与完整结果。工具进度随事件更新。
+- **输入框与状态**：输入框上边框左侧显示运行 spinner 和耗时（留两个空格；小于一分钟精确到 0.1 秒，之后按 d/h/m/s）；下方状态栏左对齐显示工作区路径、上下文窗口用量、模型和 thinking 档位；每轮结束后在会话流中追加一条状态记录，包含结局、本地结束时间、持续时间、token 用量和轮数。状态记录只用于界面展示，不进入模型请求上下文。`↑` / `↓` 浏览输入历史并恢复草稿。以 `!` 开头的输入直接在当前 shell 执行，`!!` 执行但不进上下文；执行期间按 Esc 取消。忙时 Enter 排队为 steering，Tab 或 Alt+Enter 排队为 follow-up，空闲时 Tab 用于补全。队列显示在输入框上方，Alt+Up 取回排队文本；Esc 取消当前运行并把未送达文本放回输入框。忙时 `!` 命令仍等本轮结束后再写入日志。
 
-启动页只有 logo、工作区路径和生效的提示词来源。屏幕上不列快捷键：输入 `/` 弹出命令菜单，`F1` 打开按键表。插件列表用 `/plugins` 查看。
+启动页显示 logo、工作区路径和生效的提示词来源。输入 `/` 弹出命令补全菜单，`F1` 打开快捷键表；插件列表用 `/plugins` 查看。
 
-动效包括启动淡入、新消息入场、流式回复的色条呼吸、等待首字时的转圈和请求中输入框的呼吸。动画按时间驱动，约 30 FPS；空闲时不持续重绘。
+动效包括启动淡入、新消息入场、流式回复的色条呼吸，以及输入框边框和运行状态的呼吸/转圈。动画按时间驱动，约 30 FPS；空闲时不持续重绘。
 
 ```sh
 # 关闭装饰动效，保留状态更新
@@ -291,20 +291,21 @@ cargo run --release -- --no-motion
 | --- | --- |
 | 发送 / 引导消息 | `Enter` |
 | 换行 | `Shift+Enter` / `Ctrl-J` |
-| 排队后续消息 | `Alt+Enter` |
+| 浏览输入历史 | `↑` / `↓`（输入框首尾） |
+| 排队后续消息 | `Alt+Enter`；忙时也可按 `Tab` |
 | 取回所有排队消息 | `Alt+Up` |
 | 取消当前请求 | `Esc` |
 | 帮助 | `F1`；空闲时也可按 `Esc` |
 | 滚动历史 | `PageUp` / `PageDown` / 鼠标滚轮 |
 | 回到最新消息 | `Ctrl-End` |
-| 显示 / 隐藏 thinking 块 | `Ctrl-T` |
+| 显示 / 隐藏 thinking 块（隐藏时保留占位） | `Ctrl-T` |
 | 展开 / 收起工具详情 | `Ctrl-O` |
 | 切换 thinking 档位 | `Shift+Tab`；或 `/thinking` |
 | 选择模型（同 `/model`） | `Ctrl-L` |
 | 切到下一个 / 上一个模型 | `Ctrl-P` / `Shift+Ctrl-P`（或 `Alt-P`） |
 | 退出并恢复终端 | `Ctrl-C` |
 
-模型快捷键与 Pi 相同。ahx 启动时开启 kitty 键盘协议，`Shift+Enter`、`Shift+Ctrl-P` 靠它与 `Enter`、`Ctrl-P` 区分；不支持该协议的终端用 `Ctrl-J` 换行、`Alt-P` 切到上一个模型。`Alt+Enter` 同 Pi：忙时排队后续消息，空闲时发送。
+模型快捷键与 Pi 相同。ahx 启动时开启 kitty 键盘协议，`Shift+Enter`、`Shift+Ctrl-P` 靠它与 `Enter`、`Ctrl-P` 区分；不支持该协议的终端用 `Ctrl-J` 换行、`Alt-P` 切到上一个模型。忙时 Tab 和 `Alt+Enter` 都排队为 follow-up，空闲时 `Alt+Enter` 立即发送；空闲时 Tab 用于补全。
 
 忙碌时仍可编辑下一条草稿；粘贴多行文本不会直接执行命令。向上滚动后，流式输出不会强制把视图拉回底部。
 
@@ -355,7 +356,7 @@ ahx --mode json "检查工具调用" > events.jsonl
 - 首行 header 形如 `{"type":"session","version":3,"id":"…","timestamp":"…","cwd":"…"}`；之后每个条目一行，带 8 位十六进制 `id`、`parentId` 和 ISO 8601 `timestamp`，连成一条链。文件名由 header 时间戳（`:`、`.` 换成 `-`）和会话 id 组成。
 - 条目类型：`message`（user、assistant、toolResult、bashExecution，以及会话开始时记录系统提示词的 system 消息）、`model_change`、`thinking_level_change`、`compaction`、`context_edit`。
 - 每条写完立即刷盘；进程被 kill -9 后，已写出的行仍可逐行解析。
-- 打印、JSON、全屏三种模式默认都落盘；`--no-session` 只留在内存，`--session-dir <DIR>` 改存放位置。JSON 模式的首条 `session` 记录与文件 header 是同一个对象。
+- 打印、JSON、全屏三种模式默认都落盘；`--no-session` 只留在内存，`--session-dir <DIR>` 改存放位置。运行 `ahx -c`（等同 `--continue`）继续当前工作目录最近的会话；全屏交互下 `ahx -r` 打开会话选择器，`--session <PATH|ID>` 指定会话。JSON 模式的首条 `session` 记录与文件 header 是同一个对象。
 - `/compact [指令]` 生成结构化摘要并保留最近上下文；`compaction` 可配置自动压缩的 `enabled`、`reserveTokens`、`keepRecentTokens`。压缩只追加检查点，不删除原始条目。
 - 没有有效回复时，上下文占用会把系统提示词一起估算；有模型用量后以用量为准。
 

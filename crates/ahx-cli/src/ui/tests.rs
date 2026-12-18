@@ -1,4 +1,4 @@
-use super::{context_color, draw, format_tokens, theme::*};
+use super::{context_color, draw, format_elapsed, format_tokens, theme::*};
 use crate::{app::App, test_support};
 use ahx_core::{Entry, EntryPayload, ToolOutput, UserMessage};
 use ahx_host::{
@@ -25,14 +25,21 @@ async fn picker_app(query: &str, selected: usize) -> App {
 }
 
 #[tokio::test]
-async fn completion_menu_sits_above_the_composer() {
+async fn completion_menu_sits_below_the_composer() {
     let mut app = test_support::app();
     app.catalog = test_support::catalog().await;
     for c in "/model ".chars() {
         let key = KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
         app.handle_event(Event::Key(key)).await;
     }
-    let text = squash(&render(&mut app, 80, 24));
+    let output = render(&mut app, 80, 24);
+    let text = squash(&output);
+    let composer_bottom = output.lines().position(|line| line.contains('╰')).unwrap();
+    let option_row = output
+        .lines()
+        .position(|line| line.contains("glm-5.4"))
+        .unwrap();
+    assert!(option_row > composer_bottom, "{output}");
     // 默认模型在最前并被选中；Anthropic adapter 可用并显示协议。
     assert!(text.contains("›glm-5.4compat·默认"), "{text}");
     assert!(text.contains("claude-opus-5-5messages"), "{text}");
@@ -95,6 +102,31 @@ fn screen(terminal: &Terminal<TestBackend>) -> String {
 // 宽字符后面的占位格是空格，比较中文前先去掉空格。
 fn squash(text: &str) -> String {
     text.chars().filter(|c| *c != ' ').collect()
+}
+
+fn turn_status_event(
+    id: &str,
+    outcome: &str,
+    ended_at: &str,
+    duration_ms: u64,
+    total_tokens: u64,
+    rounds: usize,
+) -> AgentEvent {
+    AgentEvent::EntryAppended {
+        entry: Entry {
+            id: id.into(),
+            parent_id: None,
+            timestamp: "2026-06-01T12:00:00.000Z".into(),
+            timestamp_ms: 0,
+            payload: EntryPayload::TurnStatus {
+                outcome: outcome.into(),
+                ended_at: ended_at.into(),
+                duration_ms,
+                total_tokens,
+                rounds,
+            },
+        },
+    }
 }
 
 fn conversation(app: &mut App) {
@@ -253,10 +285,14 @@ fn compacted_context_meter_is_unknown_until_the_next_reply() {
 }
 
 #[test]
-fn top_bar_shows_context_usage_only_when_idle() {
+fn bottom_status_bar_always_shows_context_usage() {
     let mut app = test_support::app();
-    let empty = squash(&render(&mut app, 120, 36));
+    let empty_output = render(&mut app, 120, 36);
+    let empty = squash(&empty_output);
     assert!(empty.contains("0/128k(0.0%)"), "{empty}");
+    assert!(squash(empty_output.lines().last().unwrap()).contains("0/128k"));
+    assert!(squash(empty_output.lines().last().unwrap()).contains("/workspace/ahx"));
+    assert!(!empty_output.lines().next().unwrap().contains("0/128k"));
 
     app.apply_event(AgentEvent::ContextUsageChanged {
         context_usage: ContextUsage {
@@ -271,9 +307,36 @@ fn top_bar_shows_context_usage_only_when_idle() {
     app.busy = true;
     app.turn_started = Some(std::time::Duration::from_secs(1));
     app.motion.now = std::time::Duration::from_secs(3);
-    let busy = squash(&render(&mut app, 120, 36));
+    let busy_output = render(&mut app, 120, 36);
+    let busy = squash(&busy_output);
     assert!(busy.contains("2.0s"), "{busy}");
-    assert!(!busy.contains("12k/128k"), "{busy}");
+    let elapsed_line = busy_output
+        .lines()
+        .find(|line| line.contains("2.0s"))
+        .unwrap();
+    assert!(elapsed_line.contains('╭'), "{busy_output}");
+    assert!(!busy_output.lines().last().unwrap().contains("2.0s"));
+    assert!(busy.contains("12k/128k"), "{busy}");
+    assert!(
+        squash(busy_output.lines().last().unwrap()).contains("12k/128k"),
+        "{busy_output}"
+    );
+}
+
+#[test]
+fn elapsed_format_uses_tenths_below_a_minute_and_compound_units_afterward() {
+    use std::time::Duration;
+
+    for (elapsed, expected) in [
+        (Duration::from_millis(1_299), "1.2s"),
+        (Duration::from_millis(59_999), "59.9s"),
+        (Duration::from_secs(60), "1m 0s"),
+        (Duration::from_secs(3_600), "1h 0s"),
+        (Duration::from_secs(86_400), "1d 0s"),
+        (Duration::from_secs(90_061), "1d 1h 1m 1s"),
+    ] {
+        assert_eq!(format_elapsed(elapsed), expected);
+    }
 }
 
 #[test]
@@ -321,7 +384,7 @@ fn welcome_and_conversation_adapt_to_terminal_sizes() {
         let welcome = render(&mut app, width, height);
         if width == 180 {
             assert!(
-                welcome.lines().next().unwrap().starts_with("  ahx"),
+                welcome.lines().next().unwrap().trim().is_empty(),
                 "{welcome}"
             );
         }
@@ -375,6 +438,7 @@ fn long_multiline_response_can_scroll_to_both_ends() {
         text,
         arrived: app.motion.now,
         tool_id: None,
+        call_arguments: None,
         details: None,
         bash: None,
         rendered: None,
@@ -423,14 +487,15 @@ fn running_tool_card_shows_only_the_latest_progress_tail() {
     app.apply_event(AgentEvent::ToolCallUpdated {
         call_id: "progress-call".into(),
         partial_result: ToolOutput {
-            content: "discarded\nline two\nline three\nline four".into(),
+            content: "discarded\nline two\nline three\nline four\nline five\nline six".into(),
             details: None,
         },
     });
     let before = render(&mut app, 80, 24);
     assert!(!before.contains("discarded"));
     assert!(before.contains("line two"));
-    assert!(before.contains("line four"));
+    assert!(before.contains("line three"));
+    assert!(before.contains("line six"));
 
     app.apply_event(AgentEvent::ToolCallUpdated {
         call_id: "progress-call".into(),
@@ -446,6 +511,48 @@ fn running_tool_card_shows_only_the_latest_progress_tail() {
     let expanded = render(&mut app, 80, 24);
     assert!(expanded.contains("latest output"));
     assert!(expanded.contains("task"));
+}
+
+#[test]
+fn tool_result_previews_are_compact_and_expand_on_ctrl_o() {
+    let mut app = test_support::app();
+    app.apply_event(AgentEvent::ToolCallStarted {
+        call_id: "grep-preview".into(),
+        name: "grep".into(),
+        arguments: json!({"pattern":"needle","path":"."}),
+    });
+    let output = (1..=18)
+        .map(|line| format!("match {line:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::ToolResult(ToolResultMessage {
+            tool_call_id: "grep-preview".into(),
+            tool_name: "grep".into(),
+            content: output,
+            details: None,
+            is_error: false,
+        }),
+    });
+    app.apply_event(AgentEvent::ToolCallFinished {
+        call_id: "grep-preview".into(),
+        duration_ms: 10,
+        cancelled: false,
+    });
+
+    let collapsed = render(&mut app, 100, 30);
+    assert!(collapsed.contains("match 01"), "{collapsed}");
+    assert!(collapsed.contains("match 15"), "{collapsed}");
+    assert!(!collapsed.contains("match 18"), "{collapsed}");
+    assert!(collapsed.contains("3 more lines"), "{collapsed}");
+
+    app.expand_tools = true;
+    let expanded = render(&mut app, 100, 30);
+    assert!(expanded.contains("match 18"), "{expanded}");
+    assert!(
+        expanded.contains("needle"),
+        "expanded output retains the call arguments"
+    );
 }
 
 #[test]
@@ -475,9 +582,9 @@ fn edit_card_shows_colored_diff_when_expanded() {
         cancelled: false,
     });
 
-    // 未展开时只有标题行，不提前占掉对话空间。
+    // Pi-style edit rendering keeps a compact diff preview visible; Ctrl-O reveals the full result.
     let collapsed = render(&mut app, 100, 30);
-    assert!(!collapsed.contains("BETA"), "{collapsed}");
+    assert!(collapsed.contains("+2 BETA"), "{collapsed}");
 
     app.expand_tools = true;
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
@@ -573,6 +680,10 @@ fn bash_tool_card_shows_exit_code_and_write_card_shows_size() {
     let output = squash(&render(&mut app, 100, 24));
     assert!(output.contains("bashfalseexit2"), "{output}");
     assert!(output.contains("writef.txt5B"), "{output}");
+    assert!(
+        output.contains("abcde"),
+        "write preview should retain a compact content sample"
+    );
 }
 
 #[test]
@@ -580,9 +691,11 @@ fn thinking_card_visibility_is_toggled_independently_of_text() {
     let mut app = test_support::app();
     app.apply_event(AgentEvent::ThinkingDelta("private reasoning".into()));
     assert!(render(&mut app, 80, 24).contains("private reasoning"));
-    app.show_thinking = false;
-    assert!(!render(&mut app, 80, 24).contains("private reasoning"));
-    app.show_thinking = true;
+    app.toggle_thinking();
+    let hidden = render(&mut app, 80, 24);
+    assert!(!hidden.contains("private reasoning"));
+    assert!(hidden.contains("Thinking..."));
+    app.toggle_thinking();
     assert!(render(&mut app, 80, 24).contains("private reasoning"));
 }
 
@@ -762,41 +875,154 @@ async fn new_and_name_commands_leave_an_empty_session_unwritten() {
 }
 
 #[test]
-fn conversation_cards_have_no_labels_or_hints() {
+fn conversation_cards_render_markdown_without_role_prefixes() {
     let mut app = test_support::app();
+    app.lines.push(crate::app::UiLine {
+        kind: crate::app::LineKind::User,
+        label: "YOU".into(),
+        text: "**user prompt**".into(),
+        arrived: app.motion.now,
+        tool_id: None,
+        call_arguments: None,
+        details: None,
+        bash: None,
+        rendered: None,
+    });
     conversation(&mut app);
     let output = render(&mut app, 120, 36);
     let flat = squash(&output);
-    // 工具只占一行：名称、关键参数、状态；顶栏显示上下文占用、模型、状态点。
+    assert!(flat.contains("userprompt"), "{output}");
+    assert!(flat.contains("一个清晰的边界"), "{output}");
+    assert!(!flat.contains("YOUuserprompt"), "{output}");
+    assert!(!flat.contains("AHX"), "{output}");
     assert!(flat.contains("┃readREADME.mdL1✓12ms"), "{output}");
-    assert!(flat.contains("1.2k/128k(1.0%)test-model·off●"), "{output}");
-    for noise in [
-        "AHX",
-        "YOU",
-        "CONVERSATION",
-        "WORKSPACE",
-        "SESSION",
-        "F1",
-        "Enter",
-    ] {
-        assert!(!output.contains(noise), "{noise}\n{output}");
-    }
+    assert!(!output.contains("A small agent workspace."), "{output}");
+    assert!(flat.contains("1.2k/128k(1.0%)test-model·off"), "{output}");
 }
 
 #[test]
-fn top_bar_shows_write_mode_and_outcome_only_when_notable() {
+fn conversation_separates_each_message_with_one_spacer_row() {
     let mut app = test_support::app();
-    assert!(!render(&mut app, 100, 24).contains("可写"));
-    app.write_enabled = true;
-    app.outcome = crate::app::Outcome::Failed;
+    for (kind, label, text) in [
+        (crate::app::LineKind::User, "YOU", "first"),
+        (crate::app::LineKind::Assistant, "AHX", "reply"),
+        (crate::app::LineKind::User, "YOU", "next"),
+    ] {
+        app.lines.push(crate::app::UiLine {
+            kind,
+            label: label.into(),
+            text: text.into(),
+            arrived: app.motion.now,
+            tool_id: None,
+            call_arguments: None,
+            details: None,
+            bash: None,
+            rendered: None,
+        });
+    }
+    let output = render(&mut app, 100, 24);
+    let rows: Vec<_> = output.lines().collect();
+    let first = rows.iter().position(|line| line.contains("first")).unwrap();
+    let reply = rows.iter().position(|line| line.contains("reply")).unwrap();
+    let next = rows.iter().position(|line| line.contains("next")).unwrap();
+    assert_eq!(reply, first + 2, "{output}");
+    assert_eq!(next, reply + 2, "{output}");
+}
+
+#[test]
+fn session_rebuild_restores_turn_status_without_model_messages() {
+    let mut app = test_support::app();
+    app.rebuild_session_lines(&[Entry {
+        id: "status-entry".into(),
+        parent_id: None,
+        timestamp: "2026-06-01T12:00:00.000Z".into(),
+        timestamp_ms: 0,
+        payload: EntryPayload::TurnStatus {
+            outcome: "Done".into(),
+            ended_at: "2026-06-01 12:00:00 +00:00".into(),
+            duration_ms: 1500,
+            total_tokens: 1200,
+            rounds: 2,
+        },
+    }]);
+
+    assert_eq!(app.lines.len(), 1);
+    assert!(matches!(
+        app.lines[0].kind,
+        crate::app::LineKind::TurnStatus
+    ));
+    let output = render(&mut app, 100, 24);
+    assert!(output.contains("Done"), "{output}");
+    assert!(
+        output.contains("ended 2026-06-01 12:00:00 +00:00"),
+        "{output}"
+    );
+    assert!(output.contains("1.5s"), "{output}");
+}
+
+#[test]
+fn turn_status_messages_remain_in_the_conversation_history() {
+    let mut app = test_support::app();
+    conversation(&mut app);
+    app.apply_event(turn_status_event(
+        "status-done",
+        "Done",
+        "2026-06-01 12:00:00 +00:00",
+        1300,
+        1234,
+        2,
+    ));
+    app.apply_event(AgentEvent::TurnFinished {
+        reason: TurnEndReason::Error {
+            message: "request failed".into(),
+        },
+        usage: Usage::default(),
+        rounds: 1,
+    });
+    app.apply_event(turn_status_event(
+        "status-failed",
+        "Failed",
+        "2026-06-01 12:00:05 +00:00",
+        2500,
+        0,
+        1,
+    ));
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::User(UserMessage {
+            content: "next prompt".into(),
+        }),
+    });
+
+    assert_eq!(
+        app.lines
+            .iter()
+            .filter(|line| matches!(line.kind, crate::app::LineKind::TurnStatus))
+            .count(),
+        2
+    );
     let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
     terminal.draw(|frame| draw(frame, &mut app)).unwrap();
-    assert!(screen(&terminal).lines().next().unwrap().contains("可 写"));
+    let rendered = screen(&terminal);
+    assert!(rendered.contains("Done"), "{rendered}");
+    assert!(rendered.contains("Failed"), "{rendered}");
+    assert!(rendered.contains("next prompt"), "{rendered}");
+    let status_line = rendered.lines().last().unwrap();
+    assert!(!status_line.contains('●'), "{status_line}");
+    assert_eq!(
+        status_line.find(|character: char| !character.is_whitespace()),
+        Some(2),
+        "{status_line}"
+    );
     let buffer = terminal.backend().buffer();
-    let dot = (0..100)
-        .map(|x| buffer.cell((x, 0)).unwrap())
-        .find(|cell| cell.symbol() == "●")
+    let status_y = buffer.area.bottom().saturating_sub(1);
+    let (dot_y, dot) = (0..buffer.area.height)
+        .flat_map(|y| (0..buffer.area.width).map(move |x| (y, x)))
+        .find_map(|(y, x)| {
+            let cell = buffer.cell((x, y)).unwrap();
+            (cell.symbol() == "●" && cell.fg == RED).then_some((y, cell))
+        })
         .unwrap();
+    assert_ne!(dot_y, status_y);
     assert_eq!(dot.fg, RED);
 }
 

@@ -8,26 +8,30 @@ use ratatui::{
     widgets::{Clear, Paragraph},
 };
 
-/// 输入框正上方的补全菜单：选中项居中滚动，标签列对齐。
-pub(super) fn draw(frame: &mut Frame, composer: Rect, app: &App) {
+/// 输入框下方的补全菜单：选中项居中滚动，标签列对齐。
+pub(super) fn height(app: &App, available: u16) -> u16 {
+    if app.show_help || app.picker.is_some() || app.thinking_picker.is_some() {
+        return 0;
+    }
+    let Some(completion) = &app.completion else {
+        return 0;
+    };
+    if completion.items.is_empty() {
+        return 0;
+    }
+    let rows = completion.items.len().min(COMPLETION_ROWS) as u16;
+    let height = (rows + 2).min(available);
+    if height >= 3 { height } else { 0 }
+}
+
+pub(super) fn draw(frame: &mut Frame, composer: Rect, area: Rect, app: &App) {
     let Some(completion) = &app.completion else {
         return;
     };
-    // 弹层打开时按键不到输入框，菜单也不显示。
-    if app.show_help || app.picker.is_some() || app.thinking_picker.is_some() {
+    if area.height < 3 || app.show_help || app.picker.is_some() || app.thinking_picker.is_some() {
         return;
     }
-    let rows = completion.items.len().min(COMPLETION_ROWS) as u16;
-    let height = (rows + 2).min(composer.y.saturating_sub(frame.area().y));
-    if height < 3 {
-        return;
-    }
-    let area = Rect::new(
-        composer.x,
-        composer.y - height,
-        composer.width.min(72),
-        height,
-    );
+    let area = Rect::new(composer.x, area.y, composer.width.min(72), area.height);
     frame.render_widget(Clear, area);
     let card = panel().border_style(style(BORDER));
     let inside = card.inner(area);

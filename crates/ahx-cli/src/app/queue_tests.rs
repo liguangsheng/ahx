@@ -22,6 +22,25 @@ async fn steering_and_follow_up_are_displayed_separately_and_alt_up_restores_the
 }
 
 #[tokio::test]
+async fn tab_enqueues_nonempty_input_as_follow_up_while_busy() {
+    let mut app = test_support::app();
+    app.busy = true;
+    app.input.insert_str("send after current turn");
+    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)))
+        .await;
+
+    assert_eq!(
+        app.agent_queue.snapshot(),
+        QueueSnapshot {
+            steering: vec![],
+            follow_up: vec!["send after current turn".into()],
+        }
+    );
+    assert!(app.input.is_empty());
+    assert_eq!(app.input_history, ["send after current turn"]);
+}
+
+#[tokio::test]
 async fn escape_restores_queues_before_cancelling_a_running_request() {
     let mut app = test_support::app();
     app.input.insert_str("initial");

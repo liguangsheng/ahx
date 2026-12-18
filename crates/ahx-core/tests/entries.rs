@@ -365,3 +365,30 @@ async fn restore_replays_entries_and_keeps_requests_identical() {
     let request = &second_script.lock().unwrap().requests[0];
     assert_eq!(&request[..projected.len()], projected.as_slice());
 }
+
+#[test]
+fn turn_status_entries_are_persisted_but_excluded_from_model_history() {
+    let mut agent = agent(Vec::new());
+    agent.record_message(Message::User(UserMessage {
+        content: "keep this prompt".into(),
+    }));
+    let history = agent.history();
+    let projected = project_entries(agent.entries());
+    let token_estimate = estimate_entries_tokens(agent.entries());
+
+    agent.record_turn_status(
+        "Done".into(),
+        "2026-06-01 12:00:00 +00:00".into(),
+        1500,
+        42,
+        2,
+    );
+
+    assert!(matches!(
+        agent.entries().last().unwrap().payload,
+        EntryPayload::TurnStatus { .. }
+    ));
+    assert_eq!(agent.history(), history);
+    assert_eq!(project_entries(agent.entries()), projected);
+    assert_eq!(estimate_entries_tokens(agent.entries()), token_estimate);
+}

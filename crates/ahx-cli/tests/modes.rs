@@ -1112,7 +1112,7 @@ fn continue_resumes_history_and_preserves_the_previous_request_prefix() {
         &second_server,
         home.path(),
         workspace.path(),
-        &["--print", "--continue", "next"],
+        &["--print", "-c", "next"],
         None,
     );
     assert_eq!(

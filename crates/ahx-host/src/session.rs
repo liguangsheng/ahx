@@ -539,6 +539,20 @@ pub(crate) fn entry_value(entry: &Entry) -> Value {
             value["targetId"] = json!(target_id);
             value["replacement"] = Value::Null;
         }
+        EntryPayload::TurnStatus {
+            outcome,
+            ended_at,
+            duration_ms,
+            total_tokens,
+            rounds,
+        } => {
+            value["type"] = json!("turn_status");
+            value["outcome"] = json!(outcome);
+            value["endedAt"] = json!(ended_at);
+            value["durationMs"] = json!(duration_ms);
+            value["totalTokens"] = json!(total_tokens);
+            value["rounds"] = json!(rounds);
+        }
     }
     value
 }
@@ -719,6 +733,13 @@ fn parse_entry(value: &Value) -> Option<Entry> {
                 target_id: value.get("targetId")?.as_str()?.to_owned(),
             }
         }
+        "turn_status" => EntryPayload::TurnStatus {
+            outcome: value.get("outcome")?.as_str()?.to_owned(),
+            ended_at: value.get("endedAt")?.as_str()?.to_owned(),
+            duration_ms: value.get("durationMs")?.as_u64()?,
+            total_tokens: value.get("totalTokens")?.as_u64()?,
+            rounds: value.get("rounds")?.as_u64()?.try_into().ok()?,
+        },
         _ => return None,
     };
     Some(Entry {
@@ -963,6 +984,24 @@ mod tests {
             timestamp_ms: 1,
             payload,
         }
+    }
+
+    #[test]
+    fn turn_status_entries_round_trip_as_ui_metadata() {
+        let payload = EntryPayload::TurnStatus {
+            outcome: "Done".into(),
+            ended_at: "2026-06-01 12:00:00 +00:00".into(),
+            duration_ms: 1_500,
+            total_tokens: 42,
+            rounds: 2,
+        };
+        let mut original = entry("deadbeef", Some("cafebabe"), payload.clone());
+        original.timestamp_ms = 0;
+
+        let encoded = entry_value(&original);
+        assert_eq!(encoded["type"], "turn_status");
+        let decoded = parse_entry(&encoded).unwrap();
+        assert_eq!(decoded, original);
     }
 
     #[test]

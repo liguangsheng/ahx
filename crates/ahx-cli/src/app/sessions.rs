@@ -2,6 +2,7 @@ use super::*;
 use ahx_core::{EntryPayload, Message};
 use anyhow::Result;
 use serde_json::Value;
+use std::collections::HashSet;
 
 impl App {
     pub(crate) async fn start_compaction(&mut self, instructions: Option<String>) {
@@ -249,10 +250,23 @@ impl App {
     pub(crate) fn rebuild_session_lines(&mut self, entries: &[ahx_core::Entry]) {
         self.lines.clear();
         self.tool_states.clear();
+        self.input_history.clear();
+        self.reset_input_history_navigation();
         self.streaming_line = None;
         self.streaming_thinking_line = None;
         self.streaming_started = false;
-        let selected = ahx_core::context_entries(entries);
+        let context_entries = ahx_core::context_entries(entries);
+        let context_ids: HashSet<_> = context_entries
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .collect();
+        let selected: Vec<_> = entries
+            .iter()
+            .filter(|entry| {
+                context_ids.contains(entry.id.as_str())
+                    || matches!(entry.payload, EntryPayload::TurnStatus { .. })
+            })
+            .collect();
         let initial_model_change = entries.iter().find_map(|entry| {
             matches!(entry.payload, EntryPayload::ModelChange { .. }).then_some(entry.id.as_str())
         });
@@ -271,6 +285,21 @@ impl App {
                     }
                 }
                 EntryPayload::ContextOmission { .. } => {}
+                EntryPayload::TurnStatus {
+                    outcome,
+                    ended_at,
+                    duration_ms,
+                    total_tokens,
+                    rounds,
+                } => {
+                    self.push_turn_status_line(
+                        outcome.clone(),
+                        ended_at.clone(),
+                        *duration_ms,
+                        *total_tokens,
+                        *rounds,
+                    );
+                }
                 EntryPayload::Message(Message::CompactionSummary {
                     summary,
                     tokens_before,
@@ -291,6 +320,10 @@ impl App {
                 }
                 EntryPayload::ThinkingLevelChange { .. } => {}
                 EntryPayload::Message(Message::User(user)) => {
+                    self.input_history.push(user.content.clone());
+                    if self.input_history.len() > INPUT_HISTORY_LIMIT {
+                        self.input_history.remove(0);
+                    }
                     self.push(LineKind::User, "YOU", user.content.clone());
                 }
                 EntryPayload::Message(Message::Assistant(assistant)) => {
@@ -316,6 +349,7 @@ impl App {
                             args,
                         );
                         self.lines[index].tool_id = Some(call.id.clone());
+                        self.lines[index].call_arguments = Some(call.arguments.clone());
                         self.tool_states.push(ToolState {
                             id: call.id.clone(),
                             status: ToolStatus::Running,

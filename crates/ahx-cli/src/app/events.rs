@@ -1,5 +1,25 @@
 use super::*;
 
+pub(super) fn local_timestamp() -> String {
+    let format = time::format_description::parse_borrowed::<3>(
+        "[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory]:[offset_minute]",
+    )
+    .expect("valid timestamp format");
+    let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
+    time::OffsetDateTime::now_utc()
+        .to_offset(offset)
+        .format(&format)
+        .unwrap_or_else(|_| "unknown time".to_owned())
+}
+
+pub(super) fn turn_outcome_label(reason: &TurnEndReason) -> &'static str {
+    match reason {
+        TurnEndReason::Completed | TurnEndReason::ToolRoundLimit | TurnEndReason::Length => "Done",
+        TurnEndReason::Interrupted => "Cancelled",
+        TurnEndReason::Error { .. } => "Failed",
+    }
+}
+
 impl App {
     pub(crate) fn start_turn(&mut self, prompt: String) {
         if self.busy {
@@ -17,11 +37,20 @@ impl App {
         self.turn_task = Some(tokio::spawn(async move {
             let mut agent = agent.lock().await;
             agent.set_thinking_level(thinking_level);
-            let _ = agent
+            let started = std::time::Instant::now();
+            let result = agent
                 .run_turn(&prompt, cancellation, |event| {
                     let _ = events.send(event);
                 })
                 .await;
+            let entry = agent.record_turn_status(
+                turn_outcome_label(&result.end_reason).into(),
+                local_timestamp(),
+                started.elapsed().as_millis() as u64,
+                result.usage.total_tokens,
+                result.rounds,
+            );
+            let _ = events.send(AgentEvent::EntryAppended { entry });
         }));
     }
 
@@ -35,7 +64,24 @@ impl App {
                 self.busy = true;
             }
             AgentEvent::RunFinished { .. } => self.run_active = false,
-            AgentEvent::EntryAppended { .. } => {}
+            AgentEvent::EntryAppended { entry } => {
+                if let ahx_core::EntryPayload::TurnStatus {
+                    outcome,
+                    ended_at,
+                    duration_ms,
+                    total_tokens,
+                    rounds,
+                } = entry.payload
+                {
+                    self.push_turn_status_line(
+                        outcome,
+                        ended_at,
+                        duration_ms,
+                        total_tokens,
+                        rounds,
+                    );
+                }
+            }
             AgentEvent::CompactionStarted { reason } => {
                 self.compacting = true;
                 self.busy = true;
@@ -150,14 +196,21 @@ impl App {
                             text.push_str(&error);
                             FAILED
                         }
-                        StopReason::Aborted => CANCELLED,
+                        StopReason::Aborted => {
+                            if !text.is_empty() {
+                                text.push_str("\n\n");
+                            }
+                            text.push_str("Operation aborted");
+                            CANCELLED
+                        }
                         _ => "AHX",
                     };
                     let streamed = self.streaming_line.take();
                     let had_stream = std::mem::take(&mut self.streaming_started);
+                    self.streaming_thinking_line = None;
                     if let Some(index) = streamed {
                         self.lines[index].label = label.into();
-                        if stop_reason == StopReason::Error {
+                        if matches!(stop_reason, StopReason::Error | StopReason::Aborted) {
                             self.lines[index].text = text;
                         }
                         self.lines[index].rendered = None;
@@ -213,6 +266,7 @@ impl App {
                 let text = serde_json::to_string_pretty(&arguments).unwrap_or_default();
                 let index = self.push(LineKind::Tool, tool_title(&name, &arguments), text);
                 self.lines[index].tool_id = Some(call_id.clone());
+                self.lines[index].call_arguments = Some(arguments.clone());
                 self.tool_states.push(ToolState {
                     id: call_id,
                     status: ToolStatus::Running,

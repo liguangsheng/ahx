@@ -12,7 +12,7 @@ use ratatui::{
 };
 use std::{path::Path, time::Duration};
 
-/// 对话区：每条消息是一张无标题卡片，只靠左侧色条区分角色。
+/// 对话区：消息首行内联角色标记，同一轮连续内容紧凑排列。
 pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     if area.width < 8 || area.height == 0 {
         return;
@@ -26,61 +26,60 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     let area = Rect::new(area.x, area.y, area.width - 2, area.height);
     let width = area.width.saturating_sub(2).max(1);
     let mut total = 0;
+    let mut has_previous = false;
     for message in &mut app.lines {
-        if message.kind == LineKind::Thinking && !app.show_thinking {
-            continue;
+        if has_previous {
+            total += 1;
         }
-        let progress = message
+        let tool_status = message
             .tool_id
             .as_ref()
             .and_then(|id| app.tool_states.iter().find(|tool| &tool.id == id))
-            .filter(|tool| tool.status == ToolStatus::Running)
-            .and_then(|tool| tool.latest_progress.as_deref());
+            .map(|tool| tool.status);
+        let progress = (tool_status == Some(ToolStatus::Running))
+            .then(|| {
+                message
+                    .tool_id
+                    .as_ref()
+                    .and_then(|id| app.tool_states.iter().find(|tool| &tool.id == id))
+                    .and_then(|tool| tool.latest_progress.as_deref())
+            })
+            .flatten();
+        let result_received = matches!(tool_status, Some(ToolStatus::Done | ToolStatus::Failed));
+        let tool_failed = tool_status == Some(ToolStatus::Failed);
         if message
             .rendered
             .as_ref()
             .is_none_or(|cache| cache.width != width || cache.expanded != app.expand_tools)
         {
-            message.rendered = Some(prepare(message, width, app.expand_tools, progress));
+            message.rendered = Some(prepare(
+                message,
+                width,
+                app.expand_tools,
+                app.show_thinking,
+                result_received,
+                tool_failed,
+                progress,
+            ));
         }
-        total += rows(message) + 1;
+        total += rows(message);
+        has_previous = true;
     }
-    let thinking = app.busy
-        && !app
-            .lines
-            .iter()
-            .enumerate()
-            .any(|(i, _)| app.is_streaming(i) || app.is_thinking_streaming(i))
-        && !app
-            .tool_states
-            .iter()
-            .any(|t| t.status == ToolStatus::Running);
-    if thinking {
-        total += 2;
-    }
-    // 最后一张卡片后面不留空行。
-    let total = total.saturating_sub(1);
     app.scroll.update(total, area.height as usize);
     let offset = app.scroll.position();
 
     let mut start = 0;
+    let mut has_previous = false;
     for (index, message) in app.lines.iter().enumerate() {
-        if message.kind == LineKind::Thinking && !app.show_thinking {
-            continue;
+        if has_previous {
+            start += 1;
         }
         let height = rows(message);
         if let Some((visible, skipped)) = clip(area, start, height, offset) {
             card(frame, visible, skipped, index, message, app);
         }
-        start += height + 1;
-    }
-    // 等待第一个字时只有一条色条和转动的点。
-    if thinking && let Some((visible, _)) = clip(area, start, 1, offset) {
-        bar(frame, visible, MINT);
-        frame.render_widget(
-            Paragraph::new(Span::styled(app.motion.spinner(), style(MINT))),
-            inset(visible),
-        );
+        start += height;
+        has_previous = true;
     }
     if app.scroll.max > 0 {
         let mut state = ScrollbarState::new(total)
@@ -99,7 +98,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 }
 
-// 工具卡片多一行实时标题；其余卡片至少占一行，流式回复的第一个字到来前也有位置。
+// 工具与 bash 卡片多一行标题；其他消息至少占一行。
 fn rows(message: &UiLine) -> usize {
     let body = message.rendered.as_ref().map_or(0, |c| c.height);
     if matches!(message.kind, LineKind::Tool | LineKind::Bash) {
@@ -289,36 +288,42 @@ fn duration(ms: u128) -> String {
     }
 }
 
-fn prepare(message: &UiLine, width: u16, expanded: bool, progress: Option<&str>) -> RenderCache {
+fn prepare(
+    message: &UiLine,
+    width: u16,
+    expanded: bool,
+    show_thinking: bool,
+    result_received: bool,
+    tool_failed: bool,
+    progress: Option<&str>,
+) -> RenderCache {
     let source = clean(&message.text);
-    let text = match message.kind {
-        LineKind::Assistant => {
-            let options = tui_markdown::Options::new(Markdown).table_width(width);
-            own(tui_markdown::from_str_with_options(&source, &options))
+    let mut text = match message.kind {
+        LineKind::Assistant if message.label == FAILED || message.label == CANCELLED => {
+            assistant_status_text(message, &source, width)
         }
-        // 运行中显示进度尾部；Ctrl-O 展开参数或结果。
-        LineKind::Thinking => Text::styled(source, style(DIM)),
-        LineKind::Tool if !expanded => progress
-            .filter(|text| !text.is_empty())
-            .map(|text| Text::styled(tail_lines(text, 3), style(DIM)))
-            .unwrap_or_default(),
-        LineKind::Bash if !expanded => Text::styled(tail_lines(&source, 5), style(DIM)),
+        LineKind::Assistant | LineKind::User => markdown_text(&source, width),
+        LineKind::Thinking if show_thinking => Text::styled(
+            source,
+            style(DIM).add_modifier(ratatui::style::Modifier::ITALIC),
+        ),
+        LineKind::Thinking => Text::styled(
+            "Thinking...",
+            style(DIM).add_modifier(ratatui::style::Modifier::ITALIC),
+        ),
+        LineKind::Tool if !expanded => {
+            if let Some(progress) = progress.filter(|text| !text.is_empty()) {
+                preview_text(&tail_lines(progress, 5), 5, PreviewDirection::Tail)
+            } else if result_received {
+                tool_result_preview(message, &source, tool_failed)
+            } else {
+                Text::default()
+            }
+        }
+        LineKind::Bash if !expanded => preview_text(&source, 5, PreviewDirection::Tail),
         LineKind::Bash => Text::styled(source, style(MUTED)),
         LineKind::Tool => {
-            let mut lines = vec![Line::styled(source, style(MUTED))];
-            if let Some(diff) = message
-                .details
-                .as_ref()
-                .and_then(|details| details.get("diff"))
-                .and_then(serde_json::Value::as_str)
-            {
-                lines.push(Line::default());
-                lines.extend(diff_lines(diff));
-            }
-            if let Some(text) = progress.filter(|text| !text.is_empty()) {
-                lines.push(Line::styled(tail_lines(text, 3), style(DIM)));
-            }
-            Text::from(lines)
+            expanded_tool_text(message, &source, result_received, tool_failed, progress)
         }
         LineKind::Compaction => {
             let tokens = message
@@ -342,8 +347,16 @@ fn prepare(message: &UiLine, width: u16, expanded: bool, progress: Option<&str>)
         }
         LineKind::System => Text::styled(source, style(MUTED)),
         LineKind::Error => Text::styled(source, style(RED)),
-        LineKind::User => Text::from(source),
+        LineKind::TurnStatus => turn_status_text(message),
     };
+    if let Some((label, color)) = role_label(message) {
+        if text.lines.is_empty() {
+            text.lines.push(Line::default());
+        }
+        text.lines[0]
+            .spans
+            .insert(0, Span::styled(format!("{label} "), bold(color)));
+    }
     let height = if text.lines.is_empty() {
         0
     } else {
@@ -356,6 +369,173 @@ fn prepare(message: &UiLine, width: u16, expanded: bool, progress: Option<&str>)
         expanded,
         text,
         height,
+    }
+}
+
+fn role_label(message: &UiLine) -> Option<(&str, Color)> {
+    match message.kind {
+        LineKind::System if !message.label.is_empty() => Some((message.label.as_str(), LILAC)),
+        _ => None,
+    }
+}
+
+fn markdown_text(source: &str, width: u16) -> Text<'static> {
+    let options = tui_markdown::Options::new(Markdown).table_width(width);
+    own(tui_markdown::from_str_with_options(source, &options))
+}
+
+fn assistant_status_text(message: &UiLine, source: &str, width: u16) -> Text<'static> {
+    let (body, notice) = source.rsplit_once("\n\n").unwrap_or(("", source));
+    let mut text = markdown_text(body, width);
+    if !notice.is_empty() {
+        if !text.lines.is_empty() {
+            text.lines.push(Line::default());
+        }
+        let color = if message.label == CANCELLED {
+            AMBER
+        } else {
+            RED
+        };
+        text.lines.extend(
+            notice
+                .lines()
+                .map(|line| Line::styled(line.to_owned(), style(color))),
+        );
+    }
+    text
+}
+
+#[derive(Clone, Copy)]
+enum PreviewDirection {
+    Head,
+    Tail,
+}
+
+fn preview_text(source: &str, limit: usize, direction: PreviewDirection) -> Text<'static> {
+    let lines: Vec<_> = source.trim_end().lines().collect();
+    if lines.is_empty() || limit == 0 {
+        return Text::default();
+    }
+    let hidden = lines.len().saturating_sub(limit);
+    let shown = match direction {
+        PreviewDirection::Head => &lines[..lines.len().min(limit)],
+        PreviewDirection::Tail => &lines[hidden..],
+    };
+    let mut rendered: Vec<Line<'static>> = shown
+        .iter()
+        .map(|line| Line::styled((*line).to_owned(), style(MUTED)))
+        .collect();
+    if hidden > 0 {
+        let hint = match direction {
+            PreviewDirection::Head => format!("… ({hidden} more lines; Ctrl-O to expand)"),
+            PreviewDirection::Tail => format!("… ({hidden} earlier lines; Ctrl-O to expand)"),
+        };
+        rendered.push(Line::styled(hint, style(DIM)));
+    }
+    Text::from(rendered)
+}
+
+fn expanded_tool_text(
+    message: &UiLine,
+    source: &str,
+    result_received: bool,
+    tool_failed: bool,
+    progress: Option<&str>,
+) -> Text<'static> {
+    let mut lines = Vec::new();
+    if let Some(arguments) = &message.call_arguments {
+        let args = serde_json::to_string_pretty(arguments).unwrap_or_default();
+        lines.extend(
+            args.lines()
+                .map(|line| Line::styled(line.to_owned(), style(MUTED))),
+        );
+    } else if !result_received && !source.is_empty() {
+        lines.extend(
+            source
+                .lines()
+                .map(|line| Line::styled(line.to_owned(), style(MUTED))),
+        );
+    }
+    if result_received && !source.trim().is_empty() {
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        let color = if tool_failed { RED } else { MUTED };
+        lines.extend(
+            source
+                .lines()
+                .map(|line| Line::styled(line.to_owned(), style(color))),
+        );
+    }
+    if let Some(diff) = message
+        .details
+        .as_ref()
+        .and_then(|details| details.get("diff"))
+        .and_then(serde_json::Value::as_str)
+    {
+        lines.push(Line::default());
+        lines.extend(diff_lines(diff));
+    }
+    if let Some(progress) = progress.filter(|text| !text.is_empty()) {
+        lines.push(Line::default());
+        lines.extend(
+            tail_lines(progress, 5)
+                .lines()
+                .map(|line| Line::styled(line.to_owned(), style(DIM))),
+        );
+    }
+    Text::from(lines)
+}
+
+fn tool_result_preview(message: &UiLine, source: &str, is_error: bool) -> Text<'static> {
+    let tool = message.label.split_whitespace().next().unwrap_or_default();
+    if tool == "read" && !is_error {
+        return Text::default();
+    }
+    if tool == "write"
+        && !is_error
+        && let Some(content) = message
+            .call_arguments
+            .as_ref()
+            .and_then(|arguments| arguments.get("content"))
+            .and_then(serde_json::Value::as_str)
+    {
+        return preview_text(content, 10, PreviewDirection::Head);
+    }
+    if tool == "edit"
+        && !is_error
+        && let Some(diff) = message
+            .details
+            .as_ref()
+            .and_then(|details| details.get("diff"))
+            .and_then(serde_json::Value::as_str)
+    {
+        let all: Vec<_> = diff_lines(diff).collect();
+        let total = all.len();
+        let shown = total.min(10);
+        let mut lines = all.into_iter().take(shown).collect::<Vec<_>>();
+        if total > shown {
+            lines.push(Line::styled(
+                format!("… ({} more lines; Ctrl-O to expand)", total - shown),
+                style(DIM),
+            ));
+        }
+        return Text::from(lines);
+    }
+    let (limit, direction) = match tool {
+        "bash" => (5, PreviewDirection::Tail),
+        "grep" => (15, PreviewDirection::Head),
+        "find" | "ls" => (20, PreviewDirection::Head),
+        _ => (10, PreviewDirection::Head),
+    };
+    if is_error {
+        let mut preview = preview_text(source, limit, direction);
+        for line in &mut preview.lines {
+            line.style = style(RED);
+        }
+        preview
+    } else {
+        preview_text(source, limit, direction)
     }
 }
 
@@ -399,7 +579,7 @@ fn own(text: Text<'_>) -> Text<'static> {
 fn accent(message: &UiLine, app: &App) -> Color {
     match message.kind {
         LineKind::User => BLUE,
-        // 被打断的回复只换色条颜色，不加文字。
+        // 被打断的回复通过内联状态标签和色条区分。
         LineKind::Assistant => match message.label.as_str() {
             CANCELLED => AMBER,
             FAILED => RED,
@@ -409,6 +589,7 @@ fn accent(message: &UiLine, app: &App) -> Color {
         LineKind::Compaction => LILAC,
         LineKind::System => LILAC,
         LineKind::Error => RED,
+        LineKind::TurnStatus => turn_status_color(&message.label),
         LineKind::Bash => match message.bash {
             Some(BashInfo {
                 cancelled: true, ..
@@ -432,6 +613,56 @@ fn accent(message: &UiLine, app: &App) -> Color {
             Some(ToolStatus::Done | ToolStatus::Cancelled) => DIM,
             _ => AMBER,
         },
+    }
+}
+
+fn turn_status_text(message: &UiLine) -> Text<'static> {
+    let color = turn_status_color(&message.label);
+    let mut spans = vec![
+        Span::styled("●", style(color)),
+        Span::styled(format!(" {}", message.label), bold(color)),
+    ];
+    if !message.text.is_empty() {
+        spans.push(Span::styled(
+            format!(" · ended {}", message.text),
+            style(DIM),
+        ));
+    }
+    if let Some(details) = &message.details {
+        let duration_ms = details["durationMs"].as_u64().unwrap_or_default();
+        if duration_ms > 0 {
+            spans.push(Span::styled(
+                format!(" · {}", duration(duration_ms as u128)),
+                style(DIM),
+            ));
+        }
+        let tokens = details["totalTokens"].as_u64().unwrap_or_default();
+        if tokens > 0 {
+            spans.push(Span::styled(
+                format!(" · {} tokens", crate::ui::format_tokens(tokens)),
+                style(DIM),
+            ));
+        }
+        let rounds = details["rounds"].as_u64().unwrap_or_default();
+        if rounds > 0 {
+            spans.push(Span::styled(
+                format!(
+                    " · {rounds} {}",
+                    if rounds == 1 { "round" } else { "rounds" }
+                ),
+                style(DIM),
+            ));
+        }
+    }
+    Text::from(Line::from(spans))
+}
+
+fn turn_status_color(label: &str) -> Color {
+    match label {
+        "Done" => MINT,
+        "Cancelled" => AMBER,
+        "Failed" => RED,
+        _ => MUTED,
     }
 }
 

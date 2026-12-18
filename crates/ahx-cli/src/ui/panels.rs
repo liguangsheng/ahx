@@ -11,7 +11,7 @@ use ratatui::{
 const KEYS: [(&str, &str); 13] = [
     ("Enter", "发送 / 引导消息"),
     ("Shift-Enter", "换行"),
-    ("Alt-Enter", "后续消息"),
+    ("Alt-Enter / Tab（忙时）", "后续消息"),
     ("Alt-Up", "取回排队消息"),
     ("Esc", "取消请求"),
     ("PgUp / PgDn", "滚动"),
