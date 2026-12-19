@@ -344,8 +344,22 @@ fn rechain(mut entries: Vec<Entry>) -> Vec<Entry> {
 pub(crate) fn entry_text(entry: &Entry) -> String {
     match &entry.payload {
         EntryPayload::Message(ahx_core::Message::User(message)) => message.content.clone(),
+        EntryPayload::Message(ahx_core::Message::UserWithImages { content, images }) => {
+            format!(
+                "{}{}",
+                content,
+                if images.is_empty() { "" } else { " [image]" }
+            )
+        }
         EntryPayload::Message(ahx_core::Message::Assistant(message)) => message.text(),
         EntryPayload::Message(ahx_core::Message::ToolResult(message)) => message.content.clone(),
+        EntryPayload::Message(ahx_core::Message::ToolResultWithImages { result, images }) => {
+            format!(
+                "{}{}",
+                result.content,
+                if images.is_empty() { "" } else { " [image]" }
+            )
+        }
         EntryPayload::Message(ahx_core::Message::BashExecution(message)) => message.command.clone(),
         EntryPayload::Message(ahx_core::Message::System(_)) => "System prompt".into(),
         EntryPayload::Message(ahx_core::Message::CompactionSummary { summary, .. }) => {

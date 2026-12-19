@@ -77,6 +77,7 @@ pub struct ConnectedModel {
     api: String,
     provider: String,
     model_id: String,
+    supports_images: bool,
 }
 
 #[async_trait]
@@ -95,6 +96,10 @@ impl Model for ConnectedModel {
 
     fn model_id(&self) -> Option<&str> {
         Some(&self.model_id)
+    }
+
+    fn supports_images(&self) -> bool {
+        self.supports_images
     }
 
     fn normalize_tool_call_id(&self, id: &str, source: &AssistantMessage) -> String {
@@ -225,6 +230,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
         api: config.api.clone(),
         provider: config.provider.clone(),
         model_id: config.model.clone(),
+        supports_images: config.supports_images,
     })
 }
 

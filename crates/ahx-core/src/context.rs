@@ -55,6 +55,9 @@ pub(crate) fn assistant_usage_tokens(message: &AssistantMessage) -> Option<u64> 
 pub fn estimate_message_tokens(message: &Message) -> u64 {
     let chars = match message {
         Message::User(user) => utf16_len(&user.content),
+        Message::UserWithImages { content, images } => {
+            utf16_len(content).saturating_add(images.len().saturating_mul(4_800))
+        }
         Message::Assistant(assistant) => assistant
             .content
             .iter()
@@ -68,6 +71,9 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
             })
             .fold(0, usize::saturating_add),
         Message::ToolResult(result) => utf16_len(&result.content),
+        Message::ToolResultWithImages { result, images } => {
+            utf16_len(&result.content).saturating_add(images.len().saturating_mul(4_800))
+        }
         Message::BashExecution(bash) => {
             if bash.exclude_from_context {
                 0
@@ -263,13 +269,25 @@ pub fn transform_messages(
     let transformed = messages
         .iter()
         .map(|message| match message {
-            Message::System(_) | Message::User(_) => message.clone(),
+            Message::System(_) | Message::User(_) | Message::UserWithImages { .. } => {
+                message.clone()
+            }
             Message::ToolResult(result) => {
                 let mut result = result.clone();
                 if let Some(id) = id_map.get(&result.tool_call_id) {
                     result.tool_call_id = id.clone();
                 }
                 Message::ToolResult(result)
+            }
+            Message::ToolResultWithImages { result, images } => {
+                let mut result = result.clone();
+                if let Some(id) = id_map.get(&result.tool_call_id) {
+                    result.tool_call_id = id.clone();
+                }
+                Message::ToolResultWithImages {
+                    result,
+                    images: images.clone(),
+                }
             }
             Message::Assistant(assistant) => {
                 let same_model = target.is_none_or(|target| {
@@ -351,6 +369,15 @@ pub fn transform_messages(
                 }
                 output.push(Message::ToolResult(result));
             }
+            Message::ToolResultWithImages { result, images } => {
+                if pending_calls
+                    .iter()
+                    .any(|call| call.id == result.tool_call_id)
+                {
+                    result_ids.insert(result.tool_call_id.clone());
+                }
+                output.push(Message::ToolResultWithImages { result, images });
+            }
             Message::User(user) => {
                 close_pending_results(
                     &mut output,
@@ -359,6 +386,15 @@ pub fn transform_messages(
                     &mut held_system,
                 );
                 output.push(Message::User(user));
+            }
+            Message::UserWithImages { content, images } => {
+                close_pending_results(
+                    &mut output,
+                    &mut pending_calls,
+                    &mut result_ids,
+                    &mut held_system,
+                );
+                output.push(Message::UserWithImages { content, images });
             }
             Message::System(system) => {
                 if pending_calls.is_empty() {
@@ -624,6 +660,20 @@ mod tests {
         assert_eq!(estimate_context_tokens(&messages), 2);
     }
 
+    #[test]
+    fn image_blocks_estimate_fixed_image_token_budget() {
+        let image = crate::ImageContent {
+            mime_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        };
+        assert_eq!(
+            estimate_message_tokens(&Message::UserWithImages {
+                content: "look".into(),
+                images: vec![image.clone(), image],
+            }),
+            2_401
+        );
+    }
     #[test]
     fn estimates_tool_result_text() {
         let messages = [Message::ToolResult(ToolResultMessage {

@@ -326,6 +326,23 @@ impl App {
                     }
                     self.push(LineKind::User, "YOU", user.content.clone());
                 }
+                EntryPayload::Message(Message::UserWithImages { content, images }) => {
+                    self.input_history.push(content.clone());
+                    if self.input_history.len() > INPUT_HISTORY_LIMIT {
+                        self.input_history.remove(0);
+                    }
+                    let labels = images
+                        .iter()
+                        .map(|image| format!("[image: {}]", image.mime_type))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let text = if content.is_empty() {
+                        labels
+                    } else {
+                        format!("{content}\n{labels}")
+                    };
+                    self.push(LineKind::User, "YOU", text);
+                }
                 EntryPayload::Message(Message::Assistant(assistant)) => {
                     for block in &assistant.content {
                         match block {
@@ -394,6 +411,42 @@ impl App {
                         .find(|line| line.tool_id.as_ref() == Some(&result.tool_call_id))
                     {
                         line.text = result.content.clone();
+                        line.details = result.details.clone();
+                        line.rendered = None;
+                    }
+                }
+                EntryPayload::Message(Message::ToolResultWithImages { result, images }) => {
+                    let labels = images
+                        .iter()
+                        .map(|image| format!("[image: {}]", image.mime_type))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let text = if result.content.is_empty() {
+                        labels
+                    } else if labels.is_empty() {
+                        result.content.clone()
+                    } else {
+                        format!("{}\n{labels}", result.content)
+                    };
+                    if let Some(tool) = self
+                        .tool_states
+                        .iter_mut()
+                        .rev()
+                        .find(|tool| tool.id == result.tool_call_id)
+                    {
+                        tool.status = if result.is_error {
+                            ToolStatus::Failed
+                        } else {
+                            ToolStatus::Done
+                        };
+                    }
+                    if let Some(line) = self
+                        .lines
+                        .iter_mut()
+                        .rev()
+                        .find(|line| line.tool_id.as_ref() == Some(&result.tool_call_id))
+                    {
+                        line.text = text;
                         line.details = result.details.clone();
                         line.rendered = None;
                     }

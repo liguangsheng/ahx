@@ -1,5 +1,5 @@
 use super::*;
-use ahx_core::{ThinkingFormat, ThinkingSettings, ToolDefinition};
+use ahx_core::{ImageContent, ThinkingFormat, ThinkingSettings, ToolDefinition};
 use serde_json::json;
 
 fn config(model: &str) -> GoogleConfig {
@@ -19,6 +19,73 @@ fn config(model: &str) -> GoogleConfig {
             ..ThinkingSettings::default()
         },
     }
+}
+
+#[test]
+fn image_user_content_uses_google_inline_data() {
+    let messages = [ahx_core::Message::UserWithImages {
+        content: "inspect".into(),
+        images: vec![ImageContent {
+            mime_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        }],
+    }];
+    let request = CompletionRequest {
+        system_prompt: "",
+        messages: &messages,
+        tools: &[],
+        temperature: None,
+        thinking_level: ThinkingLevel::Off,
+        max_output_tokens: None,
+        session_id: None,
+    };
+    let body = body(&config("gemini-3-flash-preview"), &request).unwrap();
+    assert_eq!(body["contents"][0]["parts"][0], json!({"text":"inspect"}));
+    assert_eq!(
+        body["contents"][0]["parts"][1],
+        json!({"inlineData":{"mimeType":"image/png", "data":"aGVsbG8="}})
+    );
+}
+#[test]
+fn image_tool_result_is_attached_after_google_function_response() {
+    let messages = [ahx_core::Message::ToolResultWithImages {
+        result: ahx_core::ToolResultMessage {
+            tool_call_id: "call-image".into(),
+            tool_name: "read".into(),
+            content: "Read image file [image/png]".into(),
+            details: None,
+            is_error: false,
+        },
+        images: vec![ImageContent {
+            mime_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        }],
+    }];
+    let request = CompletionRequest {
+        system_prompt: "",
+        messages: &messages,
+        tools: &[],
+        temperature: None,
+        thinking_level: ThinkingLevel::Off,
+        max_output_tokens: None,
+        session_id: None,
+    };
+    let body = body(&config("gemini-3-flash-preview"), &request).unwrap();
+    assert_eq!(
+        body["contents"][0]["parts"][0]["functionResponse"]["name"],
+        "read"
+    );
+    assert_eq!(
+        body["contents"][0]["parts"][0]["functionResponse"]["response"]["output"],
+        "Read image file [image/png]"
+    );
+    assert_eq!(body["contents"][1]["role"], "user");
+    assert_eq!(
+        body["contents"][1]["parts"][1],
+        json!({
+            "inlineData":{"mimeType":"image/png", "data":"aGVsbG8="}
+        })
+    );
 }
 
 #[test]

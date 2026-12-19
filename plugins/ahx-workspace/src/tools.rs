@@ -422,13 +422,16 @@ async fn lock_file_mutation(
 fn list_output(result: ListResult) -> ToolOutput {
     ToolOutput {
         content: result.content,
+        images: Vec::new(),
         details: result.details,
     }
 }
 
 fn read_output(result: ReadResult) -> ToolOutput {
+    let images = result.image.into_iter().collect();
     ToolOutput {
         content: result.content,
+        images,
         details: result.truncation,
     }
 }
@@ -436,6 +439,7 @@ fn read_output(result: ReadResult) -> ToolOutput {
 fn search_output(result: SearchOutput) -> ToolOutput {
     ToolOutput {
         content: result.content,
+        images: Vec::new(),
         details: result.details,
     }
 }
@@ -443,6 +447,7 @@ fn search_output(result: SearchOutput) -> ToolOutput {
 fn edit_output(result: EditResult) -> ToolOutput {
     ToolOutput {
         content: result.content,
+        images: Vec::new(),
         details: Some(result.details),
     }
 }
@@ -450,6 +455,7 @@ fn edit_output(result: EditResult) -> ToolOutput {
 fn write_output(result: WriteResult) -> ToolOutput {
     ToolOutput {
         content: format!("Successfully wrote to {}", result.path),
+        images: Vec::new(),
         details: None,
     }
 }

@@ -40,4 +40,5 @@ tokio-util = { version = "0.7", features = ["rt"] }
 uuid = { version = "1", features = ["v4", "v7", "serde"] }
 regex = "1"
 dirs = "6"
+base64 = "0.22"
 tempfile = "3"

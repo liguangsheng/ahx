@@ -1,6 +1,6 @@
 use super::*;
 use ahx_core::{
-    AssistantMessage, ContentBlock, Message, ModelError, StopReason, ThinkingLevel,
+    AssistantMessage, ContentBlock, ImageContent, Message, ModelError, StopReason, ThinkingLevel,
     ThinkingSettings, ToolCall, ToolDefinition, ToolResultMessage, Usage, UserMessage,
 };
 use serde_json::{Value, json};
@@ -180,6 +180,55 @@ fn responses_developer_messages_match_pi_fixture() {
         let body = request::body(&config, &request).unwrap();
         assert_eq!(body["input"], case["expected"], "{}", case["name"]);
     }
+}
+
+#[test]
+fn image_user_content_uses_responses_input_image() {
+    let messages = [Message::UserWithImages {
+        content: "inspect".into(),
+        images: vec![ImageContent {
+            mime_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        }],
+    }];
+    let body = request::body(&config("http://127.0.0.1".into()), &request(&messages, &[])).unwrap();
+    assert_eq!(
+        body["input"][1]["content"][0],
+        json!({"type":"input_text", "text":"inspect"})
+    );
+    assert_eq!(
+        body["input"][1]["content"][1],
+        json!({"type":"input_image", "detail":"auto", "image_url":"data:image/png;base64,aGVsbG8="})
+    );
+}
+
+#[test]
+fn image_tool_result_is_forwarded_as_a_follow_up_input_image() {
+    let messages = [Message::ToolResultWithImages {
+        result: ToolResultMessage {
+            tool_call_id: "call_image|fc_image".into(),
+            tool_name: "read".into(),
+            content: "Read image file [image/png]".into(),
+            details: None,
+            is_error: false,
+        },
+        images: vec![ImageContent {
+            mime_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        }],
+    }];
+    let body = request::body(
+        &config("http://127.0.0.1/v1".into()),
+        &request(&messages, &[]),
+    )
+    .unwrap();
+    assert_eq!(body["input"][1]["type"], "function_call_output");
+    assert_eq!(body["input"][1]["call_id"], "call_image");
+    assert_eq!(body["input"][2]["role"], "user");
+    assert_eq!(
+        body["input"][2]["content"][1],
+        json!({"type":"input_image", "detail":"auto", "image_url":"data:image/png;base64,aGVsbG8="})
+    );
 }
 
 #[tokio::test]

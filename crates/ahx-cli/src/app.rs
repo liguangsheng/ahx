@@ -14,9 +14,9 @@ mod tree_tests;
 
 use crate::motion::Motion;
 use ahx_host::{
-    Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage, Message,
-    ModelCatalog, QueueSnapshot, SessionStore, SessionSummary, StopReason, ThinkingLevel,
-    TurnEndReason,
+    Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage,
+    ImageContent, Message, ModelCatalog, QueueSnapshot, SessionStore, SessionSummary, StopReason,
+    ThinkingLevel, TurnEndReason,
 };
 use ratatui_textarea::{TextArea, WrapMode};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
@@ -38,6 +38,12 @@ pub(crate) enum Outcome {
 pub(crate) const CANCELLED: &str = "cancelled";
 pub(crate) const FAILED: &str = "failed";
 const INPUT_HISTORY_LIMIT: usize = 100;
+
+#[derive(Debug)]
+pub(crate) struct InitialPrompt {
+    pub(crate) content: String,
+    pub(crate) images: Vec<ImageContent>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LineKind {
@@ -181,7 +187,7 @@ pub(crate) struct App {
     event_tx: mpsc::UnboundedSender<AgentEvent>,
     pub(crate) event_rx: mpsc::UnboundedReceiver<AgentEvent>,
     turn_task: Option<JoinHandle<()>>,
-    pending_prompts: VecDeque<String>,
+    pending_prompts: VecDeque<InitialPrompt>,
     cancel_token: Option<CancellationToken>,
     pub(crate) lines: Vec<UiLine>,
     pub(crate) tool_states: Vec<ToolState>,
@@ -318,7 +324,7 @@ impl App {
         }
     }
 
-    pub(crate) fn set_initial_prompts(&mut self, prompts: Vec<String>) {
+    pub(crate) fn set_initial_prompts(&mut self, prompts: Vec<InitialPrompt>) {
         self.pending_prompts.extend(prompts);
     }
 
@@ -332,7 +338,7 @@ impl App {
         let Some(prompt) = self.pending_prompts.pop_front() else {
             return false;
         };
-        self.start_turn(prompt);
+        self.start_turn_with_images(prompt.content, prompt.images);
         true
     }
 

@@ -52,6 +52,7 @@ impl Tool for QueueTool {
         }
         Ok(ToolOutput {
             content: "gate released".into(),
+            images: Vec::new(),
             details: None,
         })
     }

@@ -196,6 +196,8 @@ pub(crate) struct ModelSettings {
     pub(crate) temperature: Option<f32>,
     pub(crate) context_window: Option<u64>,
     pub(crate) max_tokens: Option<u64>,
+    /// Accepted input modalities, for example ["text", "image"] (same convention as Pi models.json).
+    pub(crate) input: Vec<String>,
     pub(crate) reasoning: bool,
     pub(crate) thinking_level_map: Option<BTreeMap<String, ThinkingMapValue>>,
     #[serde(deserialize_with = "deserialize_headers")]
@@ -234,6 +236,7 @@ pub(crate) struct Config {
     pub(crate) timeout_seconds: u64,
     pub(crate) context_window: u64,
     pub(crate) max_tokens: u64,
+    pub(crate) supports_images: bool,
     pub(crate) project_trust: DefaultTrust,
     pub(crate) temperature: Option<f32>,
     pub(crate) thinking_level: ThinkingLevel,
@@ -381,6 +384,10 @@ impl Settings {
             .context_window
             .unwrap_or(DEFAULT_CONTEXT_WINDOW);
         let max_tokens = model_settings.max_tokens.unwrap_or(16_384);
+        let supports_images = model_settings
+            .input
+            .iter()
+            .any(|modality| modality == "image");
         let configured_thinking_level = self
             .default_thinking_level
             .as_deref()
@@ -438,6 +445,7 @@ impl Settings {
             timeout_seconds,
             context_window,
             max_tokens,
+            supports_images,
             project_trust: self.default_project_trust.unwrap_or_default(),
             temperature,
             thinking_level,
@@ -724,6 +732,27 @@ mod tests {
         assert!(config.headers.is_empty());
     }
 
+    #[test]
+    fn model_input_modalities_gate_image_support() {
+        let settings: Settings = serde_json::from_str(
+            r#"{"providers":{"mock":{"api":"openai-completions","baseUrl":"http://localhost/v1","models":{"text":{"model":"text-model","input":["text"]},"vision":{"model":"vision-model","input":["text","image"]}}}}}"#,
+        )
+        .unwrap();
+        let text = settings
+            .resolve(Overrides {
+                model: Some("mock/text".into()),
+                ..Overrides::default()
+            })
+            .unwrap();
+        let vision = settings
+            .resolve(Overrides {
+                model: Some("mock/vision".into()),
+                ..Overrides::default()
+            })
+            .unwrap();
+        assert!(!text.supports_images);
+        assert!(vision.supports_images);
+    }
     #[test]
     fn shell_settings_expand_tilde_and_keep_command_prefix() {
         let settings: Settings = serde_json::from_str(

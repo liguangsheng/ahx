@@ -1,6 +1,6 @@
 use super::{context_color, draw, format_elapsed, format_tokens, theme::*};
 use crate::{app::App, test_support};
-use ahx_core::{Entry, EntryPayload, ToolOutput, UserMessage};
+use ahx_core::{Entry, EntryPayload, ImageContent, ToolOutput, UserMessage};
 use ahx_host::{
     AgentEvent, AssistantMessage, ContentBlock, ContextUsage, Message, SessionStore,
     SessionSummary, StopReason, ToolResultMessage, TurnEndReason, Usage,
@@ -339,6 +339,40 @@ async fn compaction_events_hold_the_busy_state_until_settlement() {
 }
 
 #[test]
+fn composer_shows_compaction_status_between_spinner_and_elapsed() {
+    let mut app = test_support::app();
+    app.turn_started = Some(std::time::Duration::from_secs(1));
+    app.motion.now = std::time::Duration::from_secs(3);
+    app.apply_event(AgentEvent::CompactionStarted {
+        reason: ahx_core::CompactionReason::Manual,
+    });
+
+    assert!(app.compacting);
+    assert!(app.busy);
+    let output = render(&mut app, 120, 36);
+    let status_line = output
+        .lines()
+        .find(|line| squash(line).contains("压缩中"))
+        .unwrap_or_else(|| panic!("{output}"));
+    let status_line = squash(status_line);
+    let spinner = status_line.find('●').unwrap();
+    let status = status_line.find("压缩中").unwrap();
+    let elapsed = status_line.find("2.0s").unwrap();
+    assert!(spinner < status && status < elapsed, "{status_line}");
+
+    app.apply_event(AgentEvent::CompactionFinished {
+        reason: ahx_core::CompactionReason::Manual,
+        result: None,
+        aborted: true,
+        will_retry: false,
+        error_message: None,
+        entries: Vec::new(),
+    });
+    let output = render(&mut app, 120, 36);
+    assert!(!squash(&output).contains("压缩中"), "{output}");
+}
+
+#[test]
 fn queue_panel_shows_both_modes_above_the_editor() {
     let mut app = test_support::app();
     app.queued_messages = ahx_host::QueueSnapshot {
@@ -581,6 +615,7 @@ fn running_tool_card_shows_only_the_latest_progress_tail() {
         call_id: "progress-call".into(),
         partial_result: ToolOutput {
             content: "discarded\nline two\nline three\nline four\nline five\nline six".into(),
+            images: Vec::new(),
             details: None,
         },
     });
@@ -594,6 +629,7 @@ fn running_tool_card_shows_only_the_latest_progress_tail() {
         call_id: "progress-call".into(),
         partial_result: ToolOutput {
             content: "latest output".into(),
+            images: Vec::new(),
             details: None,
         },
     });
@@ -777,6 +813,25 @@ fn bash_tool_card_shows_exit_code_and_write_card_shows_size() {
         output.contains("abcde"),
         "write preview should retain a compact content sample"
     );
+}
+
+#[test]
+fn image_attachments_are_visible_without_rendering_base64() {
+    let mut app = test_support::app();
+    app.apply_event(AgentEvent::MessageAdded {
+        message: Message::UserWithImages {
+            content: "Describe this".into(),
+            images: vec![ImageContent {
+                mime_type: "image/png".into(),
+                data: "private-base64-payload".into(),
+            }],
+        },
+    });
+
+    let output = render(&mut app, 100, 24);
+    assert!(output.contains("Describe this"), "{output}");
+    assert!(output.contains("[image: image/png]"), "{output}");
+    assert!(!output.contains("private-base64-payload"), "{output}");
 }
 
 #[test]

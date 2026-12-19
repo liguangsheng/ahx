@@ -565,6 +565,18 @@ fn message_value(message: &Message, timestamp_ms: u64) -> Value {
         Message::User(user) => {
             json!({"role":"user", "content":user.content, "timestamp":timestamp_ms})
         }
+        Message::UserWithImages { content, images } => {
+            let mut blocks = Vec::new();
+            if !content.is_empty() {
+                blocks.push(json!({"type":"text", "text":content, "timestamp":timestamp_ms}));
+            }
+            blocks.extend(images.iter().map(|image| {
+                json!({
+                    "type":"image", "data":image.data, "mimeType":image.mime_type
+                })
+            }));
+            json!({"role":"user", "content":blocks, "timestamp":timestamp_ms})
+        }
         Message::Assistant(assistant) => {
             let content: Vec<Value> = assistant
                 .content
@@ -634,6 +646,21 @@ fn message_value(message: &Message, timestamp_ms: u64) -> Value {
                 value["details"] = details.clone();
             }
             value
+        }
+        Message::ToolResultWithImages { result, images } => {
+            let mut content = vec![json!({
+                "type":"text", "text":result.content, "timestamp":timestamp_ms
+            })];
+            content.extend(images.iter().map(|image| {
+                json!({
+                    "type":"image", "data":image.data, "mimeType":image.mime_type
+                })
+            }));
+            json!({
+                "role":"toolResult", "toolCallId":result.tool_call_id, "toolName":result.tool_name,
+                "content":content, "isError":result.is_error, "timestamp":timestamp_ms,
+                "details":result.details
+            })
         }
         Message::BashExecution(bash) => json!({
             "role":"bashExecution", "command":bash.command, "output":bash.output,
@@ -751,6 +778,21 @@ fn parse_entry(value: &Value) -> Option<Entry> {
     })
 }
 
+fn image_blocks(value: &Value) -> Vec<ahx_core::ImageContent> {
+    value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "image")
+        .filter_map(|block| {
+            Some(ahx_core::ImageContent {
+                mime_type: block.get("mimeType")?.as_str()?.to_owned(),
+                data: block.get("data")?.as_str()?.to_owned(),
+            })
+        })
+        .collect()
+}
+
 fn text_content(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
@@ -771,9 +813,18 @@ fn parse_message(value: &Value) -> Option<Message> {
         "system" => Message::System(ahx_core::SystemMessage {
             content: text_content(content),
         }),
-        "user" => Message::User(ahx_core::UserMessage {
-            content: text_content(content),
-        }),
+        "user" => {
+            let text = text_content(content);
+            let images = image_blocks(content);
+            if images.is_empty() {
+                Message::User(ahx_core::UserMessage { content: text })
+            } else {
+                Message::UserWithImages {
+                    content: text,
+                    images,
+                }
+            }
+        }
         "assistant" => {
             let blocks = content.as_array().cloned().unwrap_or_default();
             let content = blocks
@@ -843,16 +894,27 @@ fn parse_message(value: &Value) -> Option<Message> {
                     .map(str::to_owned),
             })
         }
-        "toolResult" => Message::ToolResult(ahx_core::ToolResultMessage {
-            tool_call_id: value.get("toolCallId")?.as_str()?.to_owned(),
-            tool_name: value.get("toolName")?.as_str()?.to_owned(),
-            content: text_content(content),
-            details: value.get("details").cloned(),
-            is_error: value
-                .get("isError")
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-        }),
+        "toolResult" => {
+            let result = ahx_core::ToolResultMessage {
+                tool_call_id: value.get("toolCallId")?.as_str()?.to_owned(),
+                tool_name: value.get("toolName")?.as_str()?.to_owned(),
+                content: text_content(content),
+                details: value
+                    .get("details")
+                    .filter(|details| !details.is_null())
+                    .cloned(),
+                is_error: value
+                    .get("isError")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+            };
+            let images = image_blocks(content);
+            if images.is_empty() {
+                Message::ToolResult(result)
+            } else {
+                Message::ToolResultWithImages { result, images }
+            }
+        }
         "bashExecution" => Message::BashExecution(ahx_core::BashExecutionMessage {
             command: value.get("command")?.as_str()?.to_owned(),
             output: value.get("output")?.as_str()?.to_owned(),
@@ -986,6 +1048,33 @@ mod tests {
         }
     }
 
+    #[test]
+    fn image_messages_round_trip_in_session_entries() {
+        let image = ahx_core::ImageContent {
+            mime_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        };
+        for message in [
+            Message::UserWithImages {
+                content: "inspect this".into(),
+                images: vec![image.clone()],
+            },
+            Message::ToolResultWithImages {
+                result: ahx_core::ToolResultMessage {
+                    tool_call_id: "call-image".into(),
+                    tool_name: "read".into(),
+                    content: "Read image file [image/png]".into(),
+                    details: None,
+                    is_error: false,
+                },
+                images: vec![image.clone()],
+            },
+        ] {
+            let original = entry("c0ffee01", None, EntryPayload::Message(message));
+            let decoded = parse_entry(&entry_value(&original)).unwrap();
+            assert_eq!(decoded, original);
+        }
+    }
     #[test]
     fn turn_status_entries_round_trip_as_ui_metadata() {
         let payload = EntryPayload::TurnStatus {

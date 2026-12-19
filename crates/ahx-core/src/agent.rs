@@ -30,6 +30,7 @@ fn normalize_session_name(name: String) -> String {
 
 type EntrySink = Box<dyn Fn(&Entry) + Send + Sync>;
 type SystemPromptRenderer = Box<dyn Fn(&dyn Model) -> String + Send + Sync>;
+type ToolExecution = Option<(ToolResultMessage, Vec<crate::ImageContent>, u128)>;
 
 const TOOL_CANCEL_GRACE: Duration = Duration::from_secs(5);
 
@@ -637,8 +638,14 @@ impl Agent {
         };
         self.emit_queue_update(&mut emit);
         Some(
-            self.run_prompt(&input, skip_initial_steering, cancellation, emit)
-                .await,
+            self.run_prompt(
+                &input,
+                Vec::new(),
+                skip_initial_steering,
+                cancellation,
+                emit,
+            )
+            .await,
         )
     }
 
@@ -649,12 +656,25 @@ impl Agent {
         cancellation: CancellationToken,
         emit: impl FnMut(AgentEvent) + Send,
     ) -> TurnResult {
-        self.run_prompt(input, false, cancellation, emit).await
+        self.run_turn_with_images(input, Vec::new(), cancellation, emit)
+            .await
+    }
+
+    pub async fn run_turn_with_images(
+        &mut self,
+        input: &str,
+        images: Vec<crate::ImageContent>,
+        cancellation: CancellationToken,
+        emit: impl FnMut(AgentEvent) + Send,
+    ) -> TurnResult {
+        self.run_prompt(input, images, false, cancellation, emit)
+            .await
     }
 
     async fn run_prompt(
         &mut self,
         input: &str,
+        images: Vec<crate::ImageContent>,
         mut skip_initial_steering: bool,
         cancellation: CancellationToken,
         mut emit: impl FnMut(AgentEvent) + Send,
@@ -691,12 +711,30 @@ impl Agent {
         }
         let mut overflow_recovery_attempted = false;
         emit(AgentEvent::RunStarted);
-        self.append_message(
+        let user_message = if images.is_empty() {
             Message::User(UserMessage {
                 content: input.to_owned(),
-            }),
-            &mut emit,
-        );
+            })
+        } else {
+            Message::UserWithImages {
+                content: input.to_owned(),
+                images,
+            }
+        };
+        self.append_message(user_message, &mut emit);
+        if let Some(message) = self.image_input_error() {
+            self.append_message(
+                Message::Assistant(error_assistant(Vec::new(), message.clone())),
+                &mut emit,
+            );
+            return finish_run(
+                String::new(),
+                Usage::default(),
+                0,
+                TurnEndReason::Error { message },
+                &mut emit,
+            );
+        }
 
         'agent_run: loop {
             let mut usage = Usage::default();
@@ -1183,10 +1221,15 @@ impl Agent {
                     cancellation.is_cancelled() || tool_results.iter().any(Option::is_none);
                 for (call, result) in calls.iter().zip(tool_results) {
                     match result {
-                        Some((result, duration_ms)) => {
-                            self.append_message(Message::ToolResult(result.clone()), &mut emit);
+                        Some((result, images, duration_ms)) => {
+                            let message = if images.is_empty() {
+                                Message::ToolResult(result)
+                            } else {
+                                Message::ToolResultWithImages { result, images }
+                            };
+                            self.append_message(message, &mut emit);
                             emit(AgentEvent::ToolCallFinished {
-                                call_id: result.tool_call_id,
+                                call_id: call.id.clone(),
                                 duration_ms,
                                 cancelled: false,
                             });
@@ -1206,6 +1249,19 @@ impl Agent {
                         usage,
                         round + 1,
                         TurnEndReason::Interrupted,
+                        &mut emit,
+                    );
+                }
+                if let Some(message) = self.image_input_error() {
+                    self.append_message(
+                        Message::Assistant(error_assistant(Vec::new(), message.clone())),
+                        &mut emit,
+                    );
+                    return finish_run(
+                        text,
+                        usage,
+                        round + 1,
+                        TurnEndReason::Error { message },
                         &mut emit,
                     );
                 }
@@ -1229,6 +1285,27 @@ impl Agent {
         }
     }
 
+    fn image_input_error(&self) -> Option<String> {
+        let active = self.active_entries();
+        let has_images = crate::context::projected_entries(&active)
+            .into_iter()
+            .flat_map(|(_, messages)| messages)
+            .any(|message| {
+                matches!(
+                    message,
+                    Message::UserWithImages { images, .. }
+                        | Message::ToolResultWithImages { images, .. }
+                        if !images.is_empty()
+                )
+            });
+        (has_images && !self.model.supports_images()).then(|| {
+            format!(
+                "model '{}' is not configured to accept images; add `\"image\"` to this model's input modalities",
+                self.model.name()
+            )
+        })
+    }
+
     fn append_message(&mut self, mut message: Message, emit: &mut impl FnMut(AgentEvent)) {
         self.stamp_message_metadata(&mut message);
         self.push_entry(EntryPayload::Message(message.clone()));
@@ -1245,7 +1322,7 @@ impl Agent {
         calls: &[ToolCall],
         cancellation: &CancellationToken,
         emit: &mut impl FnMut(AgentEvent),
-    ) -> Vec<Option<(ToolResultMessage, u128)>> {
+    ) -> Vec<ToolExecution> {
         for call in calls {
             emit(AgentEvent::ToolCallStarted {
                 call_id: call.id.clone(),
@@ -1270,7 +1347,7 @@ impl Agent {
         }
         drop(event_tx);
 
-        let mut results: Vec<Option<Option<(ToolResultMessage, u128)>>> =
+        let mut results: Vec<Option<ToolExecution>> =
             std::iter::repeat_with(|| None).take(calls.len()).collect();
         while !executions.is_empty() {
             tokio::select! {
@@ -1291,7 +1368,7 @@ impl Agent {
         call: &ToolCall,
         cancellation: &CancellationToken,
         emit: &mut impl FnMut(AgentEvent),
-    ) -> Option<(ToolResultMessage, u128)> {
+    ) -> ToolExecution {
         let started = Instant::now();
         let (progress_tx, mut progress_rx) = mpsc::unbounded_channel();
         let mut queue_updates = self.queue.subscribe();
@@ -1350,23 +1427,29 @@ impl Agent {
                 }
             }
         }?;
-        let result = match response {
-            Ok(output) => ToolResultMessage {
-                tool_call_id: call.id.clone(),
-                tool_name: call.name.clone(),
-                content: output.content,
-                details: output.details,
-                is_error: false,
-            },
-            Err(error) => ToolResultMessage {
-                tool_call_id: call.id.clone(),
-                tool_name: call.name.clone(),
-                content: error.to_string(),
-                details: None,
-                is_error: true,
-            },
+        let (result, images) = match response {
+            Ok(output) => (
+                ToolResultMessage {
+                    tool_call_id: call.id.clone(),
+                    tool_name: call.name.clone(),
+                    content: output.content,
+                    details: output.details,
+                    is_error: false,
+                },
+                output.images,
+            ),
+            Err(error) => (
+                ToolResultMessage {
+                    tool_call_id: call.id.clone(),
+                    tool_name: call.name.clone(),
+                    content: error.to_string(),
+                    details: None,
+                    is_error: true,
+                },
+                Vec::new(),
+            ),
         };
-        Some((result, started.elapsed().as_millis()))
+        Some((result, images, started.elapsed().as_millis()))
     }
 
     fn reject_tool_call(

@@ -1,6 +1,6 @@
 use crate::{
-    AgentEvent, AssistantMessage, ContentBlock, Message, SessionId, StopReason, ToolResultMessage,
-    TurnEndReason, Usage,
+    AgentEvent, AssistantMessage, ContentBlock, ImageContent, Message, SessionId, StopReason,
+    ToolResultMessage, TurnEndReason, Usage,
 };
 use ahx_core::ToolCall;
 use serde_json::{Map, Value, json};
@@ -12,7 +12,7 @@ pub struct JsonEventEncoder {
     assistant_content_index: usize,
     last_delta_was_thinking: Option<bool>,
     tool_calls: HashMap<String, ToolCall>,
-    tool_results: HashMap<String, ToolResultMessage>,
+    tool_results: HashMap<String, (ToolResultMessage, Vec<ImageContent>)>,
 }
 
 /// 会话 header：文件首行与 JSON 模式首条记录共用同一个值。
@@ -48,6 +48,9 @@ pub fn agent_end(reason: &TurnEndReason) -> Value {
 pub fn message_value(message: &Message) -> Value {
     match message {
         Message::User(user) => json!({"role": "user", "content": user.content}),
+        Message::UserWithImages { content, images } => json!({
+            "role":"user", "content":image_content_value(content, images)
+        }),
         Message::CompactionSummary {
             summary,
             tokens_before,
@@ -56,6 +59,9 @@ pub fn message_value(message: &Message) -> Value {
         }),
         Message::Assistant(assistant) => assistant_value(assistant),
         Message::ToolResult(result) => tool_result_value(result),
+        Message::ToolResultWithImages { result, images } => {
+            tool_result_value_with_images(result, images)
+        }
         Message::System(system) => json!({"role": "system", "content": system.content}),
         Message::BashExecution(bash) => json!({
             "role": "bashExecution",
@@ -143,9 +149,18 @@ impl JsonEventEncoder {
                 }
                 events.push(json!({"type": "message_end", "message": value}));
                 self.assistant_open = false;
-                if let Message::ToolResult(result) = message {
-                    self.tool_results
-                        .insert(result.tool_call_id.clone(), result.clone());
+                match message {
+                    Message::ToolResult(result) => {
+                        self.tool_results
+                            .insert(result.tool_call_id.clone(), (result.clone(), Vec::new()));
+                    }
+                    Message::ToolResultWithImages { result, images } => {
+                        self.tool_results.insert(
+                            result.tool_call_id.clone(),
+                            (result.clone(), images.clone()),
+                        );
+                    }
+                    _ => {}
                 }
                 if let Message::Assistant(assistant) = message {
                     for call in assistant.tool_calls() {
@@ -208,8 +223,8 @@ impl JsonEventEncoder {
                     "type": "tool_execution_end",
                     "toolCallId": call_id,
                     "toolName": call.name,
-                    "result": tool_result_body(&result),
-                    "isError": result.is_error,
+                    "result": tool_result_body(&result.0, &result.1),
+                    "isError": result.0.is_error,
                     "durationMs": (*duration_ms).min(u64::MAX as u128) as u64
                 })]
             }
@@ -353,20 +368,37 @@ fn assistant_value(message: &AssistantMessage) -> Value {
     Value::Object(object)
 }
 
+fn image_content_value(text: &str, images: &[ImageContent]) -> Vec<Value> {
+    let mut content = Vec::new();
+    if !text.is_empty() {
+        content.push(json!({"type":"text", "text":text}));
+    }
+    content.extend(images.iter().map(|image| {
+        json!({
+            "type":"image", "data":image.data, "mimeType":image.mime_type
+        })
+    }));
+    content
+}
+
 fn tool_result_value(result: &ToolResultMessage) -> Value {
+    tool_result_value_with_images(result, &[])
+}
+
+fn tool_result_value_with_images(result: &ToolResultMessage, images: &[ImageContent]) -> Value {
     json!({
         "role": "toolResult",
         "toolCallId": result.tool_call_id,
         "toolName": result.tool_name,
-        "content": [{"type": "text", "text": result.content}],
+        "content": image_content_value(&result.content, images),
         "details": result.details,
         "isError": result.is_error
     })
 }
 
-fn tool_result_body(result: &ToolResultMessage) -> Value {
+fn tool_result_body(result: &ToolResultMessage, images: &[ImageContent]) -> Value {
     json!({
-        "content": [{"type": "text", "text": result.content}],
+        "content": image_content_value(&result.content, images),
         "details": result.details
     })
 }
@@ -394,7 +426,7 @@ fn stop_reason(reason: StopReason) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ahx_core::{ToolCall, ToolOutput};
+    use ahx_core::{ImageContent, ToolCall, ToolOutput};
     use serde_json::json;
 
     #[test]
@@ -446,6 +478,42 @@ mod tests {
         assert_eq!(header["id"], SessionId::nil().to_string());
         assert_eq!(header["cwd"], "/work");
         assert!(header["timestamp"].as_str().unwrap().ends_with('Z'));
+    }
+
+    #[test]
+    fn image_messages_keep_attachment_data_in_json_events() {
+        let image = ImageContent {
+            mime_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        };
+        let user = Message::UserWithImages {
+            content: "inspect".into(),
+            images: vec![image.clone()],
+        };
+        assert_eq!(
+            message_value(&user),
+            json!({
+                "role":"user",
+                "content":[
+                    {"type":"text", "text":"inspect"},
+                    {"type":"image", "data":"aGVsbG8=", "mimeType":"image/png"}
+                ]
+            })
+        );
+        let result = Message::ToolResultWithImages {
+            result: ToolResultMessage {
+                tool_call_id: "call-image".into(),
+                tool_name: "read".into(),
+                content: "Read image file [image/png]".into(),
+                details: None,
+                is_error: false,
+            },
+            images: vec![image],
+        };
+        let event =
+            JsonEventEncoder::default().event(&AgentEvent::MessageAdded { message: result });
+        assert_eq!(event[0]["message"]["content"][1]["type"], "image");
+        assert_eq!(event[0]["message"]["content"][1]["data"], "aGVsbG8=");
     }
 
     #[test]
@@ -627,6 +695,7 @@ mod tests {
             call_id: call.id.clone(),
             partial_result: ToolOutput {
                 content: "partial output".into(),
+                images: Vec::new(),
                 details: Some(json!({"line": 1})),
             },
         }));
@@ -634,6 +703,7 @@ mod tests {
             call_id: call.id.clone(),
             partial_result: ToolOutput {
                 content: "more output".into(),
+                images: Vec::new(),
                 details: None,
             },
         }));

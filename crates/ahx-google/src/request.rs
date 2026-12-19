@@ -81,6 +81,67 @@ pub(super) fn body(
     Ok(Value::Object(body))
 }
 
+fn push_google_tool_result(
+    contents: &mut Vec<Value>,
+    result: &ahx_core::ToolResultMessage,
+    images: &[ahx_core::ImageContent],
+    needs_call_id: bool,
+    call_ids: &HashMap<String, String>,
+    model: &str,
+    pending_images: &mut Vec<Value>,
+) {
+    let response = if result.is_error {
+        json!({"error":result.content})
+    } else {
+        json!({"output":result.content})
+    };
+    let mut function_response = json!({
+        "name":result.tool_name,
+        "response":response
+    });
+    if needs_call_id {
+        function_response["id"] = json!(
+            call_ids
+                .get(&result.tool_call_id)
+                .cloned()
+                .unwrap_or_else(|| normalize_tool_call_id(&result.tool_call_id, model))
+        );
+    }
+    let part = json!({"functionResponse":function_response});
+    let merged = if let Some(last) = contents.last_mut() {
+        if last["role"] == "user"
+            && let Some(parts) = last["parts"].as_array_mut()
+            && parts
+                .iter()
+                .any(|part| part.get("functionResponse").is_some())
+        {
+            parts.push(part.clone());
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if !merged {
+        contents.push(json!({"role":"user", "parts":[part]}));
+    }
+    pending_images.extend(
+        images
+            .iter()
+            .map(|image| json!({"inlineData":{"mimeType":image.mime_type, "data":image.data}})),
+    );
+}
+
+fn push_google_tool_images(contents: &mut Vec<Value>, images: &mut Vec<Value>) {
+    if images.is_empty() {
+        return;
+    }
+    let mut parts = vec![json!({"text":"Attached image(s) from tool result:"})];
+    parts.append(images);
+    contents.push(json!({"role":"user", "parts":parts}));
+}
+
 fn convert_messages(
     config: &GoogleConfig,
     messages: &[Message],
@@ -88,11 +149,31 @@ fn convert_messages(
 ) -> Vec<Value> {
     let mut contents = Vec::new();
     let needs_call_id = requires_tool_call_id(&config.model);
+    let mut pending_tool_images = Vec::new();
     for message in messages {
+        if !matches!(
+            message,
+            Message::ToolResult(_) | Message::ToolResultWithImages { .. }
+        ) && !pending_tool_images.is_empty()
+        {
+            push_google_tool_images(&mut contents, &mut pending_tool_images);
+        }
         match message {
             Message::User(user) => contents.push(json!({
                 "role":"user", "parts":[{"text":user.content}]
             })),
+            Message::UserWithImages { content, images } => {
+                let mut parts = Vec::new();
+                if !content.is_empty() {
+                    parts.push(json!({"text":content}));
+                }
+                parts.extend(images.iter().map(|image| {
+                    json!({
+                        "inlineData":{"mimeType":image.mime_type, "data":image.data}
+                    })
+                }));
+                contents.push(json!({"role":"user", "parts":parts}));
+            }
             Message::Assistant(assistant) => {
                 let same_model = assistant.provider.as_deref() == Some(&config.provider)
                     && assistant.model.as_deref() == Some(&config.model);
@@ -165,45 +246,26 @@ fn convert_messages(
                 }
             }
             Message::ToolResult(result) => {
-                let response = if result.is_error {
-                    json!({"error":result.content})
-                } else {
-                    json!({"output":result.content})
-                };
-                let mut function_response = json!({
-                    "name":result.tool_name,
-                    "response":response
-                });
-                if needs_call_id {
-                    function_response["id"] = json!(
-                        call_ids
-                            .get(&result.tool_call_id)
-                            .cloned()
-                            .unwrap_or_else(|| normalize_tool_call_id(
-                                &result.tool_call_id,
-                                &config.model
-                            ))
-                    );
-                }
-                let part = json!({"functionResponse":function_response});
-                let merged = if let Some(last) = contents.last_mut() {
-                    if last["role"] == "user"
-                        && let Some(parts) = last["parts"].as_array_mut()
-                        && parts
-                            .iter()
-                            .any(|part| part.get("functionResponse").is_some())
-                    {
-                        parts.push(part.clone());
-                        true
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                };
-                if !merged {
-                    contents.push(json!({"role":"user", "parts":[part]}));
-                }
+                push_google_tool_result(
+                    &mut contents,
+                    result,
+                    &[],
+                    needs_call_id,
+                    call_ids,
+                    &config.model,
+                    &mut pending_tool_images,
+                );
+            }
+            Message::ToolResultWithImages { result, images } => {
+                push_google_tool_result(
+                    &mut contents,
+                    result,
+                    images,
+                    needs_call_id,
+                    call_ids,
+                    &config.model,
+                    &mut pending_tool_images,
+                );
             }
             Message::System(_) => {}
             Message::BashExecution(bash) => contents.push(json!({
@@ -213,6 +275,9 @@ fn convert_messages(
                 "role":"user", "parts":[{"text":ahx_core::compaction_summary_text(summary)}]
             })),
         }
+    }
+    if !pending_tool_images.is_empty() {
+        push_google_tool_images(&mut contents, &mut pending_tool_images);
     }
     contents
 }

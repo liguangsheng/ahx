@@ -189,7 +189,16 @@ provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示
 
 `defaultThinkingLevel` 默认是 `medium`。`--thinking <level>` 为本次运行选择档位，非法值会报错；模型不支持所选档位时，AHX 收敛到最近的受支持档位并提示。交互界面可输入 `/thinking` 打开档位选择，或用 `/thinking high` 直接切换；`Shift+Tab` 在当前模型支持的档位间循环。模型级 `reasoning` 默认 `false`；`thinkingLevelMap` 接受字符串或 `false`（隐藏档位）。未配置的 `off` 到 `high` 使用同名值，`xhigh`、`max` 只有显式映射字符串后才可选。provider 和模型都可设 `compat`，模型级覆盖 provider 级；目前支持 `thinkingFormat: "openai"`（默认）与 `"zai"`、`supportsReasoningEffort`（默认 `true`）及 `requiresReasoningContentOnAssistantMessages`（默认 `false`）。其他 thinking 格式的模型仍列在 `/model` 中，但标为不可用。
 
-`contextWindow` 是模型级元数据，省略时为 `128000`；不会作为 `maxTokens` 发给服务端。空闲顶栏显示上下文占用，例如 `12k/128k (9.4%)`；数字缩写与百分比格式对齐 Pi，超过 70% 用琥珀色，超过 90% 用红色。占用从日志末尾查找最近一条有效 assistant 用量：优先 `total_tokens`，为 0 时用输入加输出；之后的日志消息按字符数除以 4 向上估算。没有有效用量时估算全部日志；错误和中断回复不提供用量，但其内容仍参与估算。启动时和 `/clear` 后显示零占用。切换模型会更新窗口并保留占用。当前不执行上下文压缩或显示费用。
+`contextWindow` 是模型级元数据，省略时为 `128000`；不会作为 `maxTokens` 发给服务端。`input` 是模型接受的输入模态；默认没有 image 能力，视觉模型需显式设置 `"input": ["text", "image"]`，否则 AHX 会在本地拒绝图片请求，避免把图像发给不支持的端点。例如，在模型条目中添加：
+
+```json
+"vision-model": {
+  "model": "vendor/vision-model",
+  "input": ["text", "image"]
+}
+```
+
+空闲顶栏显示上下文占用，例如 `12k/128k (9.4%)`；数字缩写与百分比格式对齐 Pi，超过 70% 用琥珀色，超过 90% 用红色。占用从日志末尾查找最近一条有效 assistant 用量：优先 `total_tokens`，为 0 时用输入加输出；之后的日志消息按字符数除以 4 向上估算。没有有效用量时估算全部日志；错误和中断回复不提供用量，但其内容仍参与估算。启动时和 `/new` 后显示零占用。切换模型会更新窗口并保留占用。图片估算按每张 1200 token 计；当前不做自动缩放或生成费用估算。
 
 `openai` 格式在启用 reasoning effort 时发送映射值作为 `reasoning_effort`；`off` 仅在映射了值时发送，例如 `"none"`。`zai` 格式发送 `thinking = {type = "enabled", clear_thinking = false}` 或 `{type = "disabled"}`，并在支持时一并发送 `reasoning_effort`。不支持 reasoning 的模型不会发送推理参数。历史 assistant 的 thinking 块不会回放给 completions；若兼容项要求且推理已启用，回放消息会补空 `reasoning_content`。
 
@@ -340,6 +349,9 @@ printf '请关注错误处理' | ahx --print "审查这次改动"
 # 多条消息按顺序运行，共用同一段历史
 ahx --print "先读取 README" "再总结重点"
 
+# 把文本文件和图片附加到首条消息（图片作为 base64 附件）
+ahx --print @README.md @screenshot.png "总结这些内容"
+
 # JSONL：stdout 只包含协议事件，诊断写到 stderr
 ahx --mode json "检查工具调用" > events.jsonl
 ```
@@ -374,7 +386,7 @@ plugins/ahx-shell      bash 工具
 
 工作区路径仅作为相对路径的解析基准；文件工具使用普通文件系统，绝对路径和 `~/` 路径也可用。它不构成访问隔离边界。
 
-`read` 的参数和输出与 Pi 对齐：`offset` 从 1 起，`limit` 按行选择；默认最多 2000 行或 50KB，超限时只返回完整行并在文本末尾给出续读 offset，截断信息放在 `details.truncation`。图片文件返回明确的不支持错误。
+`read` 的参数和输出与 Pi 对齐：`offset` 从 1 起，`limit` 按行选择；默认最多 2000 行或 50KB，超限时只返回完整行并在文本末尾给出续读 offset，截断信息放在 `details.truncation`。PNG、JPEG、GIF 和 WebP 图片会作为 base64 图片附件传给支持视觉的模型；其他图片格式返回明确错误。
 
 `edit` 同 Pi：`edits` 里每段 `oldText` 在原文中恰好出现一次且互不重叠，精确匹配失败时按 Pi 的规则宽松匹配；保留 BOM 与未触碰行的换行风格，成功文本为 `Successfully replaced N block(s) in <path>.`，`details` 带 `diff`、`patch` 与 `firstChangedLine`，`Ctrl-O` 展开卡片时按行上色。
 

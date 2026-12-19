@@ -1,4 +1,4 @@
-use crate::types::{ToolContext, ToolDefinition};
+use crate::types::{ImageContent, ToolContext, ToolDefinition};
 use async_trait::async_trait;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -34,6 +34,8 @@ pub struct ToolPrompt {
 pub struct ToolOutput {
     /// 作为 tool 消息原样交给模型，并显示在展开的工具卡片中。
     pub content: String,
+    /// 图片附件；由支持视觉的 provider 编码后发给模型。
+    pub images: Vec<ImageContent>,
     /// 可选结构化数据，随工具结果保存在会话中；adapter 不将它发给模型。
     pub details: Option<Value>,
 }

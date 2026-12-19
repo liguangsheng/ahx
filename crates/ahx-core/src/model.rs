@@ -114,6 +114,10 @@ pub trait Model: Send + Sync {
         None
     }
 
+    fn supports_images(&self) -> bool {
+        false
+    }
+
     fn adapter_identity(&self) -> AdapterIdentity {
         AdapterIdentity {
             api: self.api().map(str::to_owned),

@@ -242,10 +242,92 @@ mod entry_tests {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct ImageContent {
+    pub mime_type: String,
+    pub data: String,
+}
+
+impl ImageContent {
+    pub const MAX_INPUT_BYTES: usize = 3_500_000;
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Option<Self>, String> {
+        let mime_type = if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            Some("image/jpeg")
+        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Some("image/png")
+        } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+            Some("image/gif")
+        } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+            Some("image/webp")
+        } else if bytes.starts_with(b"BM") {
+            return Err("BMP images are not supported yet; use PNG, JPEG, GIF, or WebP".into());
+        } else {
+            None
+        };
+        let Some(mime_type) = mime_type else {
+            return Ok(None);
+        };
+        if bytes.len() > Self::MAX_INPUT_BYTES {
+            return Err(format!(
+                "image is {} bytes; the inline image limit is {} bytes",
+                bytes.len(),
+                Self::MAX_INPUT_BYTES
+            ));
+        }
+        Ok(Some(Self {
+            mime_type: mime_type.to_owned(),
+            data: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes),
+        }))
+    }
+}
+
+#[cfg(test)]
+mod image_content_tests {
+    use super::ImageContent;
+
+    #[test]
+    fn detects_supported_image_formats_and_rejects_bmp() {
+        for (bytes, mime_type) in [
+            (&b"\x89PNG\r\n\x1a\npayload"[..], "image/png"),
+            (&b"\xff\xd8\xffpayload"[..], "image/jpeg"),
+            (&b"GIF89apayload"[..], "image/gif"),
+            (&b"RIFF\x00\x00\x00\x00WEBPpayload"[..], "image/webp"),
+        ] {
+            let image = ImageContent::from_bytes(bytes).unwrap().unwrap();
+            assert_eq!(image.mime_type, mime_type);
+            assert!(!image.data.is_empty());
+        }
+        assert!(
+            ImageContent::from_bytes(b"ordinary text")
+                .unwrap()
+                .is_none()
+        );
+        assert!(ImageContent::from_bytes(b"BMnot supported").is_err());
+    }
+
+    #[test]
+    fn rejects_oversized_inline_images() {
+        let mut bytes = vec![0; ImageContent::MAX_INPUT_BYTES + 1];
+        bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+
+        let error = ImageContent::from_bytes(&bytes).unwrap_err();
+        assert!(error.contains("inline image limit"), "{error}");
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Message {
     User(UserMessage),
+    UserWithImages {
+        content: String,
+        images: Vec<ImageContent>,
+    },
     Assistant(AssistantMessage),
     ToolResult(ToolResultMessage),
+    ToolResultWithImages {
+        result: ToolResultMessage,
+        images: Vec<ImageContent>,
+    },
     /// 用户直接执行的 shell 命令（`!` / `!!`），不是模型发起的工具调用。
     BashExecution(BashExecutionMessage),
     /// 会话开始时的系统提示词条目；请求里作为 system 单独发送，不进入消息投影。

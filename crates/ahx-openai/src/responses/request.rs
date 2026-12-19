@@ -59,7 +59,15 @@ pub(super) fn body(
     }
 
     let mut message_index = 0;
+    let mut pending_tool_images = Vec::new();
     for (index, message) in request.messages.iter().enumerate() {
+        if !matches!(
+            message,
+            Message::ToolResult(_) | Message::ToolResultWithImages { .. }
+        ) && !pending_tool_images.is_empty()
+        {
+            push_responses_tool_images(&mut input, &mut pending_tool_images);
+        }
         let leading_system = index == 0 && matches!(message, Message::System(_));
         match message {
             Message::System(system) => {
@@ -71,6 +79,18 @@ pub(super) fn body(
                 "role":"user",
                 "content":[{"type":"input_text", "text":user.content}]
             })),
+            Message::UserWithImages { content, images } => {
+                let mut blocks = Vec::new();
+                if !content.is_empty() {
+                    blocks.push(json!({"type":"input_text", "text":content}));
+                }
+                blocks.extend(images.iter().map(|image| json!({
+                    "type":"input_image",
+                    "detail":"auto",
+                    "image_url":format!("data:{};base64,{}", image.mime_type, image.data)
+                })));
+                input.push(json!({"role":"user", "content":blocks}));
+            }
             Message::Assistant(assistant) => {
                 let different_model = assistant.api.as_deref() == Some("openai-responses")
                     && assistant.provider.as_deref() == Some(config.provider.as_deref().unwrap_or("openai"))
@@ -140,6 +160,23 @@ pub(super) fn body(
                     "output":content
                 }));
             }
+            Message::ToolResultWithImages { result, images } => {
+                let content = if result.content.trim().is_empty() {
+                    "(see attached image)"
+                } else {
+                    result.content.as_str()
+                };
+                input.push(json!({
+                    "type":"function_call_output",
+                    "call_id":result.tool_call_id.split('|').next().unwrap_or(&result.tool_call_id),
+                    "output":content
+                }));
+                pending_tool_images.extend(images.iter().map(|image| json!({
+                    "type":"input_image",
+                    "detail":"auto",
+                    "image_url":format!("data:{};base64,{}", image.mime_type, image.data)
+                })));
+            }
             Message::BashExecution(bash) => input.push(json!({
                 "role":"user", "content":[{"type":"input_text", "text":ahx_core::bash_execution_text(bash)}]
             })),
@@ -150,6 +187,9 @@ pub(super) fn body(
         if !leading_system {
             message_index += 1;
         }
+    }
+    if !pending_tool_images.is_empty() {
+        push_responses_tool_images(&mut input, &mut pending_tool_images);
     }
 
     let mut body = json!({
@@ -217,6 +257,16 @@ fn parse_text_signature(signature: Option<&str>) -> Option<(String, Option<Strin
         return Some((id.to_owned(), phase));
     }
     Some((signature.to_owned(), None))
+}
+
+fn push_responses_tool_images(input: &mut Vec<Value>, images: &mut Vec<Value>) {
+    if images.is_empty() {
+        return;
+    }
+    let mut content =
+        vec![json!({"type":"input_text", "text":"Attached image(s) from tool result:"})];
+    content.append(images);
+    input.push(json!({"role":"user", "content":content}));
 }
 
 fn normalize_message_id(id: &str) -> String {

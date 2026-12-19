@@ -474,23 +474,23 @@ async fn read_errors_match_pi_file_errors() {
 }
 
 #[tokio::test]
-async fn read_reports_images_as_unsupported() {
+async fn read_returns_images_as_attachments() {
     let root = tempdir().unwrap();
     std::fs::write(
         root.path().join("image.png"),
         [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'],
     )
     .unwrap();
-    let error = registry(root.path())
+    let output = registry(root.path())
         .get("read")
         .unwrap()
         .execute(json!({"path":"image.png"}), context())
         .await
-        .unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "image files are not supported by ahx read"
-    );
+        .unwrap();
+    assert_eq!(output.content, "Read image file [image/png]");
+    assert_eq!(output.images.len(), 1);
+    assert_eq!(output.images[0].mime_type, "image/png");
+    assert!(!output.images[0].data.is_empty());
 }
 
 #[tokio::test]

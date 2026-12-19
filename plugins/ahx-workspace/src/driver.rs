@@ -22,6 +22,7 @@ pub(super) struct ListResult {
 
 pub(super) struct ReadResult {
     pub(super) content: String,
+    pub(super) image: Option<ahx_core::ImageContent>,
     pub(super) truncation: Option<serde_json::Value>,
 }
 
@@ -161,11 +162,14 @@ impl Workspace {
     ) -> io::Result<ReadResult> {
         let resolved = self.resolve(path)?;
         let bytes = read_file(&resolved)?;
-        if is_supported_image(&bytes) {
-            return Err(Error::new(
-                ErrorKind::InvalidInput,
-                "image files are not supported by ahx read",
-            ));
+        if let Some(image) = ahx_core::ImageContent::from_bytes(&bytes)
+            .map_err(|error| Error::new(ErrorKind::InvalidInput, error))?
+        {
+            return Ok(ReadResult {
+                content: format!("Read image file [{}]", image.mime_type),
+                image: Some(image),
+                truncation: None,
+            });
         }
         let text = String::from_utf8_lossy(&bytes).into_owned();
         let lines: Vec<&str> = text.split('\n').collect();
@@ -228,6 +232,7 @@ impl Workspace {
             .then(|| json!({"truncation": truncation}));
         Ok(ReadResult {
             content,
+            image: None,
             truncation: details,
         })
     }
@@ -348,15 +353,6 @@ fn read_file(path: &Path) -> io::Result<Vec<u8>> {
         };
         Error::new(error.kind(), message)
     })
-}
-
-fn is_supported_image(bytes: &[u8]) -> bool {
-    bytes.starts_with(&[0xff, 0xd8, 0xff])
-        || bytes.starts_with(b"GIF87a")
-        || bytes.starts_with(b"GIF89a")
-        || (bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
-        || bytes.starts_with(b"BM")
-        || bytes.starts_with(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'])
 }
 
 fn line_index(offset: Option<f64>) -> usize {

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::time::Duration;
 use tokio::sync::{Barrier, Notify};
@@ -52,6 +52,10 @@ impl Model for MockModel {
 
     fn context_window(&self) -> u64 {
         self.script.lock().unwrap().context_window
+    }
+
+    fn supports_images(&self) -> bool {
+        true
     }
 
     async fn complete(
@@ -118,6 +122,10 @@ fn request_bytes(request: &CompletionRequest<'_>) -> Vec<u8> {
 fn request_message(message: &Message) -> Value {
     match message {
         Message::User(user) => json!({"role":"user", "content":user.content}),
+        Message::UserWithImages { content, images } => json!({
+            "role":"user", "content":content,
+            "images":images.iter().map(|image| json!({"mimeType":image.mime_type, "data":image.data})).collect::<Vec<_>>()
+        }),
         Message::Assistant(assistant) => json!({
             "role":"assistant",
             "content": assistant.content.iter().map(|block| match block {
@@ -128,15 +136,10 @@ fn request_message(message: &Message) -> Value {
                 }),
             }).collect::<Vec<_>>()
         }),
-        Message::System(system) => json!({
-            "role":"system",
-            "content": system.content,
-        }),
+        Message::System(system) => json!({"role":"system", "content":system.content}),
         Message::BashExecution(bash) => json!({
-            "role":"bashExecution",
-            "command": bash.command,
-            "output": bash.output,
-            "excludeFromContext": bash.exclude_from_context,
+            "role":"bashExecution", "command":bash.command, "output":bash.output,
+            "excludeFromContext":bash.exclude_from_context,
         }),
         Message::CompactionSummary {
             summary,
@@ -145,12 +148,14 @@ fn request_message(message: &Message) -> Value {
             "role":"compactionSummary", "summary":summary, "tokensBefore":tokens_before
         }),
         Message::ToolResult(result) => json!({
-            "role":"toolResult",
-            "toolCallId":result.tool_call_id,
-            "toolName":result.tool_name,
+            "role":"toolResult", "toolCallId":result.tool_call_id, "toolName":result.tool_name,
+            "content":result.content, "details":result.details, "isError":result.is_error
+        }),
+        Message::ToolResultWithImages { result, images } => json!({
+            "role":"toolResult", "toolCallId":result.tool_call_id, "toolName":result.tool_name,
             "content":result.content,
-            "details":result.details,
-            "isError":result.is_error
+            "images":images.iter().map(|image| json!({"mimeType":image.mime_type, "data":image.data})).collect::<Vec<_>>(),
+            "details":result.details, "isError":result.is_error
         }),
     }
 }
@@ -171,9 +176,293 @@ impl Tool for EchoTool {
         let content = input["value"].as_str().unwrap_or_default().to_owned();
         Ok(ToolOutput {
             content: format!("echo: {content}"),
+            images: Vec::new(),
             details: Some(json!({"echo": content})),
         })
     }
+}
+
+struct TextOnlyModel;
+
+#[async_trait]
+impl Model for TextOnlyModel {
+    fn name(&self) -> &str {
+        "text-only"
+    }
+
+    async fn complete(
+        &self,
+        _: CompletionRequest<'_>,
+        _: &mut TextSink<'_>,
+    ) -> Result<AssistantMessage, ModelError> {
+        unreachable!("image input must be rejected before making a request")
+    }
+}
+
+#[tokio::test]
+async fn unsupported_image_input_is_reported_without_sending_a_request() {
+    let mut agent = Agent::new(TextOnlyModel, ToolRegistry::new(), AgentConfig::default());
+    let result = agent
+        .run_turn_with_images(
+            "inspect this",
+            vec![ahx_core::ImageContent {
+                mime_type: "image/png".into(),
+                data: "aGVsbG8=".into(),
+            }],
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await;
+    assert!(
+        matches!(result.end_reason, TurnEndReason::Error { ref message } if message.contains("text-only") && message.contains("not configured to accept images"))
+    );
+    assert!(matches!(
+        &agent.history()[0],
+        Message::UserWithImages { .. }
+    ));
+    assert!(
+        matches!(&agent.history()[1], Message::Assistant(message) if message.stop_reason == StopReason::Error)
+    );
+}
+
+struct ImageReadTool;
+
+#[async_trait]
+impl Tool for ImageReadTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "image_read".into(),
+            description: "Return a fixture image.".into(),
+            parameters: json!({"type":"object"}),
+        }
+    }
+
+    async fn execute(&self, _: Value, _: ToolContext) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput {
+            content: "Read image file [image/png]".into(),
+            images: vec![ahx_core::ImageContent {
+                mime_type: "image/png".into(),
+                data: "aGVsbG8=".into(),
+            }],
+            details: None,
+        })
+    }
+}
+
+struct ImageReadPlugin;
+
+impl Plugin for ImageReadPlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            name: "image-read-test".into(),
+            version: "1".into(),
+            description: "Return an image fixture.".into(),
+        }
+    }
+
+    fn tools(&self) -> Vec<Box<dyn Tool>> {
+        vec![Box::new(ImageReadTool)]
+    }
+}
+
+struct TextOnlyToolImageModel {
+    requests: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Model for TextOnlyToolImageModel {
+    fn name(&self) -> &str {
+        "text-only"
+    }
+
+    async fn complete(
+        &self,
+        _: CompletionRequest<'_>,
+        _: &mut TextSink<'_>,
+    ) -> Result<AssistantMessage, ModelError> {
+        assert_eq!(
+            self.requests.fetch_add(1, Ordering::SeqCst),
+            0,
+            "an image result must be rejected before the follow-up request"
+        );
+        Ok(response(
+            "",
+            vec![ToolCall {
+                id: "image-call".into(),
+                name: "image_read".into(),
+                arguments: json!({}),
+                thought_signature: None,
+            }],
+        ))
+    }
+}
+
+#[tokio::test]
+async fn tool_image_result_is_forwarded_to_vision_models() {
+    let script = scripted(vec![
+        Ok(response(
+            "",
+            vec![ToolCall {
+                id: "image-call".into(),
+                name: "image_read".into(),
+                arguments: json!({}),
+                thought_signature: None,
+            }],
+        )),
+        Ok(response("image described", vec![])),
+    ]);
+    let mut tools = ToolRegistry::new();
+    tools.register_plugin(ImageReadPlugin).unwrap();
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        tools,
+        AgentConfig::default(),
+    );
+
+    let result = agent
+        .run_turn("inspect the image", CancellationToken::new(), |_| {})
+        .await;
+
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    assert_eq!(result.response, "image described");
+    let script = script.lock().unwrap();
+    assert_eq!(script.requests.len(), 2);
+    assert!(script.requests[1].iter().any(|message| matches!(
+        message,
+        Message::ToolResultWithImages { result, images }
+            if result.tool_call_id == "image-call" && images.len() == 1
+    )));
+}
+
+#[tokio::test]
+async fn text_only_model_can_resume_after_an_old_image_was_compacted() {
+    let make_entry = |id: &str, parent_id: Option<&str>, payload| ahx_core::Entry {
+        id: id.into(),
+        parent_id: parent_id.map(str::to_owned),
+        timestamp: "2026-12-18T08:58:47.009Z".into(),
+        timestamp_ms: 0,
+        payload,
+    };
+    let image = ahx_core::ImageContent {
+        mime_type: "image/png".into(),
+        data: "aGVsbG8=".into(),
+    };
+    let entries = vec![
+        make_entry(
+            "image001",
+            None,
+            ahx_core::EntryPayload::Message(Message::UserWithImages {
+                content: "Inspect this image".into(),
+                images: vec![image],
+            }),
+        ),
+        make_entry(
+            "answer01",
+            Some("image001"),
+            ahx_core::EntryPayload::Message(Message::Assistant(response("It is a chart", vec![]))),
+        ),
+        make_entry(
+            "kept001",
+            Some("answer01"),
+            ahx_core::EntryPayload::Message(Message::User(ahx_core::UserMessage {
+                content: "Continue with text".into(),
+            })),
+        ),
+        make_entry(
+            "answer02",
+            Some("kept001"),
+            ahx_core::EntryPayload::Message(Message::Assistant(response(
+                "Previous answer",
+                vec![],
+            ))),
+        ),
+        make_entry(
+            "compact1",
+            Some("answer02"),
+            ahx_core::EntryPayload::Compaction(ahx_core::CompactionEntry {
+                summary: "Earlier image showed a chart.".into(),
+                first_kept_entry_id: "kept001".into(),
+                tokens_before: 30_000,
+                usage: None,
+                details: None,
+                from_hook: Some(false),
+                system_message: None,
+            }),
+        ),
+    ];
+    let requests = Arc::new(AtomicUsize::new(0));
+    let mut agent = Agent::restore(
+        TextOnlyAnswerModel {
+            requests: Arc::clone(&requests),
+        },
+        ToolRegistry::new(),
+        AgentConfig::default(),
+        entries,
+    );
+
+    let result = agent
+        .run_turn("Answer a follow-up", CancellationToken::new(), |_| {})
+        .await;
+
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    assert_eq!(result.response, "text answer");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+}
+
+struct TextOnlyAnswerModel {
+    requests: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Model for TextOnlyAnswerModel {
+    fn name(&self) -> &str {
+        "text-only"
+    }
+
+    async fn complete(
+        &self,
+        request: CompletionRequest<'_>,
+        on_text: &mut TextSink<'_>,
+    ) -> Result<AssistantMessage, ModelError> {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        assert!(request.messages.iter().all(|message| !matches!(
+            message,
+            Message::UserWithImages { .. } | Message::ToolResultWithImages { .. }
+        )));
+        on_text("text answer");
+        Ok(response("text answer", vec![]))
+    }
+}
+
+#[tokio::test]
+async fn text_only_model_rejects_tool_image_before_follow_up_request() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let mut tools = ToolRegistry::new();
+    tools.register_plugin(ImageReadPlugin).unwrap();
+    let mut agent = Agent::new(
+        TextOnlyToolImageModel {
+            requests: Arc::clone(&requests),
+        },
+        tools,
+        AgentConfig::default(),
+    );
+
+    let result = agent
+        .run_turn("read the image file", CancellationToken::new(), |_| {})
+        .await;
+
+    assert!(matches!(
+        result.end_reason,
+        TurnEndReason::Error { ref message }
+            if message.contains("text-only") && message.contains("not configured to accept images")
+    ));
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    assert!(agent.history().iter().any(|message| matches!(
+        message,
+        Message::ToolResultWithImages { result, .. } if result.tool_call_id == "image-call"
+    )));
 }
 
 struct BarrierTool {
@@ -194,6 +483,7 @@ impl Tool for BarrierTool {
         self.barrier.wait().await;
         Ok(ToolOutput {
             content: input["value"].as_str().unwrap_or_default().into(),
+            images: Vec::new(),
             details: None,
         })
     }
@@ -217,6 +507,37 @@ impl Plugin for BarrierPlugin {
             barrier: Arc::clone(&self.barrier),
         })]
     }
+}
+
+#[tokio::test]
+async fn image_turn_is_recorded_and_sent_as_a_user_attachment() {
+    let script = scripted(vec![Ok(response("image inspected", vec![]))]);
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        ToolRegistry::new(),
+        AgentConfig::default(),
+    );
+    let image = ahx_core::ImageContent {
+        mime_type: "image/png".into(),
+        data: "aGVsbG8=".into(),
+    };
+    let result = agent
+        .run_turn_with_images(
+            "describe image",
+            vec![image.clone()],
+            CancellationToken::new(),
+            |_| {},
+        )
+        .await;
+    assert_eq!(result.response, "image inspected");
+    assert!(matches!(
+        &agent.history()[0],
+        Message::UserWithImages { content, images }
+            if content == "describe image" && images == &[image]
+    ));
+    assert_eq!(script.lock().unwrap().requests[0][0], agent.history()[0]);
 }
 
 #[tokio::test]
@@ -322,15 +643,18 @@ impl Tool for ProgressTool {
         if self.enabled {
             context.report_progress(ToolOutput {
                 content: "partial one".into(),
+                images: Vec::new(),
                 details: Some(json!({"part": 1})),
             });
             context.report_progress(ToolOutput {
                 content: "partial two".into(),
+                images: Vec::new(),
                 details: None,
             });
         }
         Ok(ToolOutput {
             content: "final output".into(),
+            images: Vec::new(),
             details: Some(json!({"complete": true})),
         })
     }
@@ -373,12 +697,14 @@ impl Tool for CooperativeTool {
     async fn execute(&self, _: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
         context.report_progress(ToolOutput {
             content: "waiting".into(),
+            images: Vec::new(),
             details: None,
         });
         self.started.notify_one();
         context.cancellation_token().cancelled().await;
         Ok(ToolOutput {
             content: "tool returned".into(),
+            images: Vec::new(),
             details: None,
         })
     }
@@ -570,6 +896,7 @@ impl Tool for Named {
     async fn execute(&self, _: Value, _: ToolContext) -> Result<ToolOutput, ToolError> {
         Ok(ToolOutput {
             content: self.0.into(),
+            images: Vec::new(),
             details: Some(json!({"tool": self.0})),
         })
     }

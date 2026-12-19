@@ -22,6 +22,14 @@ pub(super) fn turn_outcome_label(reason: &TurnEndReason) -> &'static str {
 
 impl App {
     pub(crate) fn start_turn(&mut self, prompt: String) {
+        self.start_turn_with_images(prompt, Vec::new());
+    }
+
+    pub(crate) fn start_turn_with_images(
+        &mut self,
+        prompt: String,
+        images: Vec<ahx_host::ImageContent>,
+    ) {
         if self.busy {
             return;
         }
@@ -39,7 +47,7 @@ impl App {
             agent.set_thinking_level(thinking_level);
             let started = std::time::Instant::now();
             let result = agent
-                .run_turn(&prompt, cancellation, |event| {
+                .run_turn_with_images(&prompt, images, cancellation, |event| {
                     let _ = events.send(event);
                 })
                 .await;
@@ -181,6 +189,19 @@ impl App {
                 Message::User(user) => {
                     self.push(LineKind::User, "YOU", user.content);
                 }
+                Message::UserWithImages { content, images } => {
+                    let labels = images
+                        .iter()
+                        .map(|image| format!("[image: {}]", image.mime_type))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let text = if content.is_empty() {
+                        labels
+                    } else {
+                        format!("{content}\n{labels}")
+                    };
+                    self.push(LineKind::User, "YOU", text);
+                }
                 Message::Assistant(message) => {
                     let stop_reason = message.stop_reason;
                     let mut text = message.text();
@@ -253,6 +274,43 @@ impl App {
                         .find(|line| line.tool_id.as_ref() == Some(&result.tool_call_id))
                     {
                         line.text = result.content;
+                        line.details = result.details;
+                        line.rendered = None;
+                    }
+                }
+                Message::ToolResultWithImages { result, images } => {
+                    let labels = images
+                        .iter()
+                        .map(|image| format!("[image: {}]", image.mime_type))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let text = if result.content.is_empty() {
+                        labels
+                    } else if labels.is_empty() {
+                        result.content
+                    } else {
+                        format!("{}\n{labels}", result.content)
+                    };
+                    if let Some(tool) = self
+                        .tool_states
+                        .iter_mut()
+                        .rev()
+                        .find(|tool| tool.id == result.tool_call_id)
+                    {
+                        tool.status = if result.is_error {
+                            ToolStatus::Failed
+                        } else {
+                            ToolStatus::Done
+                        };
+                        tool.latest_progress = None;
+                    }
+                    if let Some(line) = self
+                        .lines
+                        .iter_mut()
+                        .rev()
+                        .find(|line| line.tool_id.as_ref() == Some(&result.tool_call_id))
+                    {
+                        line.text = text;
                         line.details = result.details;
                         line.rendered = None;
                     }

@@ -1,6 +1,7 @@
 use super::*;
 use ahx_core::{
-    ContentBlock, Message, ModelError, StopReason, ThinkingLevel, ToolDefinition, UserMessage,
+    ContentBlock, ImageContent, Message, ModelError, StopReason, ThinkingLevel, ToolDefinition,
+    UserMessage,
 };
 use serde_json::{Value, json};
 use std::{
@@ -188,6 +189,55 @@ async fn request_and_stream_match_pi_node_fixture() {
             StreamDelta::Thinking("consider ".into()),
             StreamDelta::Thinking("carefully".into())
         ]
+    );
+}
+
+#[test]
+fn image_user_content_uses_anthropic_base64_blocks() {
+    let messages = [Message::UserWithImages {
+        content: "inspect".into(),
+        images: vec![ImageContent {
+            mime_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        }],
+    }];
+    let body = request::body(&config("http://127.0.0.1".into()), request(&messages, &[]));
+    assert_eq!(
+        body["messages"][0]["content"][0],
+        json!({"type":"text", "text":"inspect"})
+    );
+    assert_eq!(
+        body["messages"][0]["content"][1],
+        json!({"type":"image", "source":{"type":"base64", "media_type":"image/png", "data":"aGVsbG8="}, "cache_control":{"type":"ephemeral"}})
+    );
+}
+
+#[test]
+fn image_tool_result_is_attached_to_anthropic_tool_result() {
+    let messages = [Message::ToolResultWithImages {
+        result: ahx_core::ToolResultMessage {
+            tool_call_id: "toolu_image".into(),
+            tool_name: "read".into(),
+            content: "Read image file [image/png]".into(),
+            details: None,
+            is_error: false,
+        },
+        images: vec![ImageContent {
+            mime_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        }],
+    }];
+    let body = request::body(&config("http://127.0.0.1".into()), request(&messages, &[]));
+    let tool_result = &body["messages"][0]["content"][0];
+    assert_eq!(tool_result["type"], "tool_result");
+    assert_eq!(tool_result["tool_use_id"], "toolu_image");
+    assert_eq!(
+        tool_result["content"][0]["text"],
+        "Read image file [image/png]"
+    );
+    assert_eq!(
+        tool_result["content"][1],
+        json!({"type":"image", "source":{"type":"base64", "media_type":"image/png", "data":"aGVsbG8="}})
     );
 }
 

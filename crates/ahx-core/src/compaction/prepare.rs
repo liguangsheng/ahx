@@ -111,6 +111,7 @@ fn is_cut_point(message: &Message) -> bool {
     matches!(
         message,
         Message::User(_)
+            | Message::UserWithImages { .. }
             | Message::Assistant(_)
             | Message::BashExecution(_)
             | Message::CompactionSummary { .. }
@@ -120,7 +121,10 @@ fn is_cut_point(message: &Message) -> bool {
 fn is_turn_start(message: &Message) -> bool {
     matches!(
         message,
-        Message::User(_) | Message::BashExecution(_) | Message::CompactionSummary { .. }
+        Message::User(_)
+            | Message::UserWithImages { .. }
+            | Message::BashExecution(_)
+            | Message::CompactionSummary { .. }
     )
 }
 

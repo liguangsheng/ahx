@@ -1,4 +1,5 @@
 mod app;
+mod files;
 mod motion;
 mod startup;
 mod terminal;
@@ -12,7 +13,7 @@ use ahx_host::{
     prepare,
 };
 use anyhow::{Context, Result, bail};
-use app::App;
+use app::{App, InitialPrompt};
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use crossterm::event::EventStream;
 use futures::StreamExt;
@@ -210,7 +211,11 @@ async fn run() -> Result<ExitCode> {
             .context("读取 stdin 失败")?;
         (!input.is_empty()).then_some(input)
     };
-    let messages = merge_messages(piped_input, args.messages);
+    let messages = files::prepare_initial_prompts(
+        piped_input,
+        args.messages,
+        &args.workspace.clone().unwrap_or(std::env::current_dir()?),
+    )?;
     if args
         .session_name
         .as_deref()
@@ -288,18 +293,6 @@ fn choose_mode(
     }
 }
 
-fn merge_messages(piped: Option<String>, mut messages: Vec<String>) -> Vec<String> {
-    let Some(piped) = piped else {
-        return messages;
-    };
-    if messages.is_empty() {
-        return vec![piped];
-    }
-    let first = messages.remove(0);
-    messages.insert(0, format!("{piped}\n\n{first}"));
-    messages
-}
-
 struct NonInteractiveTrust;
 
 #[ahx_host::async_trait]
@@ -314,7 +307,7 @@ async fn prepare_noninteractive(options: StartupOptions) -> Result<Option<ahx_ho
     prepare(options, &mut trust).await
 }
 
-async fn run_tui(options: StartupOptions, messages: Vec<String>) -> Result<ExitCode> {
+async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Result<ExitCode> {
     let mut trust_dialog = startup::TrustDialog::default();
     let Some(prepared) = prepare(options, &mut trust_dialog).await? else {
         return Ok(ExitCode::SUCCESS);
@@ -359,7 +352,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<String>) -> Result<ExitC
     Ok(ExitCode::SUCCESS)
 }
 
-async fn run_print(options: StartupOptions, messages: Vec<String>) -> Result<ExitCode> {
+async fn run_print(options: StartupOptions, messages: Vec<InitialPrompt>) -> Result<ExitCode> {
     let Some(prepared) = prepare_noninteractive(options).await? else {
         return Ok(ExitCode::SUCCESS);
     };
@@ -423,7 +416,7 @@ async fn run_print(options: StartupOptions, messages: Vec<String>) -> Result<Exi
     Ok(print_exit_code(&end_reason, interrupted))
 }
 
-async fn run_json(options: StartupOptions, messages: Vec<String>) -> Result<ExitCode> {
+async fn run_json(options: StartupOptions, messages: Vec<InitialPrompt>) -> Result<ExitCode> {
     let Some(prepared) = prepare_noninteractive(options).await? else {
         return Ok(ExitCode::SUCCESS);
     };
@@ -472,11 +465,16 @@ async fn run_json(options: StartupOptions, messages: Vec<String>) -> Result<Exit
 
 async fn run_turn_with_interrupt(
     agent: &mut Agent,
-    prompt: &str,
+    prompt: &InitialPrompt,
     emit: impl FnMut(AgentEvent) + Send,
 ) -> Result<(ahx_host::TurnResult, bool)> {
     let cancellation = CancellationToken::new();
-    let turn = agent.run_turn(prompt, cancellation.clone(), emit);
+    let turn = agent.run_turn_with_images(
+        &prompt.content,
+        prompt.images.clone(),
+        cancellation.clone(),
+        emit,
+    );
     tokio::pin!(turn);
     tokio::select! {
         biased;

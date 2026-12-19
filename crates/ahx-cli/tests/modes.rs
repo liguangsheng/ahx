@@ -1093,6 +1093,122 @@ fn kill_9_keeps_every_written_line_parseable() {
 }
 
 #[test]
+fn image_file_argument_is_sent_as_a_model_attachment() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    fs::write(
+        workspace.path().join("tiny.png"),
+        [
+            0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0, 0, 0, 0,
+        ],
+    )
+    .unwrap();
+    fs::write(
+        home.path().join("settings.json"),
+        json!({"models":{"test-model":{"input":["text","image"]}}}).to_string(),
+    )
+    .unwrap();
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &[
+            "--no-session",
+            "--no-context-files",
+            "--print",
+            "@tiny.png",
+            "describe image",
+        ],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let request = &server.requests()[0];
+    let user = request["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["role"] == "user")
+        .unwrap();
+    assert!(user["content"].is_array(), "{user}");
+    let blocks = user["content"].as_array().unwrap();
+    assert!(blocks.iter().any(
+        |block| block["type"] == "text" && block["text"].as_str().unwrap().contains("tiny.png")
+    ));
+    assert!(
+        blocks.iter().any(|block| {
+            block["type"] == "image_url"
+                && block["image_url"]["url"] == "data:image/png;base64,iVBORw0KGgoAAAAA"
+        }),
+        "{blocks:?}"
+    );
+
+    let json_server = MockServer::start(Scenario::Success);
+    let output = invoke(
+        &json_server,
+        home.path(),
+        workspace.path(),
+        &[
+            "--no-session",
+            "--no-context-files",
+            "--mode",
+            "json",
+            "@tiny.png",
+            "describe image",
+        ],
+        None,
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let records = output_json(&output.stdout);
+    let user = records
+        .iter()
+        .find(|record| record["type"] == "message_end" && record["message"]["role"] == "user")
+        .unwrap();
+    assert_eq!(user["message"]["content"][1]["type"], "image");
+    assert_eq!(user["message"]["content"][1]["data"], "iVBORw0KGgoAAAAA");
+}
+
+#[test]
+fn image_file_argument_is_rejected_when_model_is_text_only() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    fs::write(
+        workspace.path().join("tiny.png"),
+        [
+            0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0, 0, 0, 0,
+        ],
+    )
+    .unwrap();
+    fs::write(
+        home.path().join("settings.json"),
+        json!({"models":{"test-model":{"input":["text"]}}}).to_string(),
+    )
+    .unwrap();
+
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--no-session", "--no-context-files", "--print", "@tiny.png"],
+        None,
+    );
+
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not configured to accept images"));
+    assert!(
+        server.requests().is_empty(),
+        "text-only model must not receive the image"
+    );
+}
+
+#[test]
 fn continue_resumes_history_and_preserves_the_previous_request_prefix() {
     let first_server = MockServer::start(Scenario::Success);
     let (home, workspace) = layout();

@@ -366,52 +366,98 @@ fn wire_messages(
     if !system_prompt.is_empty() {
         wire.push(json!({"role":instruction_role, "content":system_prompt}));
     }
-    wire.extend(messages.iter().map(|message| match message {
-        Message::User(UserMessage { content }) => json!({"role":"user", "content":content}),
-        Message::CompactionSummary { summary, .. } => json!({
-            "role":"user", "content":ahx_core::compaction_summary_text(summary)
-        }),
-        // 投影阶段已转成 user 文本；这里只是兜底。
-        Message::BashExecution(bash) => {
-            json!({"role":"user", "content": ahx_core::bash_execution_text(bash)})
+    let mut pending_image_blocks = Vec::new();
+    for message in messages {
+        if !matches!(
+            message,
+            Message::ToolResult(_) | Message::ToolResultWithImages { .. }
+        ) && !pending_image_blocks.is_empty()
+        {
+            push_tool_result_images(&mut wire, &mut pending_image_blocks);
         }
-        // 系统提示词走请求的 system 字段，不会出现在 messages 里。
-        Message::System(system) => {
-            json!({"role":instruction_role, "content": system.content})
-        }
-        Message::Assistant(message) => {
-            let text = message.text();
-            let calls: Vec<_> = message.tool_calls().collect();
-            let mut wire = json!({"role":"assistant", "content":text});
-            if thinking.requires_reasoning_content_on_assistant_messages
-                && thinking.reasoning
-                && thinking_level.is_enabled()
-            {
-                wire["reasoning_content"] = json!("");
+        match message {
+            Message::User(UserMessage { content }) => {
+                wire.push(json!({"role":"user", "content":content}));
             }
-            if !calls.is_empty() {
-                if text.is_empty() {
-                    wire["content"] = Value::Null;
+            Message::UserWithImages { content, images } => {
+                let mut blocks = Vec::new();
+                if !content.is_empty() {
+                    blocks.push(json!({"type":"text", "text":content}));
                 }
-                wire["tool_calls"] = Value::Array(calls.into_iter().map(|call| json!({
-                    "type":"function",
-                    "id":call.id,
-                    "function":{"name":call.name, "arguments":call.arguments.to_string()},
-                })).collect());
+                blocks.extend(images.iter().map(|image| json!({
+                    "type":"image_url",
+                    "image_url":{"url":format!("data:{};base64,{}", image.mime_type, image.data)}
+                })));
+                wire.push(json!({"role":"user", "content":blocks}));
             }
-            wire
+            Message::CompactionSummary { summary, .. } => wire.push(json!({
+                "role":"user", "content":ahx_core::compaction_summary_text(summary)
+            })),
+            // 投影阶段已转成 user 文本；这里只是兜底。
+            Message::BashExecution(bash) => {
+                wire.push(json!({"role":"user", "content": ahx_core::bash_execution_text(bash)}));
+            }
+            // 系统提示词走请求的 system 字段，不会出现在 messages 里。
+            Message::System(system) => {
+                wire.push(json!({"role":instruction_role, "content": system.content}));
+            }
+            Message::Assistant(message) => {
+                let text = message.text();
+                let calls: Vec<_> = message.tool_calls().collect();
+                let mut value = json!({"role":"assistant", "content":text});
+                if thinking.requires_reasoning_content_on_assistant_messages
+                    && thinking.reasoning
+                    && thinking_level.is_enabled()
+                {
+                    value["reasoning_content"] = json!("");
+                }
+                if !calls.is_empty() {
+                    if text.is_empty() {
+                        value["content"] = Value::Null;
+                    }
+                    value["tool_calls"] = Value::Array(calls.into_iter().map(|call| json!({
+                        "type":"function",
+                        "id":call.id,
+                        "function":{"name":call.name, "arguments":call.arguments.to_string()},
+                    })).collect());
+                }
+                wire.push(value);
+            }
+            Message::ToolResult(ToolResultMessage {
+                tool_call_id,
+                content,
+                ..
+            }) => wire.push(json!({
+                "role":"tool",
+                "content":content,
+                "tool_call_id":tool_call_id,
+            })),
+            Message::ToolResultWithImages { result, images } => {
+                wire.push(json!({
+                    "role":"tool",
+                    "content":if result.content.trim().is_empty() { "(see attached image)" } else { &result.content },
+                    "tool_call_id":result.tool_call_id,
+                }));
+                pending_image_blocks.extend(images.iter().map(|image| json!({
+                    "type":"image_url",
+                    "image_url":{"url":format!("data:{};base64,{}", image.mime_type, image.data)}
+                })));
+            }
         }
-        Message::ToolResult(ToolResultMessage {
-            tool_call_id,
-            content,
-            ..
-        }) => json!({
-            "role":"tool",
-            "content":content,
-            "tool_call_id":tool_call_id,
-        }),
-    }));
+    }
+    if !pending_image_blocks.is_empty() {
+        push_tool_result_images(&mut wire, &mut pending_image_blocks);
+    }
     wire
+}
+
+fn push_tool_result_images(wire: &mut Vec<Value>, images: &mut Vec<Value>) {
+    if images.is_empty() {
+        return;
+    }
+    let mut blocks = vec![json!({"type":"text", "text":"Attached image(s) from tool result:"})];
+    blocks.append(images);
+    wire.push(json!({"role":"user", "content":blocks}));
 }
 
 #[async_trait]
@@ -550,7 +596,8 @@ impl Model for OpenAiCompatible {
 mod tests {
     use super::*;
     use ahx_core::{
-        ContentBlock, StopReason, ThinkingFormat, ThinkingLevel, ThinkingSettings, ToolCall,
+        ContentBlock, ImageContent, StopReason, ThinkingFormat, ThinkingLevel, ThinkingSettings,
+        ToolCall, UserMessage,
     };
     use std::collections::BTreeMap;
 
@@ -857,6 +904,64 @@ mod tests {
             ModelError::Api(_)
         ));
         let _ = model;
+    }
+
+    #[test]
+    fn image_user_content_uses_openai_data_url_parts() {
+        let message = Message::UserWithImages {
+            content: "inspect".into(),
+            images: vec![ImageContent {
+                mime_type: "image/png".into(),
+                data: "aGVsbG8=".into(),
+            }],
+        };
+        let wire = wire_messages(
+            "system",
+            &[message],
+            &ThinkingSettings::default(),
+            ThinkingLevel::Off,
+            "system",
+        );
+        assert_eq!(wire[1]["role"], "user");
+        assert_eq!(
+            wire[1]["content"][0],
+            json!({"type":"text", "text":"inspect"})
+        );
+        assert_eq!(
+            wire[1]["content"][1],
+            json!({"type":"image_url", "image_url":{"url":"data:image/png;base64,aGVsbG8="}})
+        );
+    }
+
+    #[test]
+    fn image_tool_result_is_forwarded_as_a_follow_up_user_message() {
+        let result = Message::ToolResultWithImages {
+            result: ToolResultMessage {
+                tool_call_id: "call-image".into(),
+                tool_name: "read".into(),
+                content: "Read image file [image/png]".into(),
+                details: None,
+                is_error: false,
+            },
+            images: vec![ImageContent {
+                mime_type: "image/png".into(),
+                data: "aGVsbG8=".into(),
+            }],
+        };
+        let wire = wire_messages(
+            "system",
+            &[result],
+            &ThinkingSettings::default(),
+            ThinkingLevel::Off,
+            "system",
+        );
+        assert_eq!(wire[1]["role"], "tool");
+        assert_eq!(wire[1]["tool_call_id"], "call-image");
+        assert_eq!(wire[2]["role"], "user");
+        assert_eq!(
+            wire[2]["content"][1],
+            json!({"type":"image_url", "image_url":{"url":"data:image/png;base64,aGVsbG8="}})
+        );
     }
 
     #[test]

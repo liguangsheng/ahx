@@ -16,6 +16,18 @@ pub fn serialize_conversation(messages: &[Message]) -> String {
             Message::User(user) if !user.content.is_empty() => {
                 parts.push(format!("[User]: {}", user.content))
             }
+            Message::UserWithImages { content, images } => {
+                let mut description = content.clone();
+                for image in images {
+                    if !description.is_empty() {
+                        description.push('\n');
+                    }
+                    description.push_str(&format!("[image attachment: {}]", image.mime_type));
+                }
+                if !description.is_empty() {
+                    parts.push(format!("[User]: {description}"));
+                }
+            }
             Message::Assistant(assistant) => {
                 if assistant
                     .content
@@ -56,6 +68,20 @@ pub fn serialize_conversation(messages: &[Message]) -> String {
                     "[Tool result]: {}",
                     truncate_tool_result(&result.content)
                 ));
+            }
+            Message::ToolResultWithImages { result, images } => {
+                let text = if result.content.is_empty() {
+                    "(see attached image)".to_owned()
+                } else {
+                    result.content.clone()
+                };
+                parts.push(format!("[Tool result]: {}", truncate_tool_result(&text)));
+                for image in images {
+                    parts.push(format!(
+                        "[Tool result image attachment: {}]",
+                        image.mime_type
+                    ));
+                }
             }
             _ => {}
         }

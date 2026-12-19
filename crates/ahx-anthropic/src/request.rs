@@ -11,22 +11,54 @@ pub(crate) fn body(config: &AnthropicConfig, request: CompletionRequest<'_>) -> 
             Message::User(user) if !user.content.trim().is_empty() => {
                 messages.push(json!({"role":"user", "content":user.content}));
             }
+            Message::UserWithImages { content, images } => {
+                let mut blocks = Vec::new();
+                if !content.trim().is_empty() {
+                    blocks.push(json!({"type":"text", "text":content}));
+                }
+                blocks.extend(images.iter().map(|image| {
+                    json!({
+                        "type":"image",
+                        "source":{"type":"base64", "media_type":image.mime_type, "data":image.data}
+                    })
+                }));
+                messages.push(json!({"role":"user", "content":blocks}));
+            }
             Message::Assistant(assistant) => {
                 let content = assistant_content(assistant);
                 if !content.is_empty() {
                     messages.push(json!({"role":"assistant", "content":content}));
                 }
             }
-            Message::ToolResult(_) => {
+            Message::ToolResult(_) | Message::ToolResultWithImages { .. } => {
                 let mut content = Vec::new();
-                while let Some(Message::ToolResult(result)) = request.messages.get(index) {
-                    content.push(json!({
-                        "type":"tool_result",
-                        "tool_use_id":result.tool_call_id,
-                        "content":result.content,
-                        "is_error":result.is_error
-                    }));
-                    index += 1;
+                while let Some(message) = request.messages.get(index) {
+                    match message {
+                        Message::ToolResult(result) => {
+                            content.push(json!({
+                                "type":"tool_result",
+                                "tool_use_id":result.tool_call_id,
+                                "content":result.content,
+                                "is_error":result.is_error
+                            }));
+                            index += 1;
+                        }
+                        Message::ToolResultWithImages { result, images } => {
+                            let mut blocks = vec![json!({"type":"text", "text":result.content})];
+                            blocks.extend(images.iter().map(|image| json!({
+                                "type":"image",
+                                "source":{"type":"base64", "media_type":image.mime_type, "data":image.data}
+                            })));
+                            content.push(json!({
+                                "type":"tool_result",
+                                "tool_use_id":result.tool_call_id,
+                                "content":blocks,
+                                "is_error":result.is_error
+                            }));
+                            index += 1;
+                        }
+                        _ => break,
+                    }
                 }
                 messages.push(json!({"role":"user", "content":content}));
                 continue;

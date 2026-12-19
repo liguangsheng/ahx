@@ -226,9 +226,13 @@ pub(super) fn tree(frame: &mut Frame, picker: &crate::app::tree::TreePicker) {
 fn tree_entry_label(entry: &ahx_core::Entry) -> (String, ratatui::style::Color) {
     use ahx_core::{EntryPayload, Message};
     match &entry.payload {
-        EntryPayload::Message(Message::User(_)) => ("user: ".into(), BLUE),
+        EntryPayload::Message(Message::User(_))
+        | EntryPayload::Message(Message::UserWithImages { .. }) => ("user: ".into(), BLUE),
         EntryPayload::Message(Message::Assistant(_)) => ("assistant: ".into(), MINT),
         EntryPayload::Message(Message::ToolResult(result)) => {
+            (format!("[{}]: ", result.tool_name), MUTED)
+        }
+        EntryPayload::Message(Message::ToolResultWithImages { result, .. }) => {
             (format!("[{}]: ", result.tool_name), MUTED)
         }
         EntryPayload::Message(Message::BashExecution(_)) => ("[bash]: ".into(), DIM),

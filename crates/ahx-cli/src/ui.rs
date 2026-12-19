@@ -193,12 +193,19 @@ fn composer(frame: &mut Frame, area: Rect, app: &mut App) {
         card = card.title_bottom(Line::styled(text, style(MUTED)).right_aligned());
     }
     if app.busy {
-        card = card.title_top(Line::from(vec![
+        let mut status = vec![
             Span::styled("─", style(color)),
             Span::raw("  "),
             Span::styled(app.motion.spinner(), style(MINT)),
-            Span::styled(format!(" {} ", format_elapsed(app.elapsed())), style(MUTED)),
-        ]));
+        ];
+        if app.compacting {
+            status.extend([Span::raw("  "), Span::styled("压缩中", style(AMBER))]);
+        }
+        status.push(Span::styled(
+            format!(" {} ", format_elapsed(app.elapsed())),
+            style(MUTED),
+        ));
+        card = card.title_top(Line::from(status));
     }
     if app.scroll.offset.is_some() {
         card = card.title_top(Line::styled(" ↓ ", style(MUTED)).right_aligned());

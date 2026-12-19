@@ -86,6 +86,7 @@ impl Tool for BashTool {
         let mut last_update: Option<Instant> = None;
         context.report_progress(ToolOutput {
             content: String::new(),
+            images: Vec::new(),
             details: None,
         });
         let mut on_data = |chunk: &[u8]| {
@@ -98,6 +99,7 @@ impl Tool for BashTool {
                 let (_, details) = format_output(&snapshot, accumulator.last_line_bytes(), "");
                 context.report_progress(ToolOutput {
                     content: snapshot.content,
+                    images: Vec::new(),
                     details,
                 });
             }
@@ -119,6 +121,7 @@ impl Tool for BashTool {
         let last_line_bytes = accumulator.last_line_bytes();
         context.report_progress(ToolOutput {
             content: snapshot.content.clone(),
+            images: Vec::new(),
             details: format_output(&snapshot, last_line_bytes, "").1,
         });
 
@@ -127,6 +130,7 @@ impl Tool for BashTool {
                 let (text, details) = format_output(&snapshot, last_line_bytes, "(no output)");
                 Ok(ToolOutput {
                     content: text,
+                    images: Vec::new(),
                     details,
                 })
             }
