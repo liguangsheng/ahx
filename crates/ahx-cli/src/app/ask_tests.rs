@@ -18,10 +18,9 @@ fn question(text: &str, multiple: bool) -> Question {
 }
 
 /// 工具在另一个任务里提问，返回等回答的句柄。
-async fn ask(questions: &Questions, asked: Vec<Question>) -> JoinHandle<Option<Reply>> {
-    let context = ahx_core::ToolContext::new(ahx_core::SessionId::nil(), "/".into())
-        .with_questions(questions.clone());
-    let task = tokio::spawn(async move { context.ask(asked).await.ok() });
+async fn ask(questions: &Questions, asked: Vec<Question>) -> JoinHandle<Reply> {
+    let questions = questions.clone();
+    let task = tokio::spawn(async move { questions.ask(asked).await });
     tokio::task::yield_now().await;
     task
 }
@@ -47,7 +46,7 @@ async fn dialog_waits_until_the_user_stops_typing() {
     app.last_typed = app.last_typed.map(|at| at - QUIET);
     assert!(app.poll_questions() && app.bell);
     press(&mut app, KeyCode::Char('1')).await;
-    let reply = task.await.unwrap().unwrap();
+    let reply = task.await.unwrap();
     assert_eq!(reply.answers, [answer(&[0], None)]);
     assert_eq!(app.editor.text(), "草稿1", "草稿原样保留");
 }
@@ -60,7 +59,7 @@ async fn groups_are_shown_one_after_another_and_withdrawn_with_the_turn() {
     app.poll_questions();
     assert!(Screen::of(&mut app, 80, 24).contains("第一组？"));
     press(&mut app, KeyCode::Esc).await;
-    assert!(first.await.unwrap().unwrap().cancelled);
+    assert!(first.await.unwrap().cancelled);
 
     app.poll_questions();
     assert!(Screen::of(&mut app, 80, 24).contains("第二组？"));
@@ -88,7 +87,7 @@ async fn tab_leaves_a_half_written_answer_and_keeps_it() {
     assert!(Screen::of(&mut app, 80, 24).contains("3. 写了一半"));
     press(&mut app, KeyCode::BackTab).await;
     press(&mut app, KeyCode::Enter).await;
-    let reply = task.await.unwrap().unwrap();
+    let reply = task.await.unwrap();
     assert_eq!(reply.answers, [None, answer(&[], Some("也选上"))]);
 }
 
@@ -107,7 +106,7 @@ async fn question_without_options_is_answered_in_words() {
     type_text(&mut app, "新").await;
     assert!(Screen::of(&mut app, 80, 24).contains("❯ 1. 阿新"));
     press(&mut app, KeyCode::Enter).await;
-    let reply = task.await.unwrap().unwrap();
+    let reply = task.await.unwrap();
     assert_eq!(reply.answers, [answer(&[], Some("阿新"))]);
 }
 
@@ -129,7 +128,7 @@ async fn editing_goes_to_the_answer_and_scrolling_to_the_conversation() {
     assert_eq!(app.editing().expanded(), "粘贴\n两行");
     app.editing().set_text("改过的");
     press(&mut app, KeyCode::Enter).await;
-    let reply = task.await.unwrap().unwrap();
+    let reply = task.await.unwrap();
     assert_eq!(reply.answers, [answer(&[], Some("改过的"))]);
     assert!(app.editor.is_empty());
 }

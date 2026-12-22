@@ -194,7 +194,8 @@ pub(crate) struct App {
     streamed: bool,
     agent_queue: AgentQueue,
     pub(crate) queued_messages: QueueSnapshot,
-    questions: Questions,
+    /// 插件向用户提的问题。
+    pub(crate) questions: Questions,
 
     pub(crate) shell: Shell,
     /// 正在执行的 `!` 命令。
@@ -224,7 +225,7 @@ impl App {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         Self {
             agent_queue: agent.queue_handle(),
-            questions: agent.questions(),
+            questions: Questions::default(),
             plugin_views: agent.plugins().views(),
             plugin_source: agent.plugins(),
             queued_messages: QueueSnapshot::default(),

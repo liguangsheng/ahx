@@ -1,7 +1,8 @@
 //! 把用户的回答写成给模型看的一句话，和存进会话的 `details`。
 
 use crate::parse::Problem;
-use ahx_core::{Answer, Question, Reply, ToolOutput};
+use ahx_core::ToolOutput;
+use ahx_question::{Answer, Question, Reply};
 use serde_json::{Value, json};
 
 const DECLINED: &str = "User declined to answer questions";

@@ -1,8 +1,8 @@
 use crate::{
     AgentConfig, AgentEvent, AgentQueue, AssistantMessage, CompletionRequest, ContextUsage, Entry,
-    EntryPayload, Message, Model, ModelError, Questions, SessionId, StopReason, StreamDelta,
-    SystemMessage, ThinkingLevel, ToolCall, ToolContext, ToolError, ToolRegistry,
-    ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage,
+    EntryPayload, Message, Model, ModelError, SessionId, StopReason, StreamDelta, SystemMessage,
+    ThinkingLevel, ToolCall, ToolContext, ToolError, ToolRegistry, ToolResultMessage,
+    TurnEndReason, TurnResult, Usage, UserMessage,
     compaction::CompactionError,
     estimate_entries_tokens, new_entry_id, now_iso8601, now_unix_ms,
     retry::{self, CallFailure, RetrySchedule},
@@ -90,7 +90,6 @@ pub struct Agent {
     last_entry_id: Option<String>,
     entry_sink: Option<EntrySink>,
     queue: AgentQueue,
-    questions: Questions,
     plugins: crate::Plugins,
     since_request: SinceRequest,
 }
@@ -120,15 +119,9 @@ impl Agent {
             last_entry_id: None,
             entry_sink: None,
             queue: AgentQueue::default(),
-            questions: Questions::default(),
             plugins,
             since_request: SinceRequest::default(),
         }
-    }
-
-    /// 前端用它取得工具的提问并交回答案。
-    pub fn questions(&self) -> Questions {
-        self.questions.clone()
     }
 
     /// 前端用它读取插件的界面状态。
@@ -1311,7 +1304,7 @@ impl Agent {
         let started = Instant::now();
         let (progress_tx, mut progress_rx) = mpsc::unbounded_channel();
         let mut queue_updates = self.queue.subscribe();
-        let mut context = ToolContext::with_runtime(
+        let context = ToolContext::with_runtime(
             self.session_id,
             self.config.working_dir.clone(),
             cancellation.clone(),
@@ -1319,9 +1312,6 @@ impl Agent {
                 let _ = progress_tx.send(partial_result);
             },
         );
-        if self.config.interactive {
-            context = context.with_questions(self.questions.clone());
-        }
         let operation = async {
             match self.tools.get(&call.name) {
                 Some(tool) => tool.execute(call.arguments.clone(), context).await,

@@ -1,4 +1,5 @@
-//! 工具向用户提问。工具一侧等回答，前端一侧取走问题、交回答案，两边共用一个 [`Questions`]。
+//! 工具向用户提问的通道。宿主建一个 [`Questions`]，一份交给会提问的插件，用来提问并等待回答；
+//! 一份交给界面，用来取走问题、交回答案。
 
 use std::{
     collections::VecDeque,
@@ -46,7 +47,7 @@ pub struct Answer {
     pub note: Option<String>,
 }
 
-/// 等待回答的问题。Agent 忙时前端也要能取用，所以是单独的句柄。
+/// 等待回答的问题；克隆出来的几份共用同一个队列。
 #[derive(Clone, Default)]
 pub struct Questions(Arc<Mutex<State>>);
 
@@ -86,7 +87,8 @@ impl Questions {
         state.waited + ongoing.unwrap_or_default()
     }
 
-    pub(crate) async fn ask(&self, questions: Vec<Question>) -> Reply {
+    /// 提问并一直等到有回答，没有时限。不再等待时丢弃这个 future，问题随之撤回。
+    pub async fn ask(&self, questions: Vec<Question>) -> Reply {
         let (reply, answer) = oneshot::channel();
         let id = {
             let mut state = self.lock();
@@ -100,7 +102,7 @@ impl Questions {
             state.waiting_since.get_or_insert_with(Instant::now);
             id
         };
-        // 不再等的时候撤回问题，前端随之关掉对话框。
+        // 前端看到问题撤回，就关掉对话框。
         let _withdraw = Withdraw(self, id);
         answer.await.unwrap_or_else(|_| Reply {
             cancelled: true,

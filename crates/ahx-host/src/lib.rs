@@ -22,12 +22,12 @@ use tools::Choice;
 use trust::{Decision, TrustStore};
 
 pub use ahx_core::{
-    Agent, AgentEvent, AgentQueue, Answer, AssistantMessage, BashExecutionMessage,
-    CancellationToken, ContentBlock, ContextUsage, CustomMessage, DEFAULT_CONTEXT_WINDOW,
-    ImageContent, Message, PluginView, Plugins, Question, QuestionOption, Questions, QueueSnapshot,
-    Reply, SessionId, StopReason, ThinkingLevel, Tone, ToolResultMessage, TurnEndReason,
-    TurnResult, Usage, ViewLine, async_trait,
+    Agent, AgentEvent, AgentQueue, AssistantMessage, BashExecutionMessage, CancellationToken,
+    ContentBlock, ContextUsage, CustomMessage, DEFAULT_CONTEXT_WINDOW, ImageContent, Message,
+    PluginView, Plugins, QueueSnapshot, SessionId, StopReason, ThinkingLevel, Tone,
+    ToolResultMessage, TurnEndReason, TurnResult, Usage, ViewLine, async_trait,
 };
+pub use ahx_question::{Answer, Question, QuestionOption, Questions, Reply};
 pub use ahx_tools::{BashRun, Shell};
 pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_header};
 pub use models::{ConnectedModel, Entry as ModelEntry, Switch as ModelSwitch};
@@ -105,6 +105,8 @@ pub trait TrustDecider: Send {
 
 pub struct PreparedHost {
     pub agent: Agent,
+    /// 插件向用户提的问题，由界面取走并交回答案。
+    pub questions: Questions,
     pub workspace: PathBuf,
     pub catalog: ModelCatalog,
     pub current_model: Option<usize>,
@@ -288,7 +290,7 @@ pub async fn prepare(
         exclude: &excluded_tools,
         no_tools: options.no_tools,
     };
-    let (registry, workspace) = registry(&config, &choice, options.interactive)?;
+    let (registry, workspace, questions) = registry(&config, &choice, options.interactive)?;
     let shell = shell(&config);
 
     let model = if let Some((loaded, _)) = &loaded_session {
@@ -395,7 +397,6 @@ pub async fn prepare(
         thinking_level: runtime_thinking,
         retry: config.retry,
         compaction: config.compaction,
-        interactive: options.interactive,
     };
     let mut resumed_name = None;
     let resume_on_start = !options.no_session && options.resume_session && loaded_session.is_none();
@@ -456,6 +457,7 @@ pub async fn prepare(
         });
     Ok(Some(PreparedHost {
         agent,
+        questions,
         workspace,
         catalog,
         current_model,
@@ -486,24 +488,27 @@ pub async fn prepare(
     }))
 }
 
+/// 选好的工具、工作目录，以及插件向用户提问的通道。
 fn registry(
     config: &config::Config,
     choice: &Choice<'_>,
     interactive: bool,
-) -> Result<(ToolRegistry, PathBuf)> {
+) -> Result<(ToolRegistry, PathBuf, Questions)> {
     let files = ahx_tools::FileTools::new(&config.workspace)?;
     let root = files.root().to_path_buf();
+    let questions = Questions::default();
     let mut registry = ToolRegistry::new();
     registry.register_tools(files.tools())?;
     registry.register_tools(shell(config).tools())?;
     registry.register_plugin(ahx_todo::TodoPlugin::default())?;
-    registry.register_plugin(ahx_ask::AskPlugin)?;
+    registry.register_plugin(ahx_ask::AskPlugin::new(questions.clone()))?;
     let mut selected = tools::select(registry.names(), &tools::DEFAULT_TOOLS, choice)?;
     if !interactive {
-        selected.retain(|name| !registry.get(name).is_some_and(|tool| tool.needs_user()));
+        // 没有界面就没有人回答。工具照常登记，设置里写了它不会被当成未知工具。
+        selected.retain(|name| name != ahx_ask::TOOL_NAME);
     }
     registry.retain_ordered(&selected);
-    Ok((registry, root))
+    Ok((registry, root, questions))
 }
 
 fn shell(config: &config::Config) -> Shell {

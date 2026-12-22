@@ -6,6 +6,7 @@ members = [
     "crates/ahx-openai",
     "crates/ahx-anthropic",
     "crates/ahx-google",
+    "crates/ahx-question",
     "crates/ahx-tools",
     "crates/ahx-host",
     "crates/ahx-cli",
@@ -26,6 +27,7 @@ ahx-openai = { path = "crates/ahx-openai" }
 ahx-anthropic = { path = "crates/ahx-anthropic" }
 ahx-google = { path = "crates/ahx-google" }
 ahx-host = { path = "crates/ahx-host" }
+ahx-question = { path = "crates/ahx-question" }
 ahx-todo = { path = "plugins/ahx-todo" }
 ahx-tools = { path = "crates/ahx-tools" }
 async-trait = "0.1"

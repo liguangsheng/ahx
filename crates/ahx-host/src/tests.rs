@@ -12,7 +12,7 @@ fn config(workspace: &std::path::Path) -> config::Config {
 
 fn declared(choice: &Choice<'_>) -> Vec<String> {
     let dir = tempfile::tempdir().unwrap();
-    let (registry, _) = registry(&config(dir.path()), choice, true).unwrap();
+    let (registry, ..) = registry(&config(dir.path()), choice, true).unwrap();
     registry
         .definitions()
         .iter()
@@ -22,7 +22,7 @@ fn declared(choice: &Choice<'_>) -> Vec<String> {
 
 fn declared_json(choice: &Choice<'_>) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
-    let (registry, _) = registry(&config(dir.path()), choice, true).unwrap();
+    let (registry, ..) = registry(&config(dir.path()), choice, true).unwrap();
     registry
         .definitions()
         .iter()
@@ -101,7 +101,7 @@ fn tool_selection_keeps_pi_order() {
 #[test]
 fn unselected_tools_stay_registered_but_hidden() {
     let dir = tempfile::tempdir().unwrap();
-    let (chosen, _) = registry(&config(dir.path()), &Choice::default(), true).unwrap();
+    let (chosen, ..) = registry(&config(dir.path()), &Choice::default(), true).unwrap();
     assert!(chosen.get("grep").is_none());
     assert!(chosen.get("find").is_none());
     assert_eq!(
@@ -146,7 +146,7 @@ fn tools_that_wait_for_the_user_need_an_interface() {
         ..Choice::default()
     };
     let offered = |interactive| {
-        let (registry, _) = registry(&config(dir.path()), &choice, interactive).unwrap();
+        let (registry, ..) = registry(&config(dir.path()), &choice, interactive).unwrap();
         let definitions = registry.definitions().iter();
         definitions
             .map(|definition| definition.name.clone())
@@ -199,7 +199,7 @@ fn render_prompt_case(
         tools: selected.as_deref(),
         ..Choice::default()
     };
-    let (registry, _) = registry(&config(workspace), &choice, true).unwrap();
+    let (registry, ..) = registry(&config(workspace), &choice, true).unwrap();
     let sources = crate::prompt::Sources {
         system: system_prompt,
         append: &append,

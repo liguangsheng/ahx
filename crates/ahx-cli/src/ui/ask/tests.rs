@@ -5,7 +5,7 @@ use crate::{
     app::{App, Dialog},
     test_support::{app_and_questions, chord, describe, fixture_lines, press, type_text},
 };
-use ahx_core::{QuestionOption, Reply, SessionId, ToolContext};
+use ahx_host::{QuestionOption, Reply};
 use crossterm::event::{KeyCode, KeyModifiers};
 use serde_json::Value;
 
@@ -107,9 +107,8 @@ async fn dialog_matches_the_extension() {
         let name = scene["name"].as_str().unwrap();
         let size = |key: &str| scene[key].as_u64().unwrap() as u16;
         let (mut app, channel) = app_and_questions();
-        let context = ToolContext::new(SessionId::nil(), "/".into()).with_questions(channel);
         let asked = questions(&scene["questions"]);
-        let answer = tokio::spawn(async move { context.ask(asked).await });
+        let answer = tokio::spawn(async move { channel.ask(asked).await });
         tokio::task::yield_now().await;
         assert!(app.poll_questions(), "{name}");
 
@@ -140,11 +139,7 @@ async fn dialog_matches_the_extension() {
         }
         play(&mut app, &scene["last"]).await;
         assert!(app.dialog.is_none(), "{name}");
-        assert_eq!(
-            answer.await.unwrap().unwrap(),
-            reply(&scene["reply"]),
-            "{name}"
-        );
+        assert_eq!(answer.await.unwrap(), reply(&scene["reply"]), "{name}");
     }
     assert!(different.is_empty(), "{}", different.join("\n"));
 }

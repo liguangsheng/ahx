@@ -1,4 +1,3 @@
-use crate::{Question, Questions, Reply, ToolError};
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt, path::PathBuf, str::FromStr, sync::Arc};
 use tokio_util::sync::CancellationToken;
@@ -567,8 +566,6 @@ pub struct AgentConfig {
     pub thinking_level: ThinkingLevel,
     pub retry: RetryConfig,
     pub compaction: crate::CompactionSettings,
-    /// 有前端回答工具的提问；为 false 时提问立即失败，而不是一直等下去。
-    pub interactive: bool,
 }
 
 impl Default for AgentConfig {
@@ -584,7 +581,6 @@ impl Default for AgentConfig {
             thinking_level: ThinkingLevel::default(),
             retry: RetryConfig::default(),
             compaction: crate::CompactionSettings::default(),
-            interactive: false,
         }
     }
 }
@@ -595,7 +591,6 @@ pub struct ToolContext {
     pub working_dir: PathBuf,
     cancellation: CancellationToken,
     progress: Arc<dyn Fn(crate::ToolOutput) + Send + Sync>,
-    questions: Option<Questions>,
 }
 
 impl ToolContext {
@@ -620,26 +615,6 @@ impl ToolContext {
         (self.progress)(partial_result);
     }
 
-    /// 提问由这个句柄的另一端回答。
-    pub fn with_questions(mut self, questions: Questions) -> Self {
-        self.questions = Some(questions);
-        self
-    }
-
-    /// 向用户提问，一直等到有回答。没有人能回答，或者本轮被中断时返回错误。
-    pub async fn ask(&self, questions: Vec<Question>) -> Result<Reply, ToolError> {
-        let Some(user) = &self.questions else {
-            return Err(ToolError::Direct(
-                "Error: UI not available (running in non-interactive mode)".into(),
-            ));
-        };
-        tokio::select! {
-            biased;
-            () = self.cancellation.cancelled() => Err(ToolError::Direct("cancelled".into())),
-            reply = user.ask(questions) => Ok(reply),
-        }
-    }
-
     pub(crate) fn with_runtime(
         session_id: SessionId,
         working_dir: PathBuf,
@@ -651,7 +626,6 @@ impl ToolContext {
             working_dir,
             cancellation,
             progress: Arc::new(progress),
-            questions: None,
         }
     }
 }

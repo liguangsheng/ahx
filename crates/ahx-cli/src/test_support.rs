@@ -4,10 +4,12 @@ use crate::{
 };
 use ahx_core::{
     Agent, AgentConfig, AssistantMessage, CompletionRequest, ContentBlock, Entry, EntryPayload,
-    Message, Model, ModelError, Questions, StopReason, TextSink, ToolRegistry, ToolResultMessage,
-    Usage, UserMessage, async_trait,
+    Message, Model, ModelError, StopReason, TextSink, ToolRegistry, ToolResultMessage, Usage,
+    UserMessage, async_trait,
 };
-use ahx_host::{ModelCatalog, StartupOptions, TrustDecider, TrustDecision, TrustPrompt, prepare};
+use ahx_host::{
+    ModelCatalog, Questions, StartupOptions, TrustDecider, TrustDecision, TrustPrompt, prepare,
+};
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
@@ -52,9 +54,9 @@ pub(crate) fn app() -> App {
 /// 界面，以及工具向它提问的通道。
 pub(crate) fn app_and_questions() -> (App, Questions) {
     let agent = Agent::new(IdleModel, ToolRegistry::new(), AgentConfig::default());
-    let questions = agent.questions();
     let mut app = App::new(agent, "/workspace/ahx".into(), true);
     app.motion.now = Duration::from_secs(1);
+    let questions = app.questions.clone();
     (app, questions)
 }
 

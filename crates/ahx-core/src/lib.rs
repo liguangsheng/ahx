@@ -3,7 +3,6 @@ pub mod compaction;
 mod context;
 mod model;
 mod plugin;
-mod question;
 mod queue;
 mod retry;
 mod types;
@@ -25,7 +24,6 @@ pub use plugin::{
     Boundary, Plugin, PluginManifest, PluginView, Plugins, RegistryError, Tone, Tool, ToolError,
     ToolOutput, ToolPrompt, ToolRegistry, ViewLine,
 };
-pub use question::{Answer, Question, QuestionOption, Questions, Reply};
 pub use queue::{AgentQueue, QueueSnapshot};
 pub use tokio_util::sync::CancellationToken;
 pub use types::{

@@ -475,6 +475,7 @@ crates/ahx-host       配置、模型目录、提示词、信任、工具选择�
 crates/ahx-diff       逐行和逐词比较，供 edit 工具和界面使用
 crates/ahx-openai     OpenAI Chat Completions 兼容适配器，支持 JSON/SSE
 crates/ahx-tools      内置工具：read、bash、edit、write、grep、find、ls，以及输入框的 !命令
+crates/ahx-question   插件向用户提问的通道
 crates/ahx-cli        命令行入口与 fullscreen ratatui 前端
 plugins/ahx-todo      todo 工具：分阶段的任务计划
 plugins/ahx-ask       ask_user_question 工具：把拿不准的地方列成选项问用户
@@ -531,7 +532,7 @@ registry.register_plugin(MyPlugin)?;
 
 这几个方法同步调用，只应读写内存；插件和它的工具通过 `Arc` 共用状态。插件消息对模型是一条 user 消息。
 
-工具执行时可以用 `ToolContext::ask` 向用户提问并等待回答，前端从 `Agent::questions()` 取问题、交回答案。这样的工具要让 `Tool::needs_user` 返回 `true`，没有界面时宿主就不提供它。
+插件要向用户提问时，在构造时接收一个 `ahx_question::Questions`，工具执行时用它的 `ask` 提问并等待回答，本轮中断时停止等待；例子见 `plugins/ahx-ask`。这个通道由宿主创建，另一份交给界面取问题、交答案；没有界面时宿主不提供这样的工具。`ahx-core` 不经手提问。
 
 插件边界是静态 Rust ABI：后续扩展直接增加 workspace member crate，并在宿主显式注册。没有运行时扫描、`libloading`、脚本执行或隐式权限提升。
 

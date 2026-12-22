@@ -1,6 +1,7 @@
 //! 从工具参数取出问题并检查。形状有偏差但看得懂时照常接受，省得模型重写一遍。
 
-use ahx_core::{Question, QuestionOption, ToolError};
+use ahx_core::ToolError;
+use ahx_question::{Question, QuestionOption};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::collections::HashSet;

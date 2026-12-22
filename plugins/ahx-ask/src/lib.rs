@@ -1,5 +1,6 @@
 //! `ask_user_question` 工具：把拿不准的地方列成选项让用户决定，行为照 Pi 的扩展
-//! @juicesharp/rpiv-ask-user-question 2.16.0。对话框由前端负责，这里只管参数和给模型的措辞。
+//! @juicesharp/rpiv-ask-user-question 2.16.0。对话框由界面负责，经 [`Questions`] 与这里相连；
+//! 这里只管参数和给模型的措辞。
 
 mod parse;
 mod report;
@@ -8,11 +9,21 @@ use ahx_core::{
     Plugin, PluginManifest, Tool, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolPrompt,
     async_trait,
 };
+use ahx_question::Questions;
 use serde_json::{Value, json};
 
-const TOOL_NAME: &str = "ask_user_question";
+pub const TOOL_NAME: &str = "ask_user_question";
 
-pub struct AskPlugin;
+pub struct AskPlugin {
+    questions: Questions,
+}
+
+impl AskPlugin {
+    /// `questions` 的另一头要有人回答，否则工具会一直等下去。
+    pub fn new(questions: Questions) -> Self {
+        Self { questions }
+    }
+}
 
 impl Plugin for AskPlugin {
     fn manifest(&self) -> PluginManifest {
@@ -24,11 +35,11 @@ impl Plugin for AskPlugin {
     }
 
     fn tools(&self) -> Vec<Box<dyn Tool>> {
-        vec![Box::new(AskTool)]
+        vec![Box::new(AskTool(self.questions.clone()))]
     }
 }
 
-struct AskTool;
+struct AskTool(Questions);
 
 #[async_trait]
 impl Tool for AskTool {
@@ -47,17 +58,19 @@ impl Tool for AskTool {
         }
     }
 
-    fn needs_user(&self) -> bool {
-        true
-    }
-
     async fn execute(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
         let questions = parse::questions(&input)?;
         if let Some(problem) = parse::problem(&questions) {
             return Ok(report::rejected(&problem));
         }
-        let reply = context.ask(questions.clone()).await?;
-        Ok(report::answered(&questions, &reply))
+        // 本轮中断时马上结束，不等 Agent 留给工具收尾的时间用完。
+        tokio::select! {
+            biased;
+            () = context.cancellation_token().cancelled() => {
+                Err(ToolError::Direct("cancelled".into()))
+            }
+            reply = self.0.ask(questions.clone()) => Ok(report::answered(&questions, &reply)),
+        }
     }
 }
 
