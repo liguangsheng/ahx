@@ -92,6 +92,12 @@ impl Editor {
         self.content.lines.join("\n")
     }
 
+    /// 写的是不是 `!` 命令；开头的空白不算。
+    pub(crate) fn is_shell_command(&self) -> bool {
+        let mut chars = self.content.lines.iter().flat_map(|line| line.chars());
+        chars.find(|c| !c.is_whitespace()) == Some('!')
+    }
+
     /// 粘贴标记换回原文后的内容。
     pub(crate) fn expanded(&self) -> String {
         let mut output = String::new();

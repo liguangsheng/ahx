@@ -1,162 +1,136 @@
-//! 页脚：模型、thinking 档位、路径、git、上下文占用、缓存、费用和插件标签，用点隔开。
-//! 样式同 pi-powerline-footer。
+//! 状态栏，固定一行：左边是模型、思考档位和费用，右边是目录和分支。
+//! 上下文占用画在输入框的下边线上，见 [`super::ruler`]。
+//!
+//! ```text
+//!    Opus 5.6  max   $0.09                     ~/Projects/ahx  main ±2
+//! ```
 
-use super::{format_tokens, home_path};
+use super::home_path;
 use crate::{
     app::App,
-    text::{line_width, plain, truncate},
+    text::{clip_path, line_width, plain, truncate, width as text_width},
     theme::{Theme, Token, thinking_token},
+    transcript::GUTTER,
 };
 use ahx_host::ThinkingLevel;
-use ratatui::{
-    style::{Color, Style},
-    text::{Line, Span},
-};
+use ratatui::text::{Line, Span};
 
-const MODEL: Color = Color::Rgb(0xd7, 0x87, 0xaf);
-const PATH: Color = Color::Rgb(0x00, 0xaf, 0xaf);
-const SEPARATOR: Color = Color::Indexed(244);
-const RAINBOW: [Color; 8] = [
-    Color::Rgb(0xb2, 0x81, 0xd6),
-    Color::Rgb(0xd7, 0x87, 0xaf),
-    Color::Rgb(0xfe, 0xbc, 0x38),
-    Color::Rgb(0xe4, 0xc0, 0x0f),
-    Color::Rgb(0x89, 0xd2, 0x81),
-    Color::Rgb(0x00, 0xaf, 0xaf),
-    Color::Rgb(0x17, 0x8f, 0xb9),
-    Color::Rgb(0xb2, 0x81, 0xd6),
-];
+/// 两组之间至少隔几列，一组里的几项也隔这么多。
+const GAP: usize = 3;
+/// 最后一级目录的名字很长时，至少留这么多列，再少就不写路径。
+const LEAST_PATH: usize = 12;
 
-type Segment = Vec<Span<'static>>;
+type Spans = Vec<Span<'static>>;
 
-/// 一行放不下时折到第二行，再多的不显示。
-pub(super) fn lines(app: &App, width: usize) -> Vec<Line<'static>> {
-    // 左右各留一列。
-    let room = width.saturating_sub(2);
-    let mut rows: Vec<Line<'static>> = Vec::new();
-    for segment in segments(app) {
-        let segment = Line::from(segment);
-        let fits = |row: &&mut Line| line_width(row) + 2 + line_width(&segment) <= room;
-        if let Some(row) = rows.last_mut().filter(fits) {
-            row.push_span(" ");
-            row.push_span(Span::styled(".", Style::new().fg(SEPARATOR)));
-            row.push_span(" ");
-            row.spans.extend(segment.spans);
-        } else if rows.len() < 2 {
-            let mut row = truncate(&segment, room, "…");
-            row.spans.insert(0, Span::raw(" "));
-            rows.push(row);
-        } else {
-            break;
-        }
+pub(super) fn line(app: &App, width: usize) -> Line<'static> {
+    // 左边与输入框的文字对齐，右边与边线对齐。
+    let room = width.saturating_sub(GUTTER + 1);
+    let model = model(app);
+    let branch = branch(app);
+    let path = home_path(&app.workspace);
+
+    // 放不下时插件标签先让位，然后是费用。
+    let mut extras = extras(app);
+    let least = size(&model) + GAP + size(&place(&path, &branch, &app.theme));
+    while !extras.is_empty() && least + size(&joined(&extras)) > room {
+        extras.pop();
     }
-    rows
+    let mut left = model;
+    left.extend(joined(&extras));
+
+    // 再从头部省略路径，然后是分支。
+    let spare = room.saturating_sub(size(&left) + GAP);
+    let beside = size(&place("", &branch, &app.theme));
+    let mut right = if spare >= beside + least_path(&path) {
+        place(&clip_path(&path, spare - beside), &branch, &app.theme)
+    } else {
+        branch
+    };
+    if size(&right) > spare {
+        right.clear();
+    }
+
+    let left = truncate(&Line::from(left), room, "…");
+    let between = room.saturating_sub(line_width(&left) + size(&right));
+    let mut line = Line::raw(" ".repeat(GUTTER));
+    line.spans.extend(left.spans);
+    line.push_span(" ".repeat(between));
+    line.spans.extend(right);
+    line
 }
 
-fn segments(app: &App) -> Vec<Segment> {
+/// 从头部省略后要写得下最后一级目录，例如 `…/ahx`。
+fn least_path(path: &str) -> usize {
+    let last = path.rsplit('/').next().unwrap_or(path);
+    LEAST_PATH
+        .min(text_width("…/") + text_width(last))
+        .min(text_width(path))
+}
+
+fn size(spans: &[Span<'_>]) -> usize {
+    spans.iter().map(|span| text_width(&span.content)).sum()
+}
+
+/// `Opus 5.6  max`；不思考时只写模型。
+fn model(app: &App) -> Spans {
     let theme = &app.theme;
-    let paint = |text: String, token| Span::styled(plain(&text), theme.fg(token));
-    let model = app.model.strip_prefix("Claude ").unwrap_or(&app.model);
-    let mut segments = vec![
-        vec![Span::styled(plain(model), Style::new().fg(MODEL))],
-        thinking(app.thinking_level, theme),
-        vec![Span::styled(
-            home_path(&app.workspace),
-            Style::new().fg(PATH),
-        )],
-    ];
-    segments.extend(git(app));
-    segments.push(vec![context(app)]);
-    if app.spending.cache_read > 0 {
-        let tokens = format_tokens(app.spending.cache_read);
-        segments.push(vec![paint(format!("cache in: {tokens}"), Token::Muted)]);
-    }
-    if app.spending.cost > 0.0 {
-        let cost = format!("${:.2}", app.spending.cost);
-        segments.push(vec![paint(cost, Token::Text)]);
-    }
-    let labels = app
-        .plugin_views
-        .iter()
-        .filter_map(|view| view.status.clone());
-    segments.extend(labels.map(|label| vec![paint(label, Token::Accent)]));
-    segments
-}
-
-fn thinking(level: ThinkingLevel, theme: &Theme) -> Segment {
-    let name = match level {
+    let name = app.model.strip_prefix("Claude ").unwrap_or(&app.model);
+    let mut spans = vec![Span::styled(plain(name), theme.fg(Token::Muted))];
+    let level = match app.thinking_level {
+        ThinkingLevel::Off => return spans,
         ThinkingLevel::Minimal => "min".to_owned(),
         ThinkingLevel::Medium => "med".to_owned(),
         level => level.to_string(),
     };
-    let text = format!("think:{name}");
-    if level < ThinkingLevel::High {
-        return vec![Span::styled(text, theme.fg(thinking_token(level)))];
+    let style = theme.fg(thinking_token(app.thinking_level));
+    spans.push(Span::styled(format!("  {level}"), style));
+    spans
+}
+
+/// 费用和插件的标签，放不下时从末尾去掉。
+fn extras(app: &App) -> Spans {
+    let theme = &app.theme;
+    let mut spans = Vec::new();
+    if app.spending.cost > 0.0 {
+        let cost = format!("${:.2}", app.spending.cost);
+        spans.push(Span::styled(cost, theme.fg(Token::Dim)));
     }
-    // high 以上逐字换色。
-    let mut colors = RAINBOW.iter().cycle();
-    text.chars()
-        .map(|c| match c {
-            ':' => Span::raw(":"),
-            c => {
-                let color = colors.next().copied().unwrap_or_default();
-                Span::styled(c.to_string(), Style::new().fg(color))
-            }
-        })
+    let labels = app
+        .plugin_views
+        .iter()
+        .filter_map(|view| view.status.as_ref());
+    spans.extend(labels.map(|label| Span::styled(plain(label), theme.fg(Token::Muted))));
+    spans
+}
+
+fn joined(extras: &[Span<'static>]) -> Spans {
+    let gap = Span::raw(" ".repeat(GAP));
+    extras
+        .iter()
+        .flat_map(|span| [gap.clone(), span.clone()])
         .collect()
 }
 
-/// `⎇ main *1 +2 ?3`：未暂存、已暂存、未跟踪的文件数。
-fn git(app: &App) -> Option<Segment> {
+/// `main ±2`，后面是有改动的文件数；不在仓库里时为空。
+fn branch(app: &App) -> Spans {
     let status = app.git.status();
-    let branch = status.branch.as_ref()?;
-    let changes = [
-        ('*', status.unstaged, Token::Warning),
-        ('+', status.staged, Token::Success),
-        ('?', status.untracked, Token::Muted),
-    ];
-    let dirty = changes.iter().any(|(_, count, _)| *count > 0);
-    let color = if dirty {
-        Token::Warning
-    } else {
-        Token::Success
+    let Some(branch) = &status.branch else {
+        return Vec::new();
     };
-    let mut segment = vec![Span::styled(
-        format!("⎇ {}", plain(branch)),
-        app.theme.fg(color),
-    )];
-    for (mark, count, token) in changes {
-        if count > 0 {
-            segment.push(Span::raw(" "));
-            segment.push(Span::styled(format!("{mark}{count}"), app.theme.fg(token)));
-        }
+    let mut spans = vec![Span::styled(plain(branch), app.theme.fg(Token::Muted))];
+    if status.changed > 0 {
+        let changed = format!(" ±{}", status.changed);
+        spans.push(Span::styled(changed, app.theme.fg(Token::Warning)));
     }
-    Some(segment)
+    spans
 }
 
-/// `293k/1.0M (29.3%) AC`，`AC` 表示会自动压缩；刚压缩完还不知道占用时写 `?`。
-#[allow(clippy::cast_precision_loss)]
-fn context(app: &App) -> Span<'static> {
-    let usage = app.context_usage;
-    let window = format_tokens(usage.context_window);
-    let auto = if app.auto_compact { " AC" } else { "" };
-    if usage.unknown {
-        return Span::styled(format!("?/{window}{auto}"), app.theme.fg(Token::Dim));
+/// 目录和分支，中间隔两列。
+fn place(path: &str, branch: &[Span<'static>], theme: &Theme) -> Spans {
+    let mut spans = vec![Span::styled(plain(path), theme.fg(Token::Dim))];
+    if !branch.is_empty() {
+        spans.push(Span::raw("  "));
+        spans.extend_from_slice(branch);
     }
-    let percent = usage.used_tokens as f64 / usage.context_window.max(1) as f64 * 100.0;
-    let used = format_tokens(usage.used_tokens);
-    Span::styled(
-        format!("{used}/{window} ({percent:.1}%){auto}"),
-        app.theme.fg(context_token(percent)),
-    )
-}
-
-fn context_token(percent: f64) -> Token {
-    if percent > 90.0 {
-        Token::Error
-    } else if percent > 70.0 {
-        Token::Warning
-    } else {
-        Token::Dim
-    }
+    spans
 }

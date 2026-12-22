@@ -1,4 +1,4 @@
-//! 工作区的 git 状态：分支和改动数量，在后台读取，供页脚显示。
+//! 工作区的 git 状态：分支和改动数量，在后台读取，供状态栏显示。
 
 use std::{
     path::PathBuf,
@@ -17,9 +17,8 @@ const FRESH: Duration = Duration::from_secs(5);
 pub(crate) struct GitStatus {
     /// 分支名，游离时是 `a1b2c3d (detached)`；不在仓库里时为 None。
     pub(crate) branch: Option<String>,
-    pub(crate) staged: usize,
-    pub(crate) unstaged: usize,
-    pub(crate) untracked: usize,
+    /// 有改动的文件数，包括没有跟踪的。
+    pub(crate) changed: usize,
 }
 
 pub(crate) struct GitWatch {
@@ -43,6 +42,11 @@ impl GitWatch {
 
     pub(crate) fn status(&self) -> &GitStatus {
         &self.status
+    }
+
+    #[cfg(test)]
+    pub(crate) fn show(&mut self, status: GitStatus) {
+        self.status = status;
     }
 
     /// 文件可能改过了，下次 `poll` 时重新读取。
@@ -108,15 +112,12 @@ fn parse(output: &str) -> GitStatus {
             } else {
                 head.to_owned()
             });
-        } else if line.starts_with("? ") {
-            status.untracked += 1;
-        } else if let ["1" | "2" | "u", changes, ..] =
-            line.split(' ').collect::<Vec<_>>().as_slice()
+        } else if ["1 ", "2 ", "u ", "? "]
+            .iter()
+            .any(|kind| line.starts_with(kind))
         {
-            // 两个字母依次是暂存区和工作区的状态，`.` 表示没有改动。
-            let mut changes = changes.chars();
-            status.staged += usize::from(changes.next().is_some_and(|c| c != '.'));
-            status.unstaged += usize::from(changes.next().is_some_and(|c| c != '.'));
+            // 依次是改动、改名、冲突和没有跟踪的文件，一个文件一行。
+            status.changed += 1;
         }
     }
     status
@@ -141,9 +142,7 @@ mod tests {
             status,
             GitStatus {
                 branch: Some("main".into()),
-                staged: 4,
-                unstaged: 3,
-                untracked: 2,
+                changed: 7,
             }
         );
         let detached = parse("# branch.oid 1234567890abcdef\n# branch.head (detached)\n");

@@ -12,7 +12,7 @@ mod title;
 use super::{
     Env, Place, Presence,
     block::{Block, Gutter},
-    item::{Drawn, lit, rail},
+    item::{Drawn, lit},
 };
 use crate::{
     text::{line_width, plain, width},
@@ -154,7 +154,7 @@ impl ToolCall {
         let gutter = match self.status {
             _ if !place.railed => Gutter::blank(),
             ToolStatus::Failed => Gutter::rail(theme.fg(Token::Error)),
-            _ => Gutter::rail(rail(theme)),
+            _ => Gutter::rail(theme.rule()),
         };
         lit.over(block, &gutter)
     }

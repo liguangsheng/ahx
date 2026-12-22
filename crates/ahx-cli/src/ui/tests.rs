@@ -65,8 +65,11 @@ async fn every_screen_survives_any_size() {
             let screen = Screen::of(&mut app, width, height);
             if width >= 40 && app.dialog.is_none() {
                 let rows = screen.rows();
-                let borders = rows.iter().filter(|row| row.starts_with(" ──")).count();
-                assert_eq!(borders, 2, "{width}x{height} {keys}\n{}", screen.text());
+                let count = |is: fn(&&String) -> bool| rows.iter().filter(is).count();
+                let upper = count(|row| row.starts_with(" ● ") && row.contains("s ──"));
+                let ruler = count(|row| row.ends_with("─ 128k"));
+                let lines = (upper, ruler);
+                assert_eq!(lines, (1, 1), "{width}x{height} {keys}\n{}", screen.text());
             }
             let (columns, lines) = (width.max(1) - 1, height.max(1) - 1);
             let cursor = app.cursor.unwrap_or_default();
@@ -131,26 +134,23 @@ async fn the_header_lists_what_was_loaded_and_expands() {
 }
 
 #[test]
-fn the_top_border_carries_the_activity_and_the_session_name() {
+fn the_upper_line_carries_the_time_and_the_session_name() {
     let mut app = marked();
     app.session_name = Some("重构".into());
     let idle = Screen::of(&mut app, 60, 20);
-    let (_, border) = idle.find("重构");
-    assert_eq!(
-        idle.rows()[border as usize],
-        format!(" {} 重构 ──", "─".repeat(50))
-    );
+    let (_, upper) = idle.find("重构");
+    let row = |screen: &Screen| screen.rows()[upper as usize].clone();
+    assert_eq!(row(&idle), format!(" {} 重构", "─".repeat(53)));
+    assert_eq!(idle.at(1, upper).fg, color(&app, Token::ScrollbarTrack));
 
     app.apply_event(AgentEvent::CompactionStarted {
         reason: ahx_core::CompactionReason::Manual,
     });
     app.motion.now += Duration::from_millis(2_300);
-    let busy = Screen::of(&mut app, 80, 20);
-    let row = &busy.rows()[border as usize];
+    let compacting = row(&Screen::of(&mut app, 60, 20));
     assert!(
-        row.starts_with(" ── ● Compacting context... (escape to cancel) 2.3s ─")
-            && row.ends_with("─ 重构 ──"),
-        "{row}"
+        compacting.starts_with(" ● Compacting · 2.3s ──") && compacting.ends_with("── 重构"),
+        "{compacting}"
     );
 
     app.apply_event(AgentEvent::RetryStarted {
@@ -167,88 +167,183 @@ fn the_top_border_carries_the_activity_and_the_session_name() {
         error_message: None,
         entries: Vec::new(),
     });
-    let retrying = Screen::of(&mut app, 100, 20);
-    assert!(retrying.contains("● Retrying (2/100) in 9s... (escape to cancel) 2.3s"));
-    assert_eq!(retrying.cell("● Retrying").fg, color(&app, Token::Warning));
-    assert_eq!(retrying.cell("Retrying").fg, color(&app, Token::Muted));
+    let retrying = Screen::of(&mut app, 60, 20);
+    assert!(row(&retrying).starts_with(" ● Retry 2/100 in 9s · 2.3s ──"));
+    assert_eq!(retrying.cell("Retry").fg, color(&app, Token::Warning));
+
+    // 平常只有转圈和用时；会话名太长时截短，线至少留几列。
+    app.apply_event(AgentEvent::RetryFinished {
+        success: true,
+        attempt: 2,
+        final_error: None,
+    });
+    app.session_name = Some("很长的会话名".repeat(9));
+    let working = row(&Screen::of(&mut app, 60, 20));
+    assert!(
+        working.starts_with(" ● 2.3s ──────") && working.ends_with('…'),
+        "{working}"
+    );
 }
 
 #[tokio::test]
 async fn the_editor_grows_scrolls_and_marks_shell_commands() {
     let mut app = marked();
-    type_text(&mut app, "!ls").await;
+    app.thinking_level = ahx_host::ThinkingLevel::High;
+    type_text(&mut app, "ls").await;
     let screen = Screen::of(&mut app, 60, 20);
-    assert!(screen.contains(" > !ls"));
-    assert_eq!(screen.cell("──").fg, color(&app, Token::BashMode));
-    // 终端光标跟着输入位置，输入法的候选框才会贴在旁边。
-    let (x, y) = screen.find("!ls");
-    assert_eq!(app.cursor, Some((x + 3, y)));
+    assert_eq!(screen.cell("› ls").fg, color(&app, Token::ThinkingHigh));
 
-    app.editor.set_text(
-        &(0..20)
-            .map(|n| format!("第{n}行"))
-            .collect::<Vec<_>>()
-            .join("\n"),
-    );
+    // `!` 画在提示符的位置，正文仍从第 3 列开始。
+    press(&mut app, KeyCode::Home).await;
+    type_text(&mut app, "!").await;
     let screen = Screen::of(&mut app, 60, 20);
-    assert!(screen.contains("↑ 14 more"), "{}", screen.text());
+    let (x, y) = screen.find("! ls");
+    assert_eq!((x, app.cursor), (1, Some((3, y))));
+    assert_eq!(screen.cell("! ls").fg, color(&app, Token::BashMode));
+    press(&mut app, KeyCode::Home).await;
+    Screen::of(&mut app, 60, 20);
+    assert_eq!(app.cursor, Some((1, y)), "光标可以停在 `!` 前面");
+    type_text(&mut app, "!").await;
+    assert_eq!(Screen::of(&mut app, 60, 20).find("!! ls").0, 0);
+
+    let lines: Vec<_> = (0..20).map(|n| format!("第{n}行")).collect();
+    app.editor.set_text(&lines.join("\n"));
+    let screen = Screen::of(&mut app, 60, 20);
+    assert!(screen.contains("── ↑ 14 more ──"), "{}", screen.text());
     assert!(screen.contains("第19行") && !screen.contains("第13行"));
+    for _ in 0..19 {
+        press(&mut app, KeyCode::Up).await;
+    }
+    let screen = Screen::of(&mut app, 60, 20);
+    assert!(screen.contains("── ↓ 14 more ── 128k"), "{}", screen.text());
 }
 
 #[test]
 fn queued_messages_sit_right_above_the_editor() {
     let mut app = marked();
+    app.plugin_views = vec![panel(None, &[("计划", Role::Plain)])];
     app.queued_messages.steering = vec!["adjust\nanswer".into()];
-    app.queued_messages.follow_up = vec!["add tests".into()];
-    let screen = Screen::of(&mut app, 80, 24);
-    let (_, y) = screen.find(" Steering: adjust answer");
-    let rows = screen.rows();
-    assert_eq!(rows[y as usize + 1], " Follow-up: add tests");
+    app.queued_messages.follow_up = vec!["add tests ".repeat(9)];
+    let screen = Screen::of(&mut app, 60, 24);
+    let (_, y) = screen.find("adjust answer");
+    let rows = &screen.rows()[y as usize - 1..];
+    assert_eq!(rows[0], " 计划");
     assert_eq!(
-        rows[y as usize + 2],
-        " ↳ Alt+Up to edit all queued messages"
+        rows[1],
+        format!(" ↳ adjust answer{}steering", " ".repeat(35))
     );
-    assert!(rows[y as usize + 4].starts_with(" ──"), "{}", screen.text());
+    assert!(rows[2].starts_with(" ↳ add tests add") && rows[2].ends_with("…  follow-up"));
+    assert!(rows[3].starts_with(" ──"), "{}", screen.text());
+    assert_eq!(screen.cell("adjust").fg, color(&app, Token::Muted));
 }
 
+/// 下边线是刻度尺：粗的一段是已用的，右端是窗口大小。
 #[test]
-fn the_footer_shows_context_cost_and_plugin_labels() {
+fn the_lower_line_measures_the_context() {
     let mut app = marked();
-    let footer = |app: &mut App| Screen::of(app, 120, 24).rows().pop().unwrap();
-    assert_eq!(
-        footer(&mut app),
-        " test-model . think:off . /workspace/ahx . 0/128k (0.0%) AC"
-    );
-    app.auto_compact = false;
-    app.spending.cache_read = 18_000;
-    app.spending.cost = 0.154;
-    app.plugin_views = vec![panel(Some("BG 2"), &[])];
-    usage(&mut app, 12_000, false);
-    assert!(footer(&mut app).ends_with(" . 12k/128k (9.4%) . cache in: 18k . $0.15 . BG 2"));
-
+    let ruler = |app: &mut App| Screen::of(app, 60, 24).rows()[22].clone();
+    let expected = |thick: usize, used: &str, thin: usize| {
+        format!(" {} {used} {} 128k", "━".repeat(thick), "─".repeat(thin))
+    };
+    usage(&mut app, 32_000, false);
+    assert_eq!(ruler(&mut app), expected(13, "32k", 35));
+    usage(&mut app, 100, false);
+    assert_eq!(ruler(&mut app), expected(1, "100", 47), "用了一点也画一列");
+    usage(&mut app, 127_000, false);
+    assert_eq!(ruler(&mut app), expected(47, "127k", 0));
     // 刚压缩完，下一次回复之前不知道占用多少。
-    usage(&mut app, 12_000, true);
-    assert!(footer(&mut app).contains(" . ?/128k . "));
+    usage(&mut app, 32_000, true);
+    assert_eq!(ruler(&mut app), expected(0, "?", 50));
 
-    // 一行放不下时折到第二行。
-    let rows = Screen::of(&mut app, 60, 24).rows();
-    assert!(rows[22].starts_with(" test-model"), "{rows:?}");
-    assert!(rows[23].ends_with("$0.15 . BG 2"), "{rows:?}");
-}
-
-#[test]
-fn a_filling_context_changes_color() {
-    let mut app = marked();
     for (percent, token) in [
-        (70, Token::Dim),
-        (71, Token::Warning),
-        (90, Token::Warning),
-        (91, Token::Error),
+        (70, None),
+        (71, Some(Token::Warning)),
+        (90, Some(Token::Warning)),
+        (91, Some(Token::Error)),
     ] {
         usage(&mut app, 1_280 * percent, false);
         let screen = Screen::of(&mut app, 100, 24);
-        assert_eq!(screen.cell("/128k").fg, color(&app, token), "{percent}%");
+        let label = format_tokens(1_280 * percent);
+        let colors = [screen.cell("━").fg, screen.cell(&format!("{label} ─")).fg];
+        let calm = [Token::Dim, Token::Muted];
+        let expected = token.map_or(calm, |token| [token, token]);
+        assert_eq!(
+            colors,
+            expected.map(|token| color(&app, token)),
+            "{percent}%"
+        );
     }
+}
+
+/// 占用变化时刻度尺滑过去，新增的一段先亮后暗，之后不再重画。
+#[test]
+fn the_ruler_slides_to_the_new_length() {
+    let mut app = colorful(false);
+    let thick = |app: &mut App| {
+        let row = Screen::of(app, 60, 24).rows()[22].clone();
+        row.chars().filter(|c| *c == '━').count()
+    };
+    usage(&mut app, 12_800, false);
+    let before = thick(&mut app);
+    assert!(!app.animating(), "第一次画时直接到位");
+    usage(&mut app, 102_400, false);
+    assert_eq!(thick(&mut app), before);
+    assert!(app.animating() && app.glowing());
+    app.motion.now += Duration::from_millis(200);
+    let midway = thick(&mut app);
+    app.motion.now += Duration::from_millis(400);
+    let settled = thick(&mut app);
+    assert!(
+        before < midway && midway < settled,
+        "{before} {midway} {settled}"
+    );
+    let screen = Screen::of(&mut app, 60, 24);
+    let (x, y) = screen.find(" 102k");
+    assert_ne!(screen.at(x - 1, y).fg, screen.at(1, y).fg, "末尾还亮着");
+    app.motion.now += Duration::from_secs(1);
+    let screen = Screen::of(&mut app, 60, 24);
+    assert_eq!(screen.at(x - 1, y).fg, screen.at(1, y).fg);
+    assert!(!app.animating());
+}
+
+/// 固定一行，放不下时依次去掉插件标签、费用，再从头部省略路径。
+#[test]
+fn the_status_line_gives_way_from_the_least_important() {
+    let mut app = marked();
+    let line = |app: &mut App, width: u16| Screen::of(app, width, 24).rows().pop().unwrap();
+    let spread = |width: usize, left: &str, right: &str| {
+        let between = width - 4 - left.len() - right.chars().count();
+        format!("   {left}{}{right}", " ".repeat(between))
+    };
+    assert_eq!(
+        line(&mut app, 80),
+        spread(80, "test-model", "/workspace/ahx")
+    );
+
+    app.thinking_level = ahx_host::ThinkingLevel::Max;
+    app.spending.cost = 0.154;
+    app.plugin_views = vec![panel(Some("BG 2"), &[])];
+    for (width, left, right) in [
+        (51, "test-model  max   $0.15   BG 2", "/workspace/ahx"),
+        (50, "test-model  max   $0.15", "/workspace/ahx"),
+        (43, "test-model  max", "/workspace/ahx"),
+        (35, "test-model  max", "…/ahx"),
+    ] {
+        assert_eq!(line(&mut app, width as u16), spread(width, left, right));
+    }
+    assert_eq!(line(&mut app, 24), "   test-model  max");
+
+    app.git.show(crate::git::GitStatus {
+        branch: Some("main".into()),
+        changed: 3,
+    });
+    assert!(line(&mut app, 80).ends_with("/workspace/ahx  main ±3"));
+    let screen = Screen::of(&mut app, 80, 24);
+    assert_eq!(screen.cell("max").fg, color(&app, Token::ThinkingMax));
+    assert_eq!(screen.cell("±3").fg, color(&app, Token::Warning));
+    // 路径省略到放不下时只留分支。
+    assert!(line(&mut app, 36).ends_with("…/ahx  main ±3"));
+    assert!(line(&mut app, 31).ends_with("max     main ±3"));
 }
 
 #[test]
@@ -322,13 +417,13 @@ fn plugin_panels_sit_above_the_editor_and_give_way() {
     let screen = Screen::of(&mut app, 100, 36);
     assert!(screen.contains("LINE-10") && !screen.contains("LINE-11"));
     assert!(screen.contains("… 还有 19 行"));
-    // 很矮的终端里输入框和页脚仍然完整。
+    // 很矮的终端里输入框和状态栏仍然完整。
     let rows = Screen::of(&mut app, 60, 8).rows();
     assert!(
-        rows[4].starts_with(" ──") && rows[6].starts_with(" ──"),
+        rows[4].starts_with(" ──") && rows[6].ends_with("── 128k"),
         "{rows:?}"
     );
-    assert!(rows[7].starts_with(" test-model"), "{rows:?}");
+    assert!(rows[7].starts_with("   test-model"), "{rows:?}");
 }
 
 fn tree(entries: Vec<ahx_core::Entry>) -> App {
@@ -398,10 +493,10 @@ async fn completions_open_below_the_editor() {
     type_text(&mut app, "/model ").await;
     let screen = Screen::of(&mut app, 80, 24);
     let rows = screen.rows();
-    let bottom = rows.iter().rposition(|row| row.starts_with(" ──")).unwrap();
-    assert_eq!(rows[bottom + 1], "→ glm-5.4          compat");
-    assert!(rows.contains(&"  claude-opus-5-5  messages".to_owned()));
-    assert_eq!(screen.cell("glm-5.4").fg, color(&app, Token::Accent));
+    let ruler = rows.iter().rposition(|row| row.ends_with(" 128k")).unwrap();
+    assert_eq!(rows[ruler + 1], " › glm-5.4          compat");
+    assert!(rows.contains(&"   claude-opus-5-5  messages".to_owned()));
+    assert_eq!(screen.cell("glm-5.4").fg, color(&app, Token::Text));
 }
 
 #[tokio::test]
@@ -589,6 +684,82 @@ fn light_follows_the_work_and_then_goes_out() {
     assert_eq!(lit(&mut still, "$ cargo", Token::Muted), "");
     assert!(Screen::of(&mut still, 80, 24).contains(" ● $ cargo"));
     assert!(!still.glowing());
+}
+
+/// 上边线里变了颜色的列。
+fn bright(app: &mut App) -> Vec<u16> {
+    let screen = Screen::of(app, 80, 24);
+    let rule = app.theme.rule();
+    let y = screen.find("s ──").1;
+    let lit = |x: &u16| {
+        let cell = screen.at(*x, y);
+        cell.symbol() == "─" && (Some(cell.fg), cell.modifier) != (rule.fg, rule.add_modifier)
+    };
+    (0..80).filter(lit).collect()
+}
+
+/// 做事时光沿着上边线流过；做完时整条线亮一下再暗下去。
+#[test]
+fn light_flows_along_the_upper_line_while_working() {
+    for true_color in [true, false] {
+        let mut app = colorful(false);
+        if !true_color {
+            app.theme = Theme::system(&Display::default());
+        }
+        app.apply_event(AgentEvent::CompactionStarted {
+            reason: ahx_core::CompactionReason::Manual,
+        });
+        let start = app.motion.now;
+        let mut at = |milliseconds| {
+            app.motion.now = start + Duration::from_millis(milliseconds);
+            assert!(app.glowing());
+            bright(&mut app)
+        };
+        let (early, late) = (at(800), at(1_600));
+        assert!(
+            !early.is_empty() && early.last() < late.last(),
+            "{early:?} {late:?}"
+        );
+        assert!(early.first() < late.first(), "{early:?} {late:?}");
+        assert_eq!(at(800 + 2_400), early, "一遍遍流过");
+    }
+
+    // 等着重试时没有在做事，光停下来。
+    let mut app = colorful(false);
+    app.apply_event(AgentEvent::RetryStarted {
+        attempt: 1,
+        max_attempts: 3,
+        delay_ms: 9_000,
+        error_message: "HTTP 503".into(),
+    });
+    app.motion.now += Duration::from_millis(1_000);
+    assert!(bright(&mut app).is_empty());
+
+    let mut still = colorful(true);
+    still.busy = true;
+    still.motion.now += Duration::from_millis(1_000);
+    assert!(bright(&mut still).is_empty());
+    assert!(!still.glowing());
+}
+
+#[test]
+fn the_upper_line_fades_out_after_the_work() {
+    let mut app = colorful(false);
+    app.apply_event(AgentEvent::MessageAdded {
+        message: user("做事"),
+    });
+    app.apply_event(entry_of_a_finished_turn());
+    app.busy = false;
+    let ended = app.motion.now;
+    let mut line = |milliseconds| {
+        app.motion.now = ended + Duration::from_millis(milliseconds);
+        Screen::of(&mut app, 80, 24).at(40, 20).clone()
+    };
+    assert_eq!(line(0).symbol(), "─");
+    let colors = [100, 500, 1_000].map(|milliseconds| line(milliseconds).fg);
+    assert!(colors[0] != colors[1] && colors[1] != colors[2]);
+    assert_eq!(colors[2], app.theme.color(Token::ScrollbarTrack));
+    assert!(!app.animating());
 }
 
 #[test]

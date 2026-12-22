@@ -336,6 +336,19 @@ async fn text_below_the_conversation_can_be_selected_too() {
     click(&mut app, (x, y)).await;
     click(&mut app, (x, y)).await;
     assert_eq!(crate::clipboard::copied(), "test-model");
+
+    // 整行选中时，左边的提示符和空白不带进去。
+    app.editor.set_text("第一行\n第二行");
+    let (_, y) = draw(&mut app).find("第一行");
+    down(&mut app, (0, y)).await;
+    drag(&mut app, (59, y + 1)).await;
+    up(&mut app, (59, y + 1)).await;
+    assert_eq!(crate::clipboard::copied(), "第一行\n第二行");
+    let (x, y) = draw(&mut app).find("test-model");
+    down(&mut app, (0, y)).await;
+    drag(&mut app, (x + 9, y)).await;
+    up(&mut app, (x + 9, y)).await;
+    assert_eq!(crate::clipboard::copied(), "test-model");
 }
 
 #[tokio::test]
@@ -385,6 +398,13 @@ async fn clicks_place_the_cursor_and_choose_suggestions() {
     click(&mut app, (x, y)).await;
     type_text(&mut app, "，").await;
     assert_eq!(app.editor.text(), "你好，世界");
+
+    // `!` 画在提示符的位置，点正文时要算上它。
+    app.editor.set_text("!make test");
+    let at = draw(&mut app).find("test");
+    click(&mut app, at).await;
+    type_text(&mut app, "-j8 ").await;
+    assert_eq!(app.editor.text(), "!make -j8 test");
 
     app.editor.set_text("");
     type_text(&mut app, "/mo").await;

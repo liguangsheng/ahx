@@ -271,11 +271,9 @@ impl App {
 
 fn compaction_label(reason: ahx_core::CompactionReason) -> &'static str {
     match reason {
-        ahx_core::CompactionReason::Manual => "Compacting context... (escape to cancel)",
-        ahx_core::CompactionReason::Threshold => "Auto-compacting... (escape to cancel)",
-        ahx_core::CompactionReason::Overflow => {
-            "Context overflow detected, Auto-compacting... (escape to cancel)"
-        }
+        ahx_core::CompactionReason::Manual => "Compacting",
+        ahx_core::CompactionReason::Threshold => "Auto-compacting",
+        ahx_core::CompactionReason::Overflow => "Context overflow, compacting",
     }
 }
 

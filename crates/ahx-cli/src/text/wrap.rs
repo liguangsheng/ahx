@@ -184,3 +184,19 @@ pub(crate) fn truncate(line: &Line<'_>, limit: usize, ellipsis: &'static str) ->
     }
     result
 }
+
+/// 从头部省略目录，例如 `…/transcript/item.rs`；连文件名都放不下时截断它。
+pub(crate) fn clip_path(path: &str, room: usize) -> String {
+    if width(path) <= room {
+        return path.to_owned();
+    }
+    let mut name = path;
+    while let Some((_, rest)) = name.split_once('/') {
+        name = rest;
+        let short = format!("…/{rest}");
+        if width(&short) <= room {
+            return short;
+        }
+    }
+    truncate(&Line::raw(name), room, "…").to_string()
+}

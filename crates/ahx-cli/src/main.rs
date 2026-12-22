@@ -4,6 +4,7 @@ mod editor;
 mod files;
 mod git;
 mod listing;
+mod meter;
 mod motion;
 mod selection;
 mod signals;
@@ -659,7 +660,7 @@ async fn run_loop(
                 if dirty || was_animating || app.animating() {
                     session.draw(|frame| {
                         ui::draw(frame, app);
-                        app.cursor
+                        app.caret()
                     })?;
                 }
                 if app.title() != title {

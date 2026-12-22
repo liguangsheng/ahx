@@ -1,4 +1,4 @@
-//! 全屏界面的绘制：上面是滚动的对话区，下面依次是排队消息、插件面板、输入框或选择器、页脚。
+//! 全屏界面的绘制：上面是滚动的对话区，下面依次是插件面板、排队消息、输入框或选择器、状态栏。
 
 mod ask;
 mod chat;
@@ -9,6 +9,7 @@ pub(crate) mod light;
 mod menu;
 #[cfg(test)]
 mod random_tests;
+mod ruler;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -16,8 +17,9 @@ pub(crate) mod trust;
 
 use crate::{
     app::{App, Dialog},
-    text::{plain, truncate},
+    text::{line_width, plain, truncate, width as text_width},
     theme::Token,
+    transcript::GUTTER,
 };
 use dialogs::{Panel, Sources};
 use ratatui::{
@@ -37,8 +39,10 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         return;
     }
     app.auto_scroll();
+    app.meter
+        .follow(ruler::share(app), app.motion.now, !app.motion.reduced);
     let width = usize::from(screen.width);
-    let footer = footer::lines(app, width);
+    let footer = footer::line(app, width);
     let queue = queue_lines(app, width);
     let widgets = widget_lines(app, width, usize::from(screen.height / 3));
 
@@ -49,7 +53,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         room -= size;
         size
     };
-    let footer_height = take(footer.len(), 1);
+    let footer_height = take(1, 1);
     let (input, menu) = input_lines(app, screen, screen.height - 1 - footer_height);
     let input_height = take(input.height(), 3);
     let menu_height = take(menu.len(), 0);
@@ -58,15 +62,15 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
 
     let [
         chat,
-        queue_area,
         widget_area,
+        queue_area,
         input_area,
         menu_area,
         footer_area,
     ] = Layout::vertical([
         Constraint::Min(1),
-        Constraint::Length(queue_height),
         Constraint::Length(widget_height),
+        Constraint::Length(queue_height),
         Constraint::Length(input_height),
         Constraint::Length(menu_height),
         Constraint::Length(footer_height),
@@ -87,7 +91,8 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     }
     app.regions.menu = menu_area;
     draw_lines(frame, menu_area, menu);
-    draw_lines(frame, footer_area, footer);
+    draw_lines(frame, footer_area, vec![footer]);
+    uncover_cursor(frame, app);
     let dock = Rect::new(
         0,
         chat.bottom(),
@@ -96,6 +101,15 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     );
     select_docked(frame, dock, app);
     draw_flash(frame, screen, app);
+}
+
+/// 选择器和提问对话框把光标画成反色的一格；屏幕上用的是终端自己的光标，那一格恢复原样。
+fn uncover_cursor(frame: &mut Frame, app: &App) {
+    if let Some(at) = app.cursor
+        && let Some(cell) = frame.buffer_mut().cell_mut(at)
+    {
+        cell.modifier.remove(Modifier::REVERSED);
+    }
 }
 
 /// 记下对话区下面各行的文字，并标出其中选中的部分。
@@ -169,7 +183,7 @@ fn input_lines(app: &mut App, screen: Rect, room: u16) -> (Input, Vec<Line<'stat
             let menu = app
                 .completion
                 .as_ref()
-                .map(|menu| menu::lines(menu, width, &app.theme));
+                .map(|menu| menu::lines(menu, width, app.tone(), &app.theme));
             return (Input::Editor(height), menu.unwrap_or_default());
         }
     };
@@ -189,24 +203,27 @@ fn draw_line(frame: &mut Frame, area: Rect, line: &Line<'_>) {
     frame.render_widget(line, area);
 }
 
+/// 排队的消息紧贴在输入框上方，右端写它什么时候送达：下一步之前，还是这一轮结束之后。
 fn queue_lines(app: &App, width: usize) -> Vec<Line<'static>> {
     let queued = &app.queued_messages;
-    let steering = queued.steering.iter().map(|text| ("Steering", text));
-    let follow_up = queued.follow_up.iter().map(|text| ("Follow-up", text));
-    let style = app.theme.fg(Token::Dim);
-    let mut lines: Vec<Line<'static>> = steering
-        .chain(follow_up)
-        .map(|(label, text)| {
-            let text = plain(text).replace('\n', " ");
-            let line = Line::from(Span::styled(format!(" {label}: {text}"), style));
-            truncate(&line, width.saturating_sub(1), "…")
-        })
-        .collect();
-    if !lines.is_empty() {
-        lines.insert(0, Line::default());
-        lines.push(Line::styled(" ↳ Alt+Up to edit all queued messages", style));
-    }
-    lines
+    let steering = queued.steering.iter().map(|text| (text, "steering"));
+    let follow_up = queued.follow_up.iter().map(|text| (text, "follow-up"));
+    let dim = app.theme.fg(Token::Dim);
+    let line = |(text, kind): (&String, &str)| {
+        // 右边与边线对齐，和正文至少隔两列。
+        let room = width.saturating_sub(GUTTER + 1 + text_width(kind) + 2);
+        let text = Line::from(plain(text).replace('\n', " "));
+        let text = truncate(&text, room, "…");
+        let between = room.saturating_sub(line_width(&text)) + 2;
+        Line::from(vec![
+            Span::raw(" "),
+            Span::styled("↳ ", dim),
+            Span::styled(text.to_string(), app.theme.fg(Token::Muted)),
+            Span::raw(" ".repeat(between)),
+            Span::styled(kind.to_owned(), dim),
+        ])
+    };
+    steering.chain(follow_up).map(line).collect()
 }
 
 /// 输入框上方恒有一行空行，然后是插件面板；面板太长时写明省略了多少。

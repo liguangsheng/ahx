@@ -774,11 +774,13 @@ def main():
             return f"{value / 1_000_000:.1f}M"
         return f"{value // 1_000_000 + int(value % 1_000_000 >= 500_000)}M"
 
-    def context_meter():
+    def expect_context():
+        # 输入框的下边线是刻度尺：粗线后面写已用的，右端写窗口大小。
         windows = {"alpha-model-id": 1_024, "beta-model-id": 2_048}
         window = windows.get(active_model[0], 128_000)
-        percent = last_used[0] / window * 100
-        return f"{count_tokens(last_used[0])}/{count_tokens(window)} ({percent:.1f}%)"
+        used, total = count_tokens(last_used[0]), count_tokens(window)
+        ruler = re.compile(rf"^ ━* {re.escape(used)} ─* {re.escape(total)} *$", re.M)
+        read_until(lambda current: ruler.search(current.text), f"上下文占用 {used} / {total}")
 
     def turn(message):
         # 每次正常模型回复以最后一次服务端上报的 prompt + completion 覆盖占用。
@@ -788,7 +790,7 @@ def main():
         read_until(lambda _: len(server.requests) >= before + 2,
                    f"本轮请求 ({before} -> {len(server.requests)})")
         last_used[0] = len(server.requests) + 2
-        expect(context_meter(), mark)
+        expect_context()
         return [request["model"] for request in server.requests[before:]]
 
     def setup_terminal():
@@ -849,13 +851,13 @@ def main():
             slave = -1
             expect("Project trust")
             send(b"\r")  # 默认选中 Trust
-            expect("smoke-model")  # 页脚
+            expect("smoke-model")  # 状态栏
             expect(".ahx/APPEND_SYSTEM.md")  # 启动头里的提示词来源
             read_until(lambda _: len(server.requests) >= 2, "命令行首条消息完成")
             expect("UI smoke")
             assert server.requests[0]["messages"][-1] == {"role": "user", "content": "launch prompt"}
             last_used[0] = len(server.requests) + 2
-            expect(context_meter())  # 初始回复用量
+            expect_context()  # 初始回复用量
             send(b"\x1bOP")
             expect("Restore queued messages")
             turn("\x1b[200~smoke request\n中文粘贴\x1b[201~\r".encode())
@@ -966,9 +968,9 @@ def main():
             expect("QUEUE_TOOL_WAIT", start)
             assert len(server.requests) == queue_start + 1
             send(b"QUEUE_STEER\r")
-            expect("Steering: QUEUE_STEER", start)
+            read_until(lambda current: re.search(r"↳ QUEUE_STEER +steering", current.text), "引导消息排队")
             send(b"QUEUE_FOLLOW\x1b[13;3u")  # Kitty Alt-Enter
-            expect("Follow-up: QUEUE_FOLLOW", start)
+            read_until(lambda current: re.search(r"↳ QUEUE_FOLLOW +follow-up", current.text), "后续消息排队")
             assert len(server.requests) == queue_start + 1, "queues must wait for the running tool"
             Path(workspace, "queue-release").touch()
             expect("QUEUE_FOLLOW_DONE", start)
@@ -981,21 +983,21 @@ def main():
             assert queued_requests[2]["messages"][-1]["tool_call_id"] == "queue-read"
             assert queued_users(queued_requests[3])[-1] == "QUEUE_FOLLOW"
             last_used[0] = len(server.requests) + 2
-            expect(context_meter(), start)
+            expect_context()
 
             Path(workspace, "queue-release").unlink()
             start = screen.mark()
             send(b"queue abort\r")
             expect("QUEUE_ABORT_WAIT", start)
             send(b"RESTORE_STEER\rRESTORE_FOLLOW\x1b[13;3u")
-            expect("Follow-up: RESTORE_FOLLOW", start)
+            read_until(lambda current: re.search(r"↳ RESTORE_FOLLOW +follow-up", current.text), "两条消息排队")
             before_abort = len(server.requests)
             send(b"draft")
             send(b"\x1b")
             read_until(lambda current: "● Cancelled" in current.text and
                        "RESTORE_STEER" in current.text and
                        "RESTORE_FOLLOW" in current.text and
-                       "Steering: RESTORE_STEER" not in current.text,
+                       "↳ RESTORE_STEER" not in current.text,
                        "Esc 恢复两类队列到编辑器")
             assert len(server.requests) == before_abort, "Esc must not deliver queued messages"
             last_used[0] = len(server.requests) + 2 + (len("Tool execution cancelled.") + 3) // 4
@@ -1012,7 +1014,7 @@ def main():
             send(b"\r")
             active_model[0] = "beta-model-id"
             expect("Switched to Beta Mock", start)
-            expect(context_meter(), start)  # 窗口切换，用量保留
+            expect_context()  # 窗口切换，用量保留
             assert server.requests[-1]["model"] == "smoke-model"
             models = turn(b"after switch\r")
             assert models == ["beta-model-id"] * len(models), models
@@ -1074,9 +1076,9 @@ def main():
             send(b"@main")
             expect("src/main.rs", start)
             send(b"\t")
-            read_until(lambda current: " > src/main.rs" in current.text, "文件补全")
+            read_until(lambda current: " › src/main.rs" in current.text, "文件补全")
             send(b"\x07")
-            read_until(lambda current: " > EDITED src/main.rs" in current.text, "外部编辑器改过的草稿")
+            read_until(lambda current: " › EDITED src/main.rs" in current.text, "外部编辑器改过的草稿")
 
             # 拖选文字后松开就复制：取启动头里 `AGENTS.md` 这一段。
             line = next(row for row in screen.text.splitlines() if "AGENTS.md" in row)

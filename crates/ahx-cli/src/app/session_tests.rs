@@ -201,8 +201,8 @@ async fn compaction_stays_busy_until_the_run_settles() {
 
     let mut app = test_support::app();
     app.apply_event(AgentEvent::CompactionStarted { reason: Threshold });
-    let label = "Auto-compacting... (escape to cancel)";
-    assert_eq!(app.activity(), Some(Activity::Compacting(label.into())));
+    let compacting = Activity::Compacting("Auto-compacting".into());
+    assert_eq!(app.activity(), Some(compacting));
     app.apply_event(compacted(Threshold, true, false));
     assert_eq!(app.activity(), None);
 

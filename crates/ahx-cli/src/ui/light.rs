@@ -1,10 +1,15 @@
-//! 一道从左到右扫过文字的光：正在执行的步骤上反复扫，过程刚收起时扫一次。
+//! 从左到右走过的光：正在执行的步骤和输入框的上边线上反复走，过程刚收起时走一次。
 //! 只改画好的字符格，不影响排版缓存。
 
-use crate::{app::App, theme::Theme, transcript::Light};
+use crate::{
+    app::App,
+    theme::{Theme, Token},
+    transcript::Light,
+};
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
+    style::Modifier,
 };
 use std::{f64::consts::PI, ops::Range, time::Duration};
 
@@ -15,6 +20,12 @@ pub(crate) const ONCE: Duration = Duration::from_millis(900);
 /// 光的中心到边缘有几列。
 const REACH: f64 = 8.0;
 
+/// 输入框上边线上的光多久流过一遍，中心到边缘有几列。
+const FLOW: Duration = Duration::from_millis(2_400);
+const FLOW_REACH: f64 = 22.0;
+/// 做完时整条线先亮到这么亮，再暗下去。
+const AFTERGLOW: f64 = 0.7;
+
 /// 画出 `row` 这一行上的光。
 pub(super) fn draw(buffer: &mut Buffer, row: Rect, light: Light, app: &App) {
     let progress = |elapsed: Duration, whole: Duration| elapsed.as_secs_f64() / whole.as_secs_f64();
@@ -22,7 +33,7 @@ pub(super) fn draw(buffer: &mut Buffer, row: Rect, light: Light, app: &App) {
         Light::Running(columns) => {
             let spinner = Position::new(row.x + 1, row.y);
             if row.contains(spinner) {
-                let style = app.theme.fg(crate::theme::Token::Accent);
+                let style = app.theme.fg(Token::Accent);
                 buffer[spinner]
                     .set_symbol(app.motion.spinner())
                     .set_style(style);
@@ -41,18 +52,65 @@ pub(super) fn draw(buffer: &mut Buffer, row: Rect, light: Light, app: &App) {
     }
 }
 
-/// `progress` 从 0 到 1，光从左侧外面扫到右侧外面。
-fn sweep(buffer: &mut Buffer, row: Rect, columns: Range<usize>, progress: f64, theme: &Theme) {
-    #[allow(clippy::cast_precision_loss)]
-    let center = (columns.len() as f64 + 2.0 * REACH) * progress - REACH;
-    for (offset, column) in columns.enumerate() {
-        #[allow(clippy::cast_precision_loss)]
-        let distance = (offset as f64 - center).abs();
-        let place = Position::new(row.x.saturating_add(column as u16), row.y);
-        if distance >= REACH || !row.contains(place) {
+/// 输入框上边线的光，颜色是 `tone`：做事时一遍遍流过，刚做完时整条线亮一下再暗下去。
+pub(super) fn along(buffer: &mut Buffer, row: Rect, tone: Token, app: &App) {
+    let fading = app
+        .settling()
+        .map(|elapsed| AFTERGLOW * (1.0 - elapsed.as_secs_f64() / ONCE.as_secs_f64()));
+    let center = app.flowing().then(|| {
+        let elapsed = app.elapsed().as_secs_f64() % FLOW.as_secs_f64();
+        front(
+            usize::from(row.width),
+            elapsed / FLOW.as_secs_f64(),
+            FLOW_REACH,
+        )
+    });
+    if fading.is_none() && center.is_none() {
+        return;
+    }
+    let tone = app.theme.color(tone);
+    for (offset, place) in row.columns().enumerate() {
+        let cell = &mut buffer[place.as_position()];
+        if cell.symbol() != "─" {
             continue;
         }
-        let strength = f64::midpoint(1.0, (PI * distance / REACH).cos());
+        let strength = match center {
+            Some(center) => brightness(offset, center, FLOW_REACH),
+            None => fading.unwrap_or(0.0),
+        };
+        cell.set_fg(app.theme.blend(cell.fg, tone, strength));
+        // 取不到配色的终端里，细线靠暗淡和文字区分。
+        if strength > 0.5 {
+            cell.modifier.remove(Modifier::DIM);
+        }
+    }
+}
+
+/// 光的中心现在在第几列；`progress` 从 0 到 1，从左侧外面走到右侧外面。
+#[allow(clippy::cast_precision_loss)]
+fn front(columns: usize, progress: f64, reach: f64) -> f64 {
+    (columns as f64 + 2.0 * reach) * progress - reach
+}
+
+/// 离中心越近越亮，超出 `reach` 列为 0。
+#[allow(clippy::cast_precision_loss)]
+fn brightness(column: usize, center: f64, reach: f64) -> f64 {
+    let distance = (column as f64 - center).abs();
+    if distance >= reach {
+        return 0.0;
+    }
+    f64::midpoint(1.0, (PI * distance / reach).cos())
+}
+
+/// `progress` 从 0 到 1，光从左侧外面扫到右侧外面。
+fn sweep(buffer: &mut Buffer, row: Rect, columns: Range<usize>, progress: f64, theme: &Theme) {
+    let center = front(columns.len(), progress, REACH);
+    for (offset, column) in columns.enumerate() {
+        let strength = brightness(offset, center, REACH);
+        let place = Position::new(row.x.saturating_add(column as u16), row.y);
+        if strength == 0.0 || !row.contains(place) {
+            continue;
+        }
         let cell = &mut buffer[place];
         if let Some(color) = theme.lit(cell.fg, strength) {
             cell.set_fg(color);

@@ -13,7 +13,7 @@ use crate::{
     theme::{Theme, Token},
 };
 use ratatui::{
-    style::{Modifier, Style},
+    style::Modifier,
     text::{Line, Span},
 };
 use std::{
@@ -219,7 +219,7 @@ impl Item {
                 Gap::None => {}
                 Gap::Blank => drawn.rows.insert(0, Line::default()),
                 Gap::Railed => {
-                    let rail = Span::styled("│", rail(env.theme));
+                    let rail = Span::styled("│", env.theme.rule());
                     drawn.rows.insert(0, Line::from(vec![Span::raw(" "), rail]));
                 }
             }
@@ -232,7 +232,7 @@ impl Item {
         let mut block = Block::new(theme, env.width);
         let width = block.width();
         let gutter = if place.railed {
-            Gutter::rail(rail(theme))
+            Gutter::rail(theme.rule())
         } else {
             Gutter::blank()
         };
@@ -373,11 +373,6 @@ impl Lit {
 /// 一行标题的文字占对话区的哪几列。
 pub(super) fn lit(line: &Line<'_>) -> Lit {
     Lit(GUTTER..GUTTER + line_width(line))
-}
-
-/// 竖线比文字淡得多，用滚动条轨道的颜色。
-pub(super) fn rail(theme: &Theme) -> Style {
-    theme.fg(Token::ScrollbarTrack)
 }
 
 /// 点一下能展开或收起的标题。

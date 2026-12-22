@@ -2,7 +2,7 @@
 
 use super::super::turn::change_counts;
 use super::*;
-use crate::text::{truncate, wrap};
+use crate::text::{clip_path, truncate, wrap};
 
 /// 放不下时结果至少留这么多列，再少就不写。
 const MIN_RESULT: usize = 8;
@@ -141,22 +141,6 @@ fn dim_ellipsis(mut line: Line<'static>, theme: &Theme) -> Line<'static> {
 
 fn spans_width(spans: &[Span<'_>]) -> usize {
     spans.iter().map(|span| width(&span.content)).sum()
-}
-
-/// 从头部省略目录，例如 `…/transcript/item.rs`；连文件名都放不下时截断它。
-fn clip_path(path: &str, room: usize) -> String {
-    if width(path) <= room {
-        return path.to_owned();
-    }
-    let mut name = path;
-    while let Some((_, rest)) = name.split_once('/') {
-        name = rest;
-        let short = format!("…/{rest}");
-        if width(&short) <= room {
-            return short;
-        }
-    }
-    truncate(&Line::raw(name), room, "…").to_string()
 }
 
 impl Painter<'_> {

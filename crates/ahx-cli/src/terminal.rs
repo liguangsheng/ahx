@@ -2,10 +2,10 @@
 
 mod query;
 
-use crate::theme::Display;
+use crate::theme::{Display, Rgb};
 use anyhow::{Context, Result, bail};
 use crossterm::{
-    cursor::Show,
+    cursor::{Hide, SetCursorStyle, Show},
     event::{
         DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
         KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
@@ -17,17 +17,39 @@ use crossterm::{
         SetTitle, disable_raw_mode, enable_raw_mode,
     },
 };
-use ratatui::{DefaultTerminal, Frame, layout::Rect};
+use ratatui::{
+    DefaultTerminal, Frame,
+    layout::{Position, Rect},
+};
 use std::{
     env,
     io::{self, IsTerminal},
 };
+
+/// 还原光标的颜色，OSC 112。
+const CURSOR_COLOR_RESET: &str = "\x1b]112\x07";
 
 pub(crate) struct Session {
     pub(crate) terminal: DefaultTerminal,
     pub(crate) display: Display,
     /// 查询颜色期间用户已经敲下的文字，交给输入框。
     pub(crate) typed: String,
+    /// 光标现在的样子；None 表示还是终端原来的。
+    look: Option<Look>,
+}
+
+/// 输入位置上的光标，一条细竖线。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Caret {
+    pub(crate) at: Position,
+    pub(crate) look: Look,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Look {
+    /// None 时用终端自己的光标颜色。
+    pub(crate) color: Option<Rgb>,
+    pub(crate) blinks: bool,
 }
 
 impl Session {
@@ -40,6 +62,7 @@ impl Session {
             terminal,
             display: Display::default(),
             typed: String::new(),
+            look: None,
         };
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -59,23 +82,44 @@ impl Session {
         Ok(session)
     }
 
-    /// 画一帧。`render` 返回输入位置，终端光标不显示，但放到那里，输入法的候选框跟着它。
+    /// 画一帧。`render` 返回输入位置上的光标，输入法的候选框也跟着它；没有输入位置时不显示光标。
     pub(crate) fn draw(
         &mut self,
-        render: impl FnOnce(&mut Frame<'_>) -> Option<(u16, u16)>,
+        render: impl FnOnce(&mut Frame<'_>) -> Option<Caret>,
     ) -> Result<()> {
-        // 支持的终端会等整帧写完再显示，不会闪。
-        execute!(io::stdout(), BeginSynchronizedUpdate)?;
-        let mut cursor = None;
+        // 支持的终端会等整帧写完再显示，不会闪；不支持的也看不到光标在画面上乱跳。
+        execute!(io::stdout(), BeginSynchronizedUpdate, Hide)?;
+        let mut caret = None;
         let drawn = self
             .terminal
-            .draw(|frame| cursor = render(frame))
+            .draw(|frame| {
+                caret = render(frame);
+                if let Some(caret) = caret {
+                    frame.set_cursor_position(caret.at);
+                }
+            })
             .map(|_| ());
-        if let Some(position) = cursor {
-            self.terminal.set_cursor_position(position)?;
-        }
+        let dressed = caret.map_or(Ok(()), |caret| self.dress(caret.look));
         execute!(io::stdout(), EndSynchronizedUpdate)?;
-        Ok(drawn?)
+        drawn?;
+        dressed
+    }
+
+    /// 样子没变就不再发，免得打断闪烁。
+    fn dress(&mut self, look: Look) -> Result<()> {
+        if self.look != Some(look) {
+            let shape = if look.blinks {
+                SetCursorStyle::BlinkingBar
+            } else {
+                SetCursorStyle::SteadyBar
+            };
+            let color = look.color.map_or(CURSOR_COLOR_RESET.to_owned(), |color| {
+                format!("\x1b]12;#{:02x}{:02x}{:02x}\x07", color.r, color.g, color.b)
+            });
+            execute!(io::stdout(), shape, Print(color))?;
+            self.look = Some(look);
+        }
+        Ok(())
     }
 
     pub(crate) fn set_title(&self, title: &str) {
@@ -91,6 +135,7 @@ impl Session {
     /// 暂时把终端还给别的程序。
     pub(crate) fn pause(&mut self) -> Result<()> {
         leave_input_modes();
+        self.look = None;
         disable_raw_mode()?;
         execute!(io::stdout(), LeaveAlternateScreen, Show)?;
         Ok(())
@@ -170,7 +215,13 @@ fn dark_hint(value: &str) -> Option<bool> {
 // 退出和 panic 共用。键盘协议单独恢复：在不支持它的平台上失败，也不能挡住后面的恢复。
 fn leave_input_modes() {
     let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
-    let _ = execute!(io::stdout(), DisableBracketedPaste, DisableMouseCapture);
+    let _ = execute!(
+        io::stdout(),
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        SetCursorStyle::DefaultUserShape,
+        Print(CURSOR_COLOR_RESET)
+    );
 }
 
 impl Drop for Session {

@@ -1,9 +1,18 @@
-//! 输入框：上下两条横线，运行状态嵌在上边线左侧，会话名在右端。
+//! 输入框。上边线左端是转圈和用时，做事时有光沿着线流过；下边线是上下文的刻度尺，见 [`super::ruler`]。
+//! 记号在第 1 列、文字在第 3 列，与对话流对齐。
+//!
+//! ```text
+//!  ⠹ 15.3s ───────────────────────────────── 导出功能
+//!  › 把导出改成流式写入
+//!  ━━━━━━━━━━ 34k ──────────────────────────────── 200k
+//! ```
 
+use super::{light, ruler};
 use crate::{
     app::{Activity, App},
-    text::{plain, truncate, width as text_width},
-    theme::{Theme, Token, thinking_token},
+    text::{line_width, plain, truncate, width as text_width},
+    theme::Token,
+    transcript::GUTTER,
 };
 use ratatui::{
     Frame,
@@ -14,12 +23,9 @@ use ratatui::{
 use std::time::Duration;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// 文字左边的 ` > `，续行空出同样的宽度。
-const PROMPT: &str = " > ";
-const INDENT: u16 = 3;
-/// 名字左侧至少留这么多横线，右侧留两列。
-const NAME_LEAD: usize = 6;
-const NAME_TRAIL: usize = 2;
+const INDENT: u16 = GUTTER as u16;
+/// 用时和会话名之间至少留几列横线。
+const LEAST_RULE: usize = 6;
 
 /// 文字行数上限：屏幕的三成，至少 5 行。
 fn max_rows(screen: u16) -> u16 {
@@ -46,44 +52,130 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     let view = app
         .editor
         .view(usize::from(text_columns(area.width)), limit);
-    let shell = app.editor.text().trim_start().starts_with('!');
-    let color = app.theme.fg(if shell {
-        Token::BashMode
+    let sign = if view.above == 0 {
+        shell_sign(&view.rows[0])
     } else {
-        thinking_token(app.thinking_level)
-    });
+        0
+    };
+    let tone = app.tone();
 
     // 边线左右各缩进一列。
     let inner = usize::from(area.width.saturating_sub(2));
-    let top = top_border(app, inner, color, view.above);
-    let bottom = scroll_border('↓', view.below, inner, color);
     let row = |y: u16| Rect::new(area.x + 1, y, area.width.saturating_sub(2), 1);
-    frame.render_widget(top, row(area.y));
-    frame.render_widget(bottom, row(area.y + 1 + view.rows.len() as u16));
+    frame.render_widget(upper(app, inner, view.above), row(area.y));
+    light::along(frame.buffer_mut(), row(area.y), tone, app);
+    let bottom = row(area.y + 1 + view.rows.len() as u16);
+    frame.render_widget(ruler::line(app, inner, view.below), bottom);
 
-    let base = app.theme.fg(Token::Text);
-    for (index, text) in view.rows.iter().enumerate() {
-        let y = area.y + 1 + index as u16;
-        if index == 0 {
-            frame.buffer_mut().set_string(area.x, y, PROMPT, base);
-        }
-        let line = if index == view.cursor.0 {
-            with_cursor(text, view.cursor.1, base)
-        } else {
-            Line::styled(text.clone(), base)
-        };
-        let place = Rect::new(area.x + INDENT, y, area.width - INDENT, 1);
-        frame.render_widget(line, place);
+    let prompt = if sign > 0 {
+        &view.rows[0][..sign]
+    } else {
+        "›"
+    };
+    let place = area.x + INDENT - 1 - prompt.chars().count() as u16;
+    let style = app.theme.bold(tone);
+    frame
+        .buffer_mut()
+        .set_string(place, area.y + 1, prompt, style);
+
+    let text = app.theme.fg(Token::Text);
+    for (index, words) in view.rows.iter().enumerate() {
+        let words = if index == 0 { &words[sign..] } else { words };
+        let place = Rect::new(
+            area.x + INDENT,
+            area.y + 1 + index as u16,
+            area.width - INDENT,
+            1,
+        );
+        frame.render_widget(Line::styled(words.to_owned(), text), place);
     }
-    let (row, column) = view.cursor;
-    let offset = text_width(&view.rows[row][..column]) as u16;
-    app.cursor = Some((area.x + INDENT + offset, area.y + 1 + row as u16));
+
+    let (index, column) = view.cursor;
+    let hidden = if index == 0 { sign } else { 0 };
+    // 光标可以停在提示符上，例如 `!` 前面。
+    let x = match column.checked_sub(hidden) {
+        Some(_) => INDENT + text_width(&view.rows[index][hidden..column]) as u16,
+        None => INDENT - 1 - (hidden - column) as u16,
+    };
+    app.cursor = Some((area.x + x, area.y + 1 + index as u16));
+    app.regions.sign = sign;
     app.regions.editor = Rect::new(
         area.x + INDENT,
         area.y + 1,
         area.width - INDENT,
         view.rows.len() as u16,
     );
+}
+
+/// `!` 命令开头的 `!` 画在提示符的位置，不给模型看的 `!!` 画两个；返回占几个字。
+fn shell_sign(first: &str) -> usize {
+    first.chars().take(2).take_while(|c| *c == '!').count()
+}
+
+/// `⠹ 15.3s ─────── ↑ 3 more ── 会话名`，空闲时只有线和会话名。
+fn upper(app: &App, width: usize, above: usize) -> Line<'static> {
+    let dim = app.theme.fg(Token::Dim);
+    let left = truncate(
+        &Line::from(status(app)),
+        width.saturating_sub(LEAST_RULE),
+        "…",
+    );
+    let mut room = width.saturating_sub(line_width(&left) + LEAST_RULE);
+
+    let mut right = Vec::new();
+    let name = app.session_name.as_deref().map(plain).unwrap_or_default();
+    let hidden = format!(" ↑ {above} more ");
+    if above > 0 && text_width(&hidden) + 2 <= room {
+        room -= text_width(&hidden) + 2;
+        right.push(Span::styled(hidden, dim));
+        right.push(Span::styled("──", app.theme.rule()));
+    }
+    if !name.trim().is_empty() && room >= 4 {
+        let name = truncate(&Line::from(format!(" {}", name.trim())), room, "…");
+        right.push(Span::styled(name.to_string(), dim));
+    }
+
+    let used = line_width(&left)
+        + right
+            .iter()
+            .map(|span| text_width(&span.content))
+            .sum::<usize>();
+    let rule = "─".repeat(width.saturating_sub(used));
+    let mut spans = left.spans;
+    spans.push(Span::styled(rule, app.theme.rule()));
+    spans.extend(right);
+    Line::from(spans)
+}
+
+/// `⠹ 15.3s `；压缩和等着重试时写明在做什么，例如 `⠹ Retry 2/5 in 8s · 18.2s `。空闲时为空。
+fn status(app: &App) -> Vec<Span<'static>> {
+    let theme = &app.theme;
+    let muted = theme.fg(Token::Muted);
+    let tone = theme.fg(app.tone());
+    let (icon, label) = match app.activity() {
+        None => return Vec::new(),
+        Some(Activity::Working) => (tone, None),
+        Some(Activity::Compacting(label)) => (tone, Some((label, muted))),
+        Some(Activity::Retrying {
+            attempt,
+            max_attempts,
+            seconds,
+        }) => {
+            let warning = theme.fg(Token::Warning);
+            let label = format!("Retry {attempt}/{max_attempts} in {seconds}s");
+            (warning, Some((label, warning)))
+        }
+    };
+    let mut spans = vec![Span::styled(app.motion.spinner(), icon), Span::raw(" ")];
+    if let Some((label, style)) = label {
+        spans.push(Span::styled(label, style));
+        spans.push(Span::styled(" · ", theme.fg(Token::Dim)));
+    }
+    spans.push(Span::styled(
+        format!("{} ", format_elapsed(app.elapsed())),
+        muted,
+    ));
+    spans
 }
 
 /// 光标处的字反色显示，在行尾时是一个反色空格。
@@ -118,61 +210,6 @@ pub(super) fn scroll_border(
         ),
         color,
     )
-}
-
-fn top_border(app: &App, width: usize, color: Style, above: usize) -> Line<'static> {
-    let mut line = match app.activity() {
-        Some(activity) => {
-            let mut spans = vec![Span::styled("── ", color)];
-            spans.extend(status(app, &activity, color, &app.theme));
-            let status = truncate(&Line::from(spans), width.saturating_sub(2), "");
-            let used = crate::text::line_width(&status);
-            let rest = format!(" {}", "─".repeat(width.saturating_sub(used + 1)));
-            let mut spans = status.spans;
-            spans.push(Span::styled(rest, color));
-            Line::from(spans)
-        }
-        None => scroll_border('↑', above, width, color),
-    };
-    let Some(name) = app.session_name.as_deref().map(plain) else {
-        return line;
-    };
-    let room = width.saturating_sub(NAME_LEAD + NAME_TRAIL);
-    if name.trim().is_empty() || room < 4 {
-        return line;
-    }
-    let name = truncate(&Line::from(format!(" {} ", name.trim())), room, "…");
-    let size = crate::text::line_width(&name);
-    line = truncate(&line, width - size - NAME_TRAIL, "");
-    for mut span in name.spans {
-        span.style = app.theme.fg(Token::Dim);
-        line.push_span(span);
-    }
-    line.push_span(Span::styled("─".repeat(NAME_TRAIL), color));
-    line
-}
-
-/// `⠹ Working 12.3s`：图标、在做什么、已经多久。
-fn status(app: &App, activity: &Activity, color: Style, theme: &Theme) -> Vec<Span<'static>> {
-    let muted = theme.fg(Token::Muted);
-    let (icon, style, text) = match activity {
-        Activity::Working => (color, color, "Working".to_owned()),
-        Activity::Compacting(reason) => (color, color, reason.clone()),
-        Activity::Retrying {
-            attempt,
-            max_attempts,
-            seconds,
-        } => (
-            theme.fg(Token::Warning),
-            muted,
-            format!("Retrying ({attempt}/{max_attempts}) in {seconds}s... (escape to cancel)"),
-        ),
-    };
-    vec![
-        Span::styled(app.motion.spinner(), icon),
-        Span::styled(format!(" {text}"), style),
-        Span::styled(format!(" {}", format_elapsed(app.elapsed())), muted),
-    ]
 }
 
 /// 一分钟内写到十分之一秒，之后写 `1m 5s`、`2h 0m 3s`。

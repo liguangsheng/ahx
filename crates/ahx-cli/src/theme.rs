@@ -131,15 +131,27 @@ impl Theme {
 
     /// 被光照到的文字换成什么颜色，`strength` 从 0 到 1；本来就用默认颜色的不变。
     pub(crate) fn lit(&self, color: Color, strength: f64) -> Option<Color> {
-        let (Some(glow), Color::Rgb(r, g, b)) = (self.glow, color) else {
-            return None;
+        let glow = self.glow?;
+        matches!(color, Color::Rgb(..))
+            .then(|| self.blend(color, Color::Rgb(glow.r, glow.g, glow.b), strength))
+    }
+
+    /// 从 `from` 过渡到 `to`，`strength` 从 0 到 1。画不出中间色的终端过半就换成 `to`。
+    pub(crate) fn blend(&self, from: Color, to: Color, strength: f64) -> Color {
+        let (Some(_), Color::Rgb(r, g, b), Color::Rgb(r2, g2, b2)) = (self.glow, from, to) else {
+            return if strength > 0.5 { to } else { from };
         };
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let mix = |from: u8, to: u8| {
             let (from, to) = (f64::from(from), f64::from(to));
             (from + (to - from) * strength.clamp(0.0, 1.0)).round() as u8
         };
-        Some(Color::Rgb(mix(r, glow.r), mix(g, glow.g), mix(b, glow.b)))
+        Color::Rgb(mix(r, r2), mix(g, g2), mix(b, b2))
+    }
+
+    /// 串起步骤的竖线、输入框的边线，比文字淡得多，用滚动条轨道的颜色。
+    pub(crate) fn rule(&self) -> Style {
+        self.fg(Token::ScrollbarTrack)
     }
 
     pub(crate) fn color(&self, token: Token) -> Color {
@@ -179,7 +191,7 @@ impl Theme {
     }
 }
 
-/// 输入框边线随 thinking 档位变色。
+/// 输入框的提示符、光标和流光随 thinking 档位变色。
 pub(crate) fn thinking_token(level: ThinkingLevel) -> Token {
     match level {
         ThinkingLevel::Off => Token::ThinkingOff,

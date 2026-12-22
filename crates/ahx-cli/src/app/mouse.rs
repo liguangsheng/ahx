@@ -4,13 +4,14 @@ use super::*;
 use crate::{
     selection::{Unit, slice},
     text::line_width,
+    transcript::GUTTER,
 };
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::text::Line;
 use std::ops::Range;
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(500);
-/// 对话区下面的几行（输入框、菜单、页脚等）在 [`Position`] 里用这个编号，行号从对话区下沿数起。
+/// 对话区下面的几行（输入框、菜单、状态栏等）在 [`Position`] 里用这个编号，行号从对话区下沿数起。
 const DOCK: usize = usize::MAX;
 
 pub(super) enum Drag {
@@ -65,6 +66,17 @@ impl Wheel {
         let rows = (100.0 / average).clamp(1.0, 6.0) + self.carry;
         self.carry = rows.fract();
         rows.trunc() as isize
+    }
+}
+
+/// 对话区下面的一行，文字从第几列开始。前三列只有记号或者空着时，例如 ` › 草稿`，从第 3 列起；
+/// 边线和插件面板只空出最左一列。
+fn dock_margin(line: &Line<'_>) -> usize {
+    let blank = |column| slice(line, column..column + 1) == " ";
+    match (blank(0), blank(GUTTER - 1)) {
+        (true, true) => GUTTER,
+        (true, false) => 1,
+        (false, _) => 0,
     }
 }
 
@@ -311,7 +323,7 @@ impl App {
             let mut columns = selection.columns(at, line_width(line)).unwrap_or(0..0);
             // 左边的记号和缩进不是内容，不带进去。
             let margin = if at.entry == DOCK {
-                usize::from(slice(line, 0..1) == " ")
+                dock_margin(line)
             } else {
                 self.transcript.text_start(at)
             };
@@ -363,8 +375,11 @@ impl App {
         if !editor.contains((column, row).into()) {
             return;
         }
+        let row = usize::from(row - editor.y);
+        // 第一行开头的 `!` 画在左边的提示符位置，正文少了这几个字。
+        let hidden = if row == 0 { self.regions.sign } else { 0 };
         self.editor
-            .click(usize::from(row - editor.y), usize::from(column - editor.x));
+            .click(row, usize::from(column - editor.x) + hidden);
         if self.completion.is_some() {
             self.refresh_completion();
         }

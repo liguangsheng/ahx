@@ -36,9 +36,11 @@ use crate::{
     editor::Editor,
     git::GitWatch,
     listing::Listing,
+    meter::Meter,
     motion::Motion,
     selection::Selection,
-    theme::{Display, Theme},
+    terminal::{Caret, Look},
+    theme::{Display, Rgb, Theme, Token, thinking_token},
     transcript::{Header, Item, Position, Transcript},
     ui::light,
 };
@@ -48,7 +50,7 @@ use ahx_host::{
     ThinkingLevel, TurnEndReason, Usage,
     view::{LiveView, PluginView},
 };
-use ratatui::{layout::Rect, text::Line};
+use ratatui::{layout::Rect, style::Color, text::Line};
 use std::{
     collections::VecDeque,
     path::PathBuf,
@@ -89,7 +91,7 @@ struct Retry {
     until: Instant,
 }
 
-/// 本会话累计的用量，显示在页脚。
+/// 本会话累计的用量，显示在状态栏。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Spending {
     pub(crate) input: u64,
@@ -108,6 +110,8 @@ pub(crate) struct Regions {
     pub(crate) menu: Rect,
     pub(crate) jump: Rect,
     pub(crate) scrollbar: Rect,
+    /// 输入框第一行开头有几个字画成了提示符，不在 `editor` 里，例如 `!ls` 的 `!`。
+    pub(crate) sign: usize,
 }
 
 /// 退出全屏去做的事，由主循环执行。
@@ -129,6 +133,7 @@ pub(crate) struct App {
 
     pub(crate) theme: Theme,
     pub(crate) motion: Motion,
+    pub(crate) meter: Meter,
     pub(crate) transcript: Transcript,
     pub(crate) header: Header,
     pub(crate) editor: Editor,
@@ -245,6 +250,7 @@ impl App {
             cancel_token: None,
             theme: Theme::system(&Display::default()),
             motion: Motion::new(reduced_motion),
+            meter: Meter::default(),
             transcript: Transcript::default(),
             header: Header::default(),
             editor: Editor::default(),
@@ -369,6 +375,30 @@ impl App {
             .saturating_sub(waited)
     }
 
+    /// 输入框现在的颜色：跟着思考档位，写 `!` 命令时另用一种。不思考时没有自己的颜色。
+    pub(crate) fn tone(&self) -> Token {
+        match self.thinking_level {
+            _ if self.editor.is_shell_command() => Token::BashMode,
+            ThinkingLevel::Off => Token::Muted,
+            level => thinking_token(level),
+        }
+    }
+
+    /// 终端光标：主输入框里和提示符同色，别处用终端自己的颜色。
+    pub(crate) fn caret(&self) -> Option<Caret> {
+        let color = match self.theme.color(self.tone()) {
+            Color::Rgb(r, g, b) if self.dialog.is_none() => Some(Rgb { r, g, b }),
+            _ => None,
+        };
+        self.cursor.map(|at| Caret {
+            at: at.into(),
+            look: Look {
+                color,
+                blinks: !self.motion.reduced,
+            },
+        })
+    }
+
     /// 正在编辑的输入框：主输入框，或者提问对话框里自己写的回答。
     pub(crate) fn editing(&mut self) -> &mut Editor {
         match &mut self.dialog {
@@ -386,12 +416,26 @@ impl App {
             || self.flash.is_some()
             || self.settling().is_some()
             || self.just_scrolled()
+            || self.meter.moving(self.motion.now)
             || matches!(self.drag, Some(mouse::Drag::Select { .. }))
     }
 
-    /// 有光在扫，要画得比转圈密一些。
+    /// 有光在走，或者刻度尺在滑，要画得比转圈密一些。
     pub(crate) fn glowing(&self) -> bool {
-        !self.motion.reduced && (self.settling().is_some() || self.transcript.running())
+        !self.motion.reduced
+            && (self.settling().is_some()
+                || self.transcript.running()
+                || self.flowing()
+                || self.meter.moving(self.motion.now))
+    }
+
+    /// 输入框的边线上有光流过：正在做事，而且没有选择器盖住它。等着重试时不算。
+    pub(crate) fn flowing(&self) -> bool {
+        let working = matches!(
+            self.activity(),
+            Some(Activity::Working | Activity::Compacting(_))
+        );
+        working && self.dialog.is_none() && !self.motion.reduced
     }
 
     /// 一轮刚结束，收起的过程上还有光在扫：扫了多久。
