@@ -78,9 +78,23 @@ async fn the_header_lists_what_was_loaded_and_expands() {
     app.header = Header {
         context: vec!["~/.ahx/AGENTS.md".into(), "AGENTS.md".into()],
         skills: vec!["review".into()],
+        tools: vec!["read".into(), "bash".into(), "todo".into()],
+        plugins: Vec::new(),
     };
     app.show_entries(&[]);
+    assert!(!Screen::of(&mut app, 100, 40).contains("[Plugins]"));
+
+    app.header.plugins.push("todo".into());
+    app.show_entries(&[]);
+    let from_tools = |screen: &Screen, count: usize| {
+        let (_, row) = screen.find("[Tools]");
+        screen.rows()[row as usize..][..count].join("|")
+    };
     let screen = Screen::of(&mut app, 100, 40);
+    assert_eq!(
+        from_tools(&screen, 5),
+        "[Tools]|  read, bash, todo||[Plugins]|  todo"
+    );
     assert!(screen.rows()[1].starts_with(" ahx v"), "{}", screen.text());
     assert_eq!(screen.cell("[Context]").fg, color(&app, Token::MdHeading));
     assert!(screen.contains("  ~/.ahx/AGENTS.md, AGENTS.md"));
@@ -89,6 +103,10 @@ async fn the_header_lists_what_was_loaded_and_expands() {
     ctrl(&mut app, 'o').await;
     let screen = Screen::of(&mut app, 100, 40);
     assert!(screen.contains(" alt+enter to queue follow-up"));
+    assert_eq!(
+        from_tools(&screen, 7),
+        "[Tools]|  read|  bash|  todo||[Plugins]|  todo"
+    );
 }
 
 #[test]

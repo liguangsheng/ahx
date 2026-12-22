@@ -331,6 +331,20 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
             .map(|source| prompt_source_label(source, &prepared.workspace))
             .collect(),
         skills: prepared.skills,
+        tools: prepared
+            .agent
+            .tools()
+            .definitions()
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect(),
+        plugins: prepared
+            .agent
+            .plugins()
+            .manifests()
+            .into_iter()
+            .map(|plugin| plugin.name)
+            .collect(),
     };
     let mut app = App::new(prepared.agent, prepared.workspace, prepared.no_motion);
     let interface = prepared.interface;

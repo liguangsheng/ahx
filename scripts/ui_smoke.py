@@ -629,6 +629,9 @@ def todo_panel_follows_the_session(command, env):
 
         os.write(master, b"/new\r")
         wait("新会话没有计划", lambda text: "Build" not in text and "New session started" in text)
+        rows = [row.strip() for row in screen.text.splitlines()]
+        assert rows[rows.index("[Tools]") + 1] == "read, bash, edit, write, todo", rows
+        assert rows[rows.index("[Plugins]") + 1] == "todo", "只列启用的插件"
         os.write(master, b"\x04")
         assert process.wait(timeout=5) == 0
     finally:

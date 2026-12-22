@@ -370,9 +370,12 @@ async fn cancelled_turn_does_not_reach_the_next_boundary() {
 
 #[tokio::test]
 async fn plugin_without_selected_tools_is_inactive() {
+    assert_eq!(rig(true).agent.plugins().manifests()[0].name, "plan");
+
     let mut rig = rig(false);
     rig.then(say("ok"));
     rig.turn("one").await;
     assert!(rig.boundaries().is_empty());
     assert!(rig.agent.plugins().views().is_empty());
+    assert!(rig.agent.plugins().manifests().is_empty());
 }

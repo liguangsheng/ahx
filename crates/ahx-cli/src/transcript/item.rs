@@ -51,6 +51,9 @@ pub(crate) enum Item {
 pub(crate) struct Header {
     pub(crate) context: Vec<String>,
     pub(crate) skills: Vec<String>,
+    /// 模型能用的工具，和启用的插件。
+    pub(crate) tools: Vec<String>,
+    pub(crate) plugins: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -372,7 +375,12 @@ impl Header {
             block.line(line);
         }
         let mut rows = block.plain();
-        for (name, items) in [("Context", &self.context), ("Skills", &self.skills)] {
+        for (name, items) in [
+            ("Context", &self.context),
+            ("Skills", &self.skills),
+            ("Tools", &self.tools),
+            ("Plugins", &self.plugins),
+        ] {
             if items.is_empty() {
                 continue;
             }

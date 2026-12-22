@@ -130,6 +130,10 @@ impl From<Vec<Arc<dyn Plugin>>> for Plugins {
 }
 
 impl Plugins {
+    pub fn manifests(&self) -> Vec<PluginManifest> {
+        self.0.iter().map(|plugin| plugin.manifest()).collect()
+    }
+
     pub fn views(&self) -> Vec<PluginView> {
         self.0.iter().map(|plugin| plugin.view()).collect()
     }
