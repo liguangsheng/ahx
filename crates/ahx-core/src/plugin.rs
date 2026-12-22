@@ -48,6 +48,11 @@ pub trait Tool: Send + Sync {
         ToolPrompt::default()
     }
 
+    /// 执行时要等用户回答。没有界面的运行方式（打印、JSON）不提供这样的工具。
+    fn needs_user(&self) -> bool {
+        false
+    }
+
     async fn execute(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError>;
 }
 
