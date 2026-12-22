@@ -187,14 +187,21 @@ fn tool_results_are_matched_by_call_id() {
             details: None,
         },
     });
-    app.apply_event(added(tool_result("one", "read", "file", false)));
+    // 先结束的先显示结果，不等同一轮的其他调用。
+    app.apply_event(AgentEvent::ToolCallFinished {
+        call_id: "one".into(),
+        message: tool_result("one", "read", "file", false),
+        duration_ms: 5,
+        cancelled: false,
+    });
     assert_eq!(outline(&app), ["read Done: file", "read Running: half"]);
-    app.apply_event(added(tool_result("two", "read", "cancelled", true)));
     app.apply_event(AgentEvent::ToolCallFinished {
         call_id: "two".into(),
+        message: tool_result("two", "read", "cancelled", true),
         duration_ms: 0,
         cancelled: true,
     });
+    app.apply_event(added(tool_result("one", "read", "file", false)));
     assert_eq!(outline(&app), ["read Done: file", "read Failed: cancelled"]);
 }
 

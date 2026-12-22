@@ -12,7 +12,6 @@ pub struct JsonEventEncoder {
     assistant_content_index: usize,
     last_delta_was_thinking: Option<bool>,
     tool_calls: HashMap<String, ToolCall>,
-    tool_results: HashMap<String, (ToolResultMessage, Vec<ImageContent>)>,
 }
 
 /// 会话 header：文件首行与 JSON 模式首条记录共用同一个值。
@@ -159,19 +158,6 @@ impl JsonEventEncoder {
                 }
                 events.push(json!({"type": "message_end", "message": value}));
                 self.assistant_open = false;
-                match message {
-                    Message::ToolResult(result) => {
-                        self.tool_results
-                            .insert(result.tool_call_id.clone(), (result.clone(), Vec::new()));
-                    }
-                    Message::ToolResultWithImages { result, images } => {
-                        self.tool_results.insert(
-                            result.tool_call_id.clone(),
-                            (result.clone(), images.clone()),
-                        );
-                    }
-                    _ => {}
-                }
                 if let Message::Assistant(assistant) = message {
                     for call in assistant.tool_calls() {
                         self.tool_calls.insert(call.id.clone(), call.clone());
@@ -220,21 +206,24 @@ impl JsonEventEncoder {
             }
             AgentEvent::ToolCallFinished {
                 call_id,
+                message,
                 duration_ms,
                 ..
             } => {
-                let (Some(call), Some(result)) = (
-                    self.tool_calls.remove(call_id),
-                    self.tool_results.remove(call_id),
-                ) else {
+                let (result, images): (_, &[ImageContent]) = match message {
+                    Message::ToolResult(result) => (result, &[]),
+                    Message::ToolResultWithImages { result, images } => (result, images),
+                    _ => return Vec::new(),
+                };
+                let Some(call) = self.tool_calls.remove(call_id) else {
                     return Vec::new();
                 };
                 vec![json!({
                     "type": "tool_execution_end",
                     "toolCallId": call_id,
                     "toolName": call.name,
-                    "result": tool_result_body(&result.0, &result.1),
-                    "isError": result.0.is_error,
+                    "result": tool_result_body(result, images),
+                    "isError": result.is_error,
                     "durationMs": (*duration_ms).min(u64::MAX as u128) as u64
                 })]
             }
@@ -738,12 +727,13 @@ mod tests {
                 details: None,
             },
         }));
-        records.extend(encoder.event(&AgentEvent::MessageAdded { message: result }));
         records.extend(encoder.event(&AgentEvent::ToolCallFinished {
             call_id: call.id.clone(),
+            message: result.clone(),
             duration_ms: 12,
             cancelled: false,
         }));
+        records.extend(encoder.event(&AgentEvent::MessageAdded { message: result }));
 
         let types: Vec<_> = records
             .iter()
@@ -758,9 +748,9 @@ mod tests {
                 "tool_execution_start",
                 "tool_execution_update",
                 "tool_execution_update",
+                "tool_execution_end",
                 "message_start",
                 "message_end",
-                "tool_execution_end"
             ]
         );
         assert_eq!(records[1]["assistantMessageEvent"]["contentIndex"], 0);
@@ -785,7 +775,7 @@ mod tests {
                 "details": {}
             })
         );
-        assert_eq!(records[8]["durationMs"], 12);
-        assert_eq!(records[8]["result"]["content"][0]["text"], "contents");
+        assert_eq!(records[6]["durationMs"], 12);
+        assert_eq!(records[6]["result"]["content"][0]["text"], "contents");
     }
 }

@@ -39,7 +39,40 @@ struct SinceRequest {
 
 type EntrySink = Box<dyn Fn(&Entry) + Send + Sync>;
 type SystemPromptRenderer = Box<dyn Fn(&dyn Model) -> String + Send + Sync>;
-type ToolExecution = Option<(ToolResultMessage, Vec<crate::ImageContent>, u128)>;
+const CANCELLED: &str = "Tool execution cancelled.";
+
+/// 一次工具调用的结果。
+struct ToolExecution {
+    message: Message,
+    duration_ms: u128,
+    cancelled: bool,
+}
+
+impl ToolExecution {
+    fn finished(&self, call: &ToolCall) -> AgentEvent {
+        AgentEvent::ToolCallFinished {
+            call_id: call.id.clone(),
+            message: self.message.clone(),
+            duration_ms: self.duration_ms,
+            cancelled: self.cancelled,
+        }
+    }
+}
+
+/// 没有执行的调用也要有结果，否则下一次请求里它会悬空。
+fn not_executed(call: &ToolCall, reason: &str, cancelled: bool) -> ToolExecution {
+    ToolExecution {
+        message: Message::ToolResult(ToolResultMessage {
+            tool_call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            content: reason.into(),
+            details: None,
+            is_error: true,
+        }),
+        duration_ms: 0,
+        cancelled,
+    }
+}
 
 const TOOL_CANCEL_GRACE: Duration = Duration::from_secs(5);
 
@@ -1107,7 +1140,6 @@ impl Agent {
                         self.reject_tool_call(
                             call,
                             "Maximum tool rounds reached; tool call was not executed.",
-                            true,
                             false,
                             &mut emit,
                         );
@@ -1123,13 +1155,7 @@ impl Agent {
 
                 if cancellation.is_cancelled() {
                     for call in &calls {
-                        self.reject_tool_call(
-                            call,
-                            "Tool execution cancelled.",
-                            true,
-                            true,
-                            &mut emit,
-                        );
+                        self.reject_tool_call(call, CANCELLED, true, &mut emit);
                     }
                     return finish_run(
                         text,
@@ -1139,34 +1165,13 @@ impl Agent {
                         &mut emit,
                     );
                 }
-                let tool_results = self
+                let results = self
                     .execute_tool_batch(&calls, &cancellation, &mut emit)
                     .await;
                 let interrupted =
-                    cancellation.is_cancelled() || tool_results.iter().any(Option::is_none);
-                for (call, result) in calls.iter().zip(tool_results) {
-                    match result {
-                        Some((result, images, duration_ms)) => {
-                            let message = if images.is_empty() {
-                                Message::ToolResult(result)
-                            } else {
-                                Message::ToolResultWithImages { result, images }
-                            };
-                            self.append_message(message, &mut emit);
-                            emit(AgentEvent::ToolCallFinished {
-                                call_id: call.id.clone(),
-                                duration_ms,
-                                cancelled: false,
-                            });
-                        }
-                        None => self.reject_tool_call(
-                            call,
-                            "Tool execution cancelled.",
-                            false,
-                            true,
-                            &mut emit,
-                        ),
-                    }
+                    cancellation.is_cancelled() || results.iter().any(|result| result.cancelled);
+                for result in results {
+                    self.append_message(result.message, &mut emit);
                 }
                 if interrupted {
                     return finish_run(
@@ -1258,15 +1263,18 @@ impl Agent {
 
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         let mut executions = FuturesUnordered::new();
-        for (index, call) in calls.iter().cloned().enumerate() {
-            let cancellation = cancellation.clone();
+        for (index, call) in calls.iter().enumerate() {
             let event_tx = event_tx.clone();
             executions.push(async move {
                 let result = self
-                    .execute(&call, &cancellation, &mut |event| {
+                    .execute(call, cancellation, &mut |event| {
                         let _ = event_tx.send(event);
                     })
-                    .await;
+                    .await
+                    .filter(|_| !cancellation.is_cancelled())
+                    .unwrap_or_else(|| not_executed(call, CANCELLED, true));
+                // 与进度走同一条通道，保证排在自己的进度之后。
+                let _ = event_tx.send(result.finished(call));
                 (index, result)
             });
         }
@@ -1277,15 +1285,14 @@ impl Agent {
         while !executions.is_empty() {
             tokio::select! {
                 Some(event) = event_rx.recv() => emit(event),
-                Some((index, result)) = executions.next() => {
-                    results[index] = Some(if cancellation.is_cancelled() { None } else { result });
-                }
+                Some((index, result)) = executions.next() => results[index] = Some(result),
             }
         }
+        drop(executions);
         while let Some(event) = event_rx.recv().await {
             emit(event);
         }
-        results.into_iter().map(Option::flatten).collect()
+        results.into_iter().flatten().collect()
     }
 
     async fn execute(
@@ -1293,7 +1300,7 @@ impl Agent {
         call: &ToolCall,
         cancellation: &CancellationToken,
         emit: &mut impl FnMut(AgentEvent),
-    ) -> ToolExecution {
+    ) -> Option<ToolExecution> {
         let started = Instant::now();
         let (progress_tx, mut progress_rx) = mpsc::unbounded_channel();
         let mut queue_updates = self.queue.subscribe();
@@ -1374,39 +1381,32 @@ impl Agent {
                 Vec::new(),
             ),
         };
-        Some((result, images, started.elapsed().as_millis()))
+        Some(ToolExecution {
+            message: if images.is_empty() {
+                Message::ToolResult(result)
+            } else {
+                Message::ToolResultWithImages { result, images }
+            },
+            duration_ms: started.elapsed().as_millis(),
+            cancelled: false,
+        })
     }
 
     fn reject_tool_call(
         &mut self,
         call: &ToolCall,
         reason: &str,
-        emit_start: bool,
         cancelled: bool,
         emit: &mut impl FnMut(AgentEvent),
     ) {
-        if emit_start {
-            emit(AgentEvent::ToolCallStarted {
-                call_id: call.id.clone(),
-                name: call.name.clone(),
-                arguments: call.arguments.clone(),
-            });
-        }
-        self.append_message(
-            Message::ToolResult(ToolResultMessage {
-                tool_call_id: call.id.clone(),
-                tool_name: call.name.clone(),
-                content: reason.into(),
-                details: None,
-                is_error: true,
-            }),
-            emit,
-        );
-        emit(AgentEvent::ToolCallFinished {
+        emit(AgentEvent::ToolCallStarted {
             call_id: call.id.clone(),
-            duration_ms: 0,
-            cancelled,
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
         });
+        let result = not_executed(call, reason, cancelled);
+        emit(result.finished(call));
+        self.append_message(result.message, emit);
     }
 }
 

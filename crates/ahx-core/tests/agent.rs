@@ -468,6 +468,8 @@ async fn text_only_model_rejects_tool_image_before_follow_up_request() {
 
 struct BarrierTool {
     barrier: Arc<Barrier>,
+    /// `second` 先结束，`first` 等它。
+    second_done: Arc<Notify>,
 }
 
 #[async_trait]
@@ -482,8 +484,15 @@ impl Tool for BarrierTool {
 
     async fn execute(&self, input: Value, _: ToolContext) -> Result<ToolOutput, ToolError> {
         self.barrier.wait().await;
+        let value = input["value"].as_str().unwrap_or_default();
+        if value.starts_with("first") {
+            self.second_done.notified().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        } else {
+            self.second_done.notify_one();
+        }
         Ok(ToolOutput {
-            content: input["value"].as_str().unwrap_or_default().into(),
+            content: value.into(),
             images: Vec::new(),
             details: None,
         })
@@ -506,6 +515,7 @@ impl Plugin for BarrierPlugin {
     fn tools(&self) -> Vec<Box<dyn Tool>> {
         vec![Box::new(BarrierTool {
             barrier: Arc::clone(&self.barrier),
+            second_done: Arc::new(Notify::new()),
         })]
     }
 }
@@ -624,6 +634,14 @@ async fn independent_tool_calls_run_concurrently_and_commit_results_in_call_orde
         last_start < first_result,
         "all calls start before results are committed"
     );
+    let finished: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::ToolCallFinished { call_id, .. } => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(finished, ["second-call", "first-call"], "谁先结束先报谁");
 }
 
 struct ProgressTool {
@@ -1152,7 +1170,7 @@ async fn tool_progress_events_keep_order_without_changing_model_requests() {
             _ => None,
         })
         .collect();
-    assert_eq!(lifecycle, ["start", "update", "update", "result", "finish"]);
+    assert_eq!(lifecycle, ["start", "update", "update", "finish", "result"]);
     let updates: Vec<_> = events
         .iter()
         .filter_map(|event| match event {

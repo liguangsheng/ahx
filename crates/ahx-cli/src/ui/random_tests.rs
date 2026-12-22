@@ -155,7 +155,12 @@ fn arrive(random: &mut Random, app: &mut App, serial: usize) {
         4 => call(random, id),
         5 => {
             let failed = random.below(3) == 0;
-            added(tool_result(&id, "read", &text(random, 40), failed))
+            AgentEvent::ToolCallFinished {
+                message: tool_result(&id, "read", &text(random, 40), failed),
+                call_id: id,
+                duration_ms: 1,
+                cancelled: false,
+            }
         }
         6 => {
             let content = vec![thought(&text(random, 9))];

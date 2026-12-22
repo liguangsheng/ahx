@@ -196,9 +196,11 @@ impl App {
             }),
             AgentEvent::ToolCallFinished {
                 call_id,
+                message,
                 duration_ms,
                 cancelled,
             } => {
+                self.show_message(&message);
                 self.transcript.update_tool(&call_id, |call| {
                     call.took = Some(Duration::from_millis(duration_ms as u64));
                     if cancelled {

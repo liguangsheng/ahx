@@ -709,8 +709,11 @@ pub enum AgentEvent {
         call_id: String,
         partial_result: crate::ToolOutput,
     },
+    /// 一次调用结束，同一轮的多次调用谁先结束谁先发；结果随后按调用顺序写入会话。
     ToolCallFinished {
         call_id: String,
+        /// 将要写入会话的结果。
+        message: Message,
         duration_ms: u128,
         cancelled: bool,
     },
