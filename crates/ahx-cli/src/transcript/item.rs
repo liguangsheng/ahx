@@ -1,7 +1,7 @@
 //! 对话流里的各种内容，以及各自的画法。
 
 use super::{
-    Env, Gap, Place, Presence,
+    Env, Fold, Gap, Place,
     block::{Block, GUTTER, Gutter},
     header::Header,
     shell::ShellRun,
@@ -27,7 +27,7 @@ pub(crate) enum Item {
     Thinking(Thought),
     Reply(String),
     Tool(Box<ToolCall>),
-    /// 过程收成的一行。
+    /// 一段零碎的步骤并成的一行。
     Work(Work),
     Shell(ShellRun),
     /// 压缩后的摘要。
@@ -90,6 +90,8 @@ pub(super) struct Drawn {
     pub(super) nested_from: Option<usize>,
     /// 点前几行能展开或收起；没有可展开的内容时为 0。
     pub(super) handle: usize,
+    /// 内容的第几行写着省略了多少，点它列出全部。
+    pub(super) more: Option<usize>,
 }
 
 impl Item {
@@ -112,7 +114,7 @@ impl Item {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Key {
     pub(super) width: usize,
-    expanded: bool,
+    fold: Fold,
     hide_thinking: bool,
     clock: u64,
     place: Place,
@@ -127,40 +129,55 @@ impl Key {
 
 // 性质
 impl Item {
-    pub(super) fn presence(&self) -> Presence {
-        let shown = match self {
+    pub(super) fn has_content(&self) -> bool {
+        match self {
             Self::Thinking(thought) => !thought.text.trim().is_empty(),
             Self::Reply(text) => !text.trim().is_empty(),
-            Self::Work(work) => work.is_done(),
-            Self::Tool(call) => return call.presence(),
+            Self::Work(work) => !work.is_empty(),
+            Self::Tool(call) => call.has_content(),
             _ => true,
-        };
-        if shown {
-            Presence::Shown
-        } else {
-            Presence::Empty
+        }
+    }
+
+    /// 和步骤画在一起，但一直显示：改动、向用户提的问题、插件的消息。
+    pub(super) fn stays(&self) -> bool {
+        match self {
+            Self::Tool(call) => call.stays(),
+            Self::Plugin { .. } => true,
+            _ => false,
         }
     }
 
     /// 折叠和展开的样子是否不同；thinking 由单独的开关管。
     pub(super) fn folds(&self) -> bool {
-        matches!(
-            self,
-            Self::Header(_)
-                | Self::Tool(_)
-                | Self::Work(_)
-                | Self::Shell(_)
-                | Self::Compaction { .. }
-                | Self::Notice { .. }
-        )
+        match self {
+            Self::Tool(call) => !call.wrote_nothing(),
+            _ => matches!(
+                self,
+                Self::Header(_)
+                    | Self::Work(_)
+                    | Self::Shell(_)
+                    | Self::Compaction { .. }
+                    | Self::Notice { .. }
+            ),
+        }
     }
 
-    /// 在过程里紧挨着上下的步骤，不空行。
+    /// 平时就列出内容，点一下标题才收起。
+    pub(super) fn starts_open(&self) -> bool {
+        matches!(self, Self::Tool(call) if call.starts_open())
+    }
+
+    /// 紧挨着上下的步骤，不空行。改动下面列着内容，和前后隔开才分得清；
+    /// 收起后也隔着，标题才停在原处。
     pub(super) fn is_tight(&self) -> bool {
-        matches!(
-            self,
-            Self::Thinking(_) | Self::Tool(_) | Self::Work(_) | Self::Notice { .. }
-        )
+        match self {
+            Self::Tool(call) => !call.edits(),
+            _ => matches!(
+                self,
+                Self::Thinking(_) | Self::Work(_) | Self::Notice { .. }
+            ),
+        }
     }
 
     /// 正在执行，左边画转圈。
@@ -181,7 +198,7 @@ impl Item {
             | Self::Reply(text)
             | Self::Notice { text, .. }
             | Self::Plugin { text, .. } => text,
-            Self::Tool(_) => return 1,
+            Self::Tool(call) => return call.estimated_rows(),
             Self::Shell(_) => return 12,
             _ => return 2,
         };
@@ -201,7 +218,7 @@ impl Item {
         };
         Key {
             width: env.width,
-            expanded: env.expanded && self.folds(),
+            fold: env.fold,
             hide_thinking: env.hide_thinking && matches!(self, Self::Thinking(_)),
             clock: clock.map_or(0, |started| started.elapsed().as_secs() + 1),
             place,
@@ -259,23 +276,23 @@ impl Item {
             Self::Tool(call) => call.draw(env, place),
             Self::Shell(run) => run.draw(env),
             Self::Work(work) => {
-                let line = Line::from(work.spans(env));
+                let line = work.line(env, width);
                 let lit = lit(&line);
-                block.lines([line]);
-                lit.over(block, &chevron(theme, env.expanded))
+                block.rows([line]);
+                lit.over(block, &chevron(theme, env.open()))
             }
             Self::Compaction { summary, tokens } => {
                 let title = format!("Compacted from {} tokens", grouped(*tokens));
                 block.text(&title, Token::Muted);
                 let handle = block.len();
-                if env.expanded {
+                if env.open() {
                     let format = colored(theme, Token::CustomMessageText);
                     block.gap();
                     block.rows(markdown.render(plain(summary).trim(), width, format, theme));
                 }
                 Drawn {
                     handle,
-                    ..block.finish(&chevron(theme, env.expanded)).into()
+                    ..block.finish(&chevron(theme, env.open())).into()
                 }
             }
             Self::Compacted { tokens } => {
@@ -301,10 +318,10 @@ impl Item {
                 Lit(0..0).over(block, &gutter)
             }
             Self::Turn(summary) => {
-                block.line(summary.spans(theme));
-                block
-                    .finish(&Gutter::mark("●", theme.fg(summary.token())))
-                    .into()
+                let line = summary.line(env, width);
+                let lit = lit(&line);
+                block.rows([line]);
+                lit.over(block, &Gutter::mark("●", theme.fg(summary.token())))
             }
             Self::Facts(facts) => {
                 for fact in facts {
@@ -324,10 +341,10 @@ impl Item {
                 };
                 let text = plain(text);
                 let text = text.trim_end();
-                // 过程里的提示和步骤一样只占一行，写不下的展开后写全。
+                // 算作一步的提示也只占一行，写不下的展开后写全。
                 let line = Line::styled(text.replace('\n', " "), theme.fg(token));
                 let cut = place.railed && (text.contains('\n') || line_width(&line) > width);
-                if cut && !env.expanded {
+                if cut && !env.open() {
                     block.rows([truncate(&line, width, "…")]);
                 } else {
                     block.text(text, token);
@@ -364,6 +381,7 @@ impl Lit {
         Drawn {
             nested_from: block.nested_from(),
             handle: block.nested_from().unwrap_or(block.len()),
+            more: None,
             rows: block.finish(gutter),
             lit: self.0,
         }
@@ -388,6 +406,12 @@ fn colored(theme: &Theme, token: Token) -> Format {
 }
 
 impl Thought {
+    /// 已经想完，而且没想多久；从记录里还原的不知道多久，也算。
+    pub(super) fn brief(&self) -> bool {
+        let running = self.started.is_some() && self.took.is_none();
+        !running && self.took.is_none_or(|took| took < SLOW)
+    }
+
     /// `Thought for 1.2s`，没有隐藏时下面是全文。
     fn draw(&self, env: &Env<'_>, block: &mut Block<'_>, markdown: &mut Markdown) -> Lit {
         let theme = env.theme;

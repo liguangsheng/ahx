@@ -9,11 +9,16 @@ fn env<'a>(theme: &'a Theme, width: usize) -> Env<'a> {
     Env {
         theme,
         width,
-        expanded: false,
+        fold: Fold::Usual,
         hide_thinking: false,
         workspace: Path::new("/work/project"),
         home: Some(Path::new("/home/me")),
     }
+}
+
+/// 全局开关打开时全部展开。
+fn all(expanded: bool) -> Fold {
+    if expanded { Fold::Open } else { Fold::Usual }
 }
 
 /// 视口里的文字，去掉两端的空格、空行和只有竖线的行。
@@ -131,14 +136,6 @@ fn a_step_takes_one_row() {
         (call("read", json!({}), None), "Read ..."),
         (call("read", json!({"path": 3}), None), "Read [invalid arg]"),
         (
-            call(
-                "write",
-                json!({"path": "a", "content": "1\n2\n"}),
-                Some("ok"),
-            ),
-            "Write a  +2",
-        ),
-        (
             call("write", json!({"path": "a", "content": "1\n2\n"}), None),
             "Write a",
         ),
@@ -150,13 +147,7 @@ fn a_step_takes_one_row() {
             ),
             "Write /root/x  EACCES",
         ),
-        (
-            detailed(
-                call("edit", path("a.rs"), Some("ok")),
-                json!({"diff": " 1 a\n-2 b\n+2 c\n+3 d\n   ..."}),
-            ),
-            "Edit a.rs  +2 −1",
-        ),
+        (call("edit", path("a.rs"), Some("ok")), "Edit a.rs"),
         (
             call(
                 "grep",
@@ -238,6 +229,71 @@ fn a_step_takes_one_row() {
     }
 }
 
+/// 改动不用点就列出来：edit 和覆盖写列 diff，新建的文件太长时只列开头。
+#[test]
+fn a_change_lists_what_was_written() {
+    let theme = Theme::markers();
+    let numbered = |count: usize| -> String { (1..=count).map(|n| format!("{n}\n")).collect() };
+    let write = |content: &str| {
+        let arguments = json!({"path": "a", "content": content});
+        call("write", arguments, Some("ok"))
+    };
+    let edit = |diff: &str| {
+        let done = call("edit", json!({"path": "a"}), Some("ok"));
+        detailed(done, json!({ "diff": diff }))
+    };
+    let rows = |call: &ToolCall, fold: Fold| {
+        let env = Env {
+            fold,
+            ..env(&theme, 24)
+        };
+        rows_of(call.clone(), &env)
+    };
+    let listed = |title: &str, body: &[&str]| -> Vec<String> {
+        let body = body.iter().map(|row| format!("  {row}"));
+        std::iter::once(title.to_owned()).chain(body).collect()
+    };
+    let overwritten = detailed(write("1\n3\n"), json!({"diff": " 1 1\n-2 2\n+2 3"}));
+    let ten: Vec<String> = (1..=10).map(|n| n.to_string()).collect();
+    let ten: Vec<&str> = ten.iter().map(String::as_str).collect();
+    let head = |more| [&ten[..], &[more]].concat();
+    for (call, title, usual) in [
+        // 头尾的省略号不画，中间的留着。
+        (
+            edit("   ...\n 4 a\n-5 b\n+5 c\n   ...\n 9 d\n+10 e\n   ..."),
+            "Edit a  +2 −1",
+            vec![" 4 a", "-5 b", "+5 c", "   ...", " 9 d", "+10 e"],
+        ),
+        (overwritten, "Write a  +1 −1", vec![" 1 1", "-2 2", "+2 3"]),
+        (write("1\n2\n\n"), "Write a  +2", vec!["1", "2"]),
+        (write(&numbered(11)), "Write a  +11", head("11")),
+        (write(&numbered(12)), "Write a  +12", head("… 2 more lines")),
+        // 一行很长时也只占这么高。
+        (
+            write(&"x".repeat(1000)),
+            "Write a  +1",
+            [&["xxxxxxxxxxxxxxxxxx"; 10][..], &["… 1 more line"]].concat(),
+        ),
+        (write(""), "Write a", vec![]),
+        // 写进去的和原来一样。
+        (
+            detailed(write("1\n"), json!({"diff": ""})),
+            "Write a",
+            vec![],
+        ),
+    ] {
+        assert_eq!(rows(&call, Fold::Usual), listed(title, &usual));
+        assert_eq!(rows(&call, Fold::Closed), [title]);
+        let whole = rows(&call, Fold::Open);
+        assert_eq!(whole.len() == 1, usual.is_empty(), "{title}");
+    }
+    let whole = rows(&write(&numbered(12)), Fold::Open);
+    assert_eq!(
+        whole,
+        listed("Write a  +12", &[&ten[..], &["11", "12"]].concat())
+    );
+}
+
 #[test]
 fn a_long_step_keeps_the_file_name_and_the_result() {
     let theme = Theme::markers();
@@ -274,7 +330,7 @@ fn a_long_step_keeps_the_file_name_and_the_result() {
 fn an_expanded_step_shows_everything_below_its_title() {
     let theme = Theme::markers();
     let env = Env {
-        expanded: true,
+        fold: Fold::Open,
         ..env(&theme, 40)
     };
     let truncated = json!({
@@ -377,38 +433,48 @@ fn an_expanded_step_shows_everything_below_its_title() {
     }
 }
 
-/// 失败看颜色就能认出来：竖线和原因是红的，成功的整行都暗。
+/// 失败看颜色就能认出来：竖线和原因是红的，成功的整行都暗；下面列着内容的标题亮一些。
 #[test]
 fn a_failed_step_is_red_and_a_finished_one_is_dim() {
     let theme = Theme::markers();
-    let env = env(&theme, 60);
-    let row = |call: ToolCall| {
+    let row = |call: ToolCall, fold: Fold| {
+        let env = Env {
+            fold,
+            ..env(&theme, 60)
+        };
         let mut transcript = of([step(call)]);
         let at = transcript.lay_out(&env, 10)[1];
         describe(transcript.line(at).unwrap())
     };
     let run = |text: &str, style: &str| (text.to_owned(), style.to_owned());
-    let done = detailed(
-        call("edit", json!({"path": "a.rs"}), Some("ok")),
-        json!({"diff": "-2 b\n+2 c"}),
-    );
-    assert_eq!(
-        row(done),
-        [
-            run(" ", ""),
-            run("│", "scrollbarTrack"),
-            run(" ", ""),
-            run("Edit", "muted|b"),
-            run(" ", ""),
-            run("a.rs", "muted"),
-            run("  ", ""),
-            run("+1", "success"),
-            run(" ", ""),
-            run("−1", "error"),
-        ]
-    );
+    for (fold, name, path) in [
+        (Fold::Usual, "text|b", "text"),
+        (Fold::Closed, "muted|b", "muted"),
+    ] {
+        let done = detailed(
+            call("edit", json!({"path": "a.rs"}), Some("ok")),
+            json!({"diff": "-2 b\n+2 c"}),
+        );
+        assert_eq!(
+            row(done, fold),
+            [
+                run(" ", ""),
+                run("│", "scrollbarTrack"),
+                run(" ", ""),
+                run("Edit", name),
+                run(" ", ""),
+                run("a.rs", path),
+                run("  ", ""),
+                run("+1", "success"),
+                run(" ", ""),
+                run("−1", "error"),
+            ]
+        );
+    }
+    let done = call("bash", json!({"command": "make"}), Some("ok"));
+    assert_eq!(row(done, Fold::Usual)[3], run("$", "muted"));
     let broken = failed("bash", json!({"command": "make"}), "Command aborted");
-    let row = row(broken);
+    let row = row(broken, Fold::Usual);
     assert_eq!(row[1], run("│", "error"));
     assert_eq!(row.last().unwrap(), &run("aborted", "error"));
 }
@@ -466,7 +532,7 @@ fn questions_and_answers_read_like_the_extension() {
             )
         };
         let env = Env {
-            expanded: case["expanded"] == true,
+            fold: all(case["expanded"] == true),
             ..env(&theme, 1000)
         };
         let ours = squeezed(rows_of(call, &env).concat());
@@ -489,7 +555,7 @@ fn a_plan_is_recorded_when_set_or_failed() {
             None => call("todo", arguments, Some("ok")),
         };
         let env = Env {
-            expanded,
+            fold: all(expanded),
             ..env(&theme, 60)
         };
         rows_of(call, &env)
@@ -518,7 +584,7 @@ fn other_items_are_marked_in_the_gutter() {
     let theme = Theme::markers();
     let view = |item: Item, expanded: bool| {
         let env = Env {
-            expanded,
+            fold: all(expanded),
             ..env(&theme, 40)
         };
         drawn(&mut of([item]), &env, 100)
@@ -572,7 +638,7 @@ fn a_command_of_the_user_shows_the_end_of_its_output() {
     };
     let view = |run: ShellRun, expanded: bool| {
         let env = Env {
-            expanded,
+            fold: all(expanded),
             ..env(&theme, 40)
         };
         drawn(&mut of([Item::Shell(run)]), &env, 100)
@@ -694,8 +760,7 @@ fn the_position_survives_content_that_shrinks() {
     transcript.lay_out(&narrow, 10);
     transcript.scroll_by(-60);
     let before = transcript.lay_out(&narrow, 10)[0];
-    // 第 0 项是收起过程用的占位。
-    assert_eq!(before.entry, 1);
+    assert_eq!(before.entry, 0);
     let after = transcript.lay_out(&wide, 5);
     assert_eq!(after.len(), 5);
     assert!(after[0] <= before);
@@ -722,7 +787,8 @@ fn streaming_appends_to_the_same_item_until_the_kind_changes() {
             _ => unreachable!(),
         })
         .collect();
-    assert_eq!(texts, ["work", "think ab", "reply cd", "reply e", "two"]);
+    let expected = ["work", "think ab", "reply cd", "reply e", "work", "two"];
+    assert_eq!(texts, expected);
 }
 
 #[test]

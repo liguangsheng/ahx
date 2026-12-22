@@ -5,7 +5,7 @@ use crate::{
     app::App,
     text::width as text_width,
     theme::{Theme, Token},
-    transcript::{Env, GUTTER, Position},
+    transcript::{Env, Fold, GUTTER, Position},
 };
 use ratatui::{
     Frame,
@@ -25,7 +25,11 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     let env = Env {
         theme: &app.theme,
         width: usize::from(area.width),
-        expanded: app.expand_tools,
+        fold: if app.expand_tools {
+            Fold::Open
+        } else {
+            Fold::Usual
+        },
         hide_thinking: app.hide_thinking,
         workspace: &app.workspace,
         home: home.as_deref(),
@@ -38,8 +42,8 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         };
         let row = Rect::new(area.x, area.y + index as u16, area.width, 1);
         draw_line(frame, row, line);
-        if hovered == Some(at.entry)
-            && let Some(columns) = app.transcript.handle(*at)
+        if let Some((target, columns)) = app.transcript.target(*at)
+            && hovered == Some(target)
         {
             light_up(frame, row, line.style.bg, columns, &app.theme);
         }

@@ -634,10 +634,11 @@ async fn a_long_conversation_scrolls_to_both_ends() {
         took: Some(Duration::from_millis(1_300)),
         total_tokens: 42_000,
         rounds: 4,
+        ..TurnSummary::default()
     }));
     let screen = Screen::of(&mut app, 80, 24);
-    assert!(screen.contains(" ● Done · 1.3s · 12:00:00 · 42k tokens · 4 rounds"));
-    assert_eq!(screen.cell("● Done").fg, color(&app, Token::Success));
+    assert!(screen.contains(" ● Completed in 1.3s · 12:00:00 · 42k tokens · 4 rounds"));
+    assert_eq!(screen.cell("● Completed").fg, color(&app, Token::Success));
     assert!(screen.contains("第 099 行") && !screen.contains("第 000 行"));
 
     test_support::chord(
@@ -703,7 +704,7 @@ fn entry_of_a_finished_turn() -> AgentEvent {
     }
 }
 
-/// 执行中的一步左边转圈，光在字上走；一轮结束时收起来的那一行扫一次光，然后安静下来。
+/// 执行中的一步左边转圈，光在字上走；一轮结束时结尾那一行扫一次光，然后安静下来。
 #[test]
 fn light_follows_the_work_and_then_goes_out() {
     let start = |reduced: bool| {
@@ -752,13 +753,14 @@ fn light_follows_the_work_and_then_goes_out() {
     assert_eq!(lit(&mut app, "Completed in 1m 5s", Token::Muted), "");
     assert!(!app.animating());
 
-    // 下一轮只是答一句话：结束时不再扫上一轮收起的那一行。
+    // 下一轮结束时只扫它自己的结尾，不再扫上一轮的。
     app.apply_event(AgentEvent::MessageAdded {
         message: user("谢谢"),
     });
     app.apply_event(AgentEvent::TextDelta("不客气。".into()));
     app.apply_event(entry_of_a_finished_turn());
     app.motion.now += Duration::from_millis(400);
+    assert!(app.glowing());
     assert_eq!(lit(&mut app, "Completed in 1m 5s", Token::Muted), "");
 
     // 关掉动画：转圈换成一个点，没有光。

@@ -221,7 +221,7 @@ pub(crate) fn chain(messages: impl IntoIterator<Item = Message>) -> Vec<Entry> {
         .collect()
 }
 
-/// 对话流的内容，一项一行，不含启动头和过程收成的那一行。
+/// 对话流的内容，一项一行，不含启动头和步骤并成的那一行。
 /// 例如 `user: 你好`、`read Done: 文件内容`、`· 提示`、`! 警告`、`✗ 错误`。
 pub(crate) fn outline(app: &App) -> Vec<String> {
     app.transcript

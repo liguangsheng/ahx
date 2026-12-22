@@ -4,6 +4,7 @@ use super::*;
 use crate::test_support::{self, Screen, press, type_text};
 use crate::transcript::Thought;
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use serde_json::json;
 
 const SIZE: (u16, u16) = (60, 24);
 
@@ -111,13 +112,13 @@ async fn clicking_an_item_folds_only_that_item() {
     assert!(!draw(&mut app).contains("second idea"));
 }
 
-fn finished_turn(command: &str, output: &str) -> [Item; 4] {
-    use crate::transcript::{DONE, ToolCall, ToolOutput, ToolStatus, TurnSummary};
+fn done(name: &str, arguments: serde_json::Value, output: &str) -> Item {
+    use crate::transcript::{ToolCall, ToolOutput, ToolStatus};
 
-    let call = ToolCall {
+    Item::Tool(Box::new(ToolCall {
         id: "id".into(),
-        name: "bash".into(),
-        arguments: serde_json::json!({ "command": command }),
+        name: name.into(),
+        arguments,
         status: ToolStatus::Done,
         output: Some(ToolOutput {
             text: output.into(),
@@ -125,10 +126,18 @@ fn finished_turn(command: &str, output: &str) -> [Item; 4] {
         }),
         started: None,
         took: None,
-    };
+    }))
+}
+
+/// 一轮里执行了两条命令，并成一行 `Ran 2 commands`；`command` 是第一条。
+fn finished_turn(command: &str, output: &str) -> [Item; 5] {
+    use crate::transcript::{DONE, TurnSummary};
+
+    let run = |command: &str, output: &str| done("bash", json!({ "command": command }), output);
     [
         Item::User("做事".into()),
-        Item::Tool(Box::new(call)),
+        run(command, output),
+        run("make", "ok"),
         Item::Reply("好了".into()),
         Item::Turn(TurnSummary {
             outcome: DONE.into(),
@@ -136,6 +145,7 @@ fn finished_turn(command: &str, output: &str) -> [Item; 4] {
             took: Some(Duration::from_secs(5)),
             total_tokens: 0,
             rounds: 1,
+            ..TurnSummary::default()
         }),
     ]
 }
@@ -175,10 +185,10 @@ async fn only_the_title_of_the_header_can_be_clicked() {
 #[tokio::test]
 async fn blanks_and_opened_content_are_not_clickable() {
     let mut app = app_with(finished_turn("ls", "one two\n\nfour"));
-    let (x, work) = draw(&mut app).find("Completed in");
+    let (x, work) = draw(&mut app).find("Ran 2 commands");
     for at in [(50, work), (x, work - 1)] {
         click(&mut app, at).await;
-        assert!(draw(&mut app).contains("▸ Completed"), "{at:?}");
+        assert!(draw(&mut app).contains("▸ Ran 2 commands"), "{at:?}");
     }
     click(&mut app, (1, work)).await;
     let step = draw(&mut app).find("$ ls");
@@ -230,11 +240,48 @@ async fn a_shell_command_unfolds_only_when_output_is_hidden() {
     }
 }
 
-/// 点开过程，再点开其中一步，复制出来的只有内容。
+/// 新建的文件太长时只列开头：点标题收起，点省略的说明看全部，两处各亮各的。
+#[tokio::test]
+async fn a_long_new_file_can_be_folded_or_read_in_full() {
+    let content: String = (1..=14).map(|line| format!("line {line}\n")).collect();
+    let mut app = app_with([done(
+        "write",
+        json!({"path": "a", "content": content}),
+        "ok",
+    )]);
+    app.theme = crate::theme::Theme::markers();
+    let selected = app.theme.color(crate::theme::Token::SelectedBg);
+    let (title, more) = ("Write a", "… 4 more lines");
+    let screen = draw(&mut app);
+    for (lit, dark) in [(title, more), (more, title)] {
+        send(&mut app, MouseEventKind::Moved, screen.find(lit)).await;
+        let screen = draw(&mut app);
+        assert_eq!(screen.cell(lit).bg, selected, "{lit}");
+        assert_ne!(screen.cell(dark).bg, selected, "{dark}");
+    }
+    let (x, y) = screen.find("line 3");
+    for blank in [(x, y), (x + 20, screen.find(more).1)] {
+        click(&mut app, blank).await;
+        assert!(draw(&mut app).contains(more), "{blank:?}");
+    }
+
+    click(&mut app, screen.find(more)).await;
+    let whole = draw(&mut app);
+    assert!(whole.contains("line 14") && !whole.contains(more));
+    click(&mut app, screen.find(title)).await;
+    let closed = draw(&mut app);
+    assert_eq!(closed.find(title), screen.find(title));
+    assert!(!closed.contains("line 1"));
+    app.last_click = None;
+    click(&mut app, screen.find(title)).await;
+    assert_eq!(draw(&mut app).find(more), screen.find(more));
+}
+
+/// 点开并成的一行，再点开其中一步，复制出来的只有内容。
 #[tokio::test]
 async fn copying_leaves_out_the_marks_and_the_indentation() {
     let mut app = app_with(finished_turn("ls", "one\n  two"));
-    let work = draw(&mut app).find("Completed in");
+    let work = draw(&mut app).find("Ran 2 commands");
     click(&mut app, work).await;
     let step = draw(&mut app).find("$ ls");
     click(&mut app, step).await;
@@ -263,10 +310,10 @@ async fn hovering_lights_up_what_can_be_clicked() {
     app.theme = crate::theme::Theme::markers();
     let selected = app.theme.color(crate::theme::Token::SelectedBg);
     let lit = |app: &mut App, needle: &str| draw(app).cell(needle).bg == selected;
-    let work = draw(&mut app).find("Completed in");
+    let work = draw(&mut app).find("Ran 2 commands");
     let answer = draw(&mut app).find("好了");
     assert!(send(&mut app, MouseEventKind::Moved, work).await);
-    assert!(lit(&mut app, "Completed in"));
+    assert!(lit(&mut app, "Ran 2 commands"));
     assert!(
         !send(&mut app, MouseEventKind::Moved, (work.0 + 3, work.1)).await,
         "还在同一行，不必重画"
@@ -275,20 +322,20 @@ async fn hovering_lights_up_what_can_be_clicked() {
     let blank = (45, work.1);
     assert_ne!(draw(&mut app).at(blank.0, blank.1).bg, selected);
     assert!(send(&mut app, MouseEventKind::Moved, blank).await);
-    assert!(!lit(&mut app, "Completed in"));
+    assert!(!lit(&mut app, "Ran 2 commands"));
     send(&mut app, MouseEventKind::Moved, work).await;
     assert!(send(&mut app, MouseEventKind::Moved, answer).await);
-    assert!(!lit(&mut app, "Completed in") && !lit(&mut app, "好了"));
+    assert!(!lit(&mut app, "Ran 2 commands") && !lit(&mut app, "好了"));
 
     // 拖到窗口外才松开时收不到松开；指针再移回来，拖选已经结束，照常提亮。
     down(&mut app, answer).await;
     send(&mut app, MouseEventKind::Moved, work).await;
-    assert!(lit(&mut app, "Completed in"));
+    assert!(lit(&mut app, "Ran 2 commands"));
 
     // 开始打字后不再提亮。
     send(&mut app, MouseEventKind::Moved, work).await;
     press(&mut app, KeyCode::Char('a')).await;
-    assert!(!lit(&mut app, "Completed in"));
+    assert!(!lit(&mut app, "Ran 2 commands"));
 }
 
 #[tokio::test]

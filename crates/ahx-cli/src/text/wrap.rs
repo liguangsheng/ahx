@@ -148,6 +148,31 @@ pub(crate) fn wrap(line: &Line<'_>, limit: usize) -> Vec<Line<'static>> {
     rows
 }
 
+/// 同 [`wrap`]，折出来的行从第 `indent` 列开始，与第一行里那一列的字对齐，
+/// 例如 diff 对齐到行号后面。窗口窄到剩不下几列时不缩进。
+pub(crate) fn wrap_hanging(line: &Line<'_>, indent: usize, limit: usize) -> Vec<Line<'static>> {
+    if line_width(line) <= limit || limit < indent * 2 {
+        return wrap(line, limit);
+    }
+    let cells = cells(line);
+    let mut used = 0;
+    let before = |cell: &&Cell<'_>| {
+        used += cell.width;
+        used <= indent
+    };
+    let (lead, rest) = cells.split_at(cells.iter().take_while(before).count());
+    let mut lead = Some(build(lead, line));
+    let blank = Line::raw(" ".repeat(indent)).style(line.style);
+    wrap(&build(rest, line), limit - indent)
+        .into_iter()
+        .map(|row| {
+            let mut line = lead.take().unwrap_or_else(|| blank.clone());
+            line.spans.extend(row.spans);
+            line
+        })
+        .collect()
+}
+
 /// 折行放下一段可能带 `\n` 的文字，每个 `\n` 都另起一行。
 pub(crate) fn wrap_spans(spans: &[Span<'static>], limit: usize) -> Vec<Line<'static>> {
     let mut lines = vec![Line::default()];

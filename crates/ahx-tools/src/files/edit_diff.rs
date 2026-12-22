@@ -1,7 +1,7 @@
 //! edit 的匹配、换行恢复与 diff 生成，照 Pi 1.9.0 的 `dist/core/tools/edit-diff.js`。
 //! 所有偏移都是字节偏移：只搜索 ASCII 换行，切片边界因此总是字符边界。
 
-use ahx_diff::{Change, diff_lines};
+use ahx_diff::{Change, diff_lines, diff_lines_within};
 use serde_json::{Value, json};
 use std::io::{self, Error, ErrorKind};
 
@@ -26,6 +26,8 @@ pub(super) struct Replacement {
 
 const DIFF_CONTEXT: usize = 4;
 const DIFF_WINDOW_MARGIN: usize = 32;
+/// 覆盖文件时最多列出这么多行增删。再多读不过来，算起来也慢。
+const MAX_OVERWRITTEN_LINES: usize = 2000;
 
 pub(super) fn normalize_to_lf(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
@@ -396,8 +398,7 @@ pub(super) fn generate_edit_diff(
     new: &str,
     replacements: &[Replacement],
 ) -> Value {
-    let width = count_lines(base).max(count_lines(new)).to_string().len();
-    let skip = format!("{}...", " ".repeat(width + 2));
+    let (width, skip) = number_column(base, new);
     let mut output = Vec::new();
     let mut hunks: Vec<Hunk> = Vec::new();
     let mut first_changed: Option<usize> = None;
@@ -437,6 +438,22 @@ pub(super) fn generate_edit_diff(
         details["firstChangedLine"] = json!(line);
     }
     details
+}
+
+/// 整个文件被覆盖时改了哪里，写法同 [`generate_edit_diff`]；换行风格和 BOM 不算改动。
+/// 增删太多时返回 None。
+pub(super) fn generate_overwrite_diff(old: &str, new: &str) -> Option<Value> {
+    let [old, new] = [old, new].map(|text| normalize_to_lf(split_bom(text).1));
+    let changes = diff_lines_within(&old, &new, MAX_OVERWRITTEN_LINES)?;
+    let (width, skip) = number_column(&old, &new);
+    let (lines, _) = format_display_diff(&changes, 1, 1, width, skip);
+    Some(json!({ "diff": lines.join("\n") }))
+}
+
+/// 行号占几列，以及跳过未改动的行时写的省略号。
+fn number_column(old: &str, new: &str) -> (usize, String) {
+    let width = count_lines(old).max(count_lines(new)).to_string().len();
+    (width, format!("{}...", " ".repeat(width + 2)))
 }
 
 fn count_lines(text: &str) -> usize {

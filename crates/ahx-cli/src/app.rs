@@ -154,7 +154,7 @@ pub(crate) struct App {
     /// 右上角短暂显示的一句话。
     pub(crate) flash: Option<(String, Duration)>,
     scrolled_at: Option<Duration>,
-    /// 最近一轮结束的时间，收起的过程上有光扫过一次。
+    /// 最近一轮结束的时间，结尾那一行上有光扫过一次。
     settled_at: Option<Duration>,
     /// 指针停在对话区右边缘。
     hovering: bool,
@@ -438,7 +438,7 @@ impl App {
         working && self.dialog.is_none() && !self.motion.reduced
     }
 
-    /// 一轮刚结束，收起的过程上还有光在扫：扫了多久。
+    /// 一轮刚结束，结尾那一行上还有光在扫：扫了多久。
     pub(crate) fn settling(&self) -> Option<Duration> {
         let elapsed = self.motion.now.saturating_sub(self.settled_at?);
         (elapsed < light::ONCE && !self.motion.reduced).then_some(elapsed)

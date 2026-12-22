@@ -195,8 +195,14 @@ fn arrive(random: &mut Random, app: &mut App, serial: usize) {
         4 => call(random, id),
         5 => {
             let failed = random.below(3) == 0;
+            let mut message = tool_result(&id, "read", &text(random, 40), failed);
+            if let Message::ToolResult(result) = &mut message
+                && random.below(2) == 0
+            {
+                result.details = Some(json!({ "diff": diff(random) }));
+            }
             AgentEvent::ToolCallFinished {
-                message: tool_result(&id, "read", &text(random, 40), failed),
+                message,
                 call_id: id,
                 duration_ms: 1,
                 cancelled: false,
@@ -224,7 +230,18 @@ fn arrive(random: &mut Random, app: &mut App, serial: usize) {
     app.apply_event(event);
 }
 
-/// 一轮结束，过程可能收起。
+/// 改动的内容；有时不成样子。
+fn diff(random: &mut Random) -> String {
+    let line = |random: &mut Random| match random.below(5) {
+        0 => "   ...".to_owned(),
+        1 => text(random, 6),
+        _ => format!("{}12 {}", random.pick(&["+", "-", " "]), text(random, 9)),
+    };
+    let lines: Vec<String> = (0..random.below(20)).map(|_| line(random)).collect();
+    lines.join("\n")
+}
+
+/// 一轮结束，最后几步可能并成一行。
 fn turn_end(random: &mut Random) -> ahx_core::EntryPayload {
     ahx_core::EntryPayload::TurnStatus {
         outcome: random.pick(&["Done", "Done", "Cancelled", "Failed"]).into(),

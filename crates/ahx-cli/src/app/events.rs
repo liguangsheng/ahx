@@ -419,6 +419,7 @@ impl App {
                 took: Some(Duration::from_millis(*duration_ms)),
                 total_tokens: *total_tokens,
                 rounds: *rounds,
+                ..TurnSummary::default()
             }));
         }
     }

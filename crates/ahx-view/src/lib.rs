@@ -31,11 +31,11 @@ pub struct Record {
 /// 这条记录在一轮对话里算什么。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
-    /// 过程中的一步，一轮结束后随过程收起。
+    /// 普通的一步，做完后和前后的步骤并成一行。
     Step,
-    /// 停下来等用户，不算正在执行。
+    /// 停下来等用户，不算正在执行。提问和答复都一直显示。
     Waiting,
-    /// 用户的答复，过程收起后仍然显示。
+    /// 用户的答复。
     Answered,
 }
 

@@ -1,4 +1,4 @@
-//! 从左到右走过的光：正在执行的步骤和输入框的上边线上反复走，过程刚收起时走一次。
+//! 从左到右走过的光：正在执行的步骤和输入框的上边线上反复走，一轮刚结束时在结尾那一行走一次。
 //! 只改画好的字符格，不影响排版缓存。
 
 use crate::{
@@ -15,7 +15,7 @@ use std::{f64::consts::PI, ops::Range, time::Duration};
 
 /// 执行中的步骤多久扫一遍。
 const PERIOD: Duration = Duration::from_secs(2);
-/// 刚收起时那一次扫多久。
+/// 刚结束时那一次扫多久。
 pub(crate) const ONCE: Duration = Duration::from_millis(900);
 /// 光的中心到边缘有几列。
 const REACH: f64 = 8.0;
@@ -44,7 +44,7 @@ pub(super) fn draw(buffer: &mut Buffer, row: Rect, light: Light, app: &App) {
                 sweep(buffer, row, columns, progress(elapsed, PERIOD), &app.theme);
             }
         }
-        Light::Folded(columns) => {
+        Light::Finished(columns) => {
             if let Some(elapsed) = app.settling() {
                 sweep(buffer, row, columns, progress(elapsed, ONCE), &app.theme);
             }

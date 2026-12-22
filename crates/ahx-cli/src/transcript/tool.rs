@@ -1,8 +1,13 @@
 //! 工具调用。平时一步一行，写做了什么、结果如何；展开后下面接完整的内容。
+//! 改动不用展开就列出来，点一下标题收起。
 //!
 //! ```text
 //! Read src/main.rs:5-7
 //! Edit src/config.rs  +1 −1
+//!    7 fn retries(text: &str) -> u32 {
+//!   -8     text.parse().unwrap()
+//!   +8     text.parse().unwrap_or(0)
+//!    9 }
 //! $ cargo test  test result: ok. 12 passed        8.2s
 //! ```
 
@@ -10,7 +15,7 @@ mod body;
 mod title;
 
 use super::{
-    Env, Place, Presence,
+    Env, Fold, Place,
     block::{Block, Gutter},
     item::{Drawn, lit},
 };
@@ -31,6 +36,9 @@ use std::{
     path::Path,
     time::{Duration, Instant},
 };
+
+/// 新建的文件平时列出开头几行，同 Claude Code。
+const HEAD_LINES: usize = 10;
 
 /// 用时不到这么久的不写。
 pub(super) const SLOW: Duration = Duration::from_secs(1);
@@ -61,6 +69,29 @@ pub(crate) struct ToolOutput {
     pub(crate) details: Value,
 }
 
+/// 步骤的种类，并成一行时分开数。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Deed {
+    Read,
+    Search,
+    List,
+    /// 其余工具。
+    Use,
+    Run,
+}
+
+impl Deed {
+    pub(super) const ALL: [Self; 5] = [Self::Read, Self::Search, Self::List, Self::Use, Self::Run];
+}
+
+/// 改动成功后能列出来的内容。
+enum Written<'a> {
+    /// 改了哪里，每行形如 `-12 旧内容`。
+    Diff(&'a str),
+    /// 新建的文件，或者看不出原来是什么样的，只有新内容。
+    Whole(&'a str),
+}
+
 /// 一次调用改了哪个文件、增删各多少行。
 pub(super) struct Change {
     pub(super) path: String,
@@ -77,42 +108,68 @@ impl ToolCall {
         });
     }
 
-    pub(super) fn presence(&self) -> Presence {
-        let Some(view) = tool_view(&self.name) else {
-            return Presence::Shown;
-        };
-        match view(&self.call(false)) {
-            None => Presence::Empty,
-            Some(record) if record.stage == Stage::Answered => Presence::Lasting,
-            Some(_) => Presence::Shown,
-        }
+    /// 插件可以让某次调用不显示。
+    pub(super) fn has_content(&self) -> bool {
+        tool_view(&self.name).is_none_or(|view| view(&self.call(false)).is_some())
+    }
+
+    /// 插件说它现在算什么；自带的工具没有。
+    fn stage(&self) -> Option<Stage> {
+        let record = tool_view(&self.name)?(&self.call(false))?;
+        Some(record.stage)
     }
 
     /// 正在执行；停下来等用户的不算。
     pub(super) fn running(&self) -> bool {
-        let waiting = |view: ahx_host::view::ToolView| {
-            view(&self.call(false)).is_some_and(|record| record.stage == Stage::Waiting)
-        };
-        self.status == ToolStatus::Running && !tool_view(&self.name).is_some_and(waiting)
+        self.status == ToolStatus::Running && self.stage() != Some(Stage::Waiting)
     }
 
-    /// 改文件的工具成功后改了多少。
-    pub(super) fn change(&self) -> Option<Change> {
+    /// 一直显示，不并进一行：改了文件，或者在向用户提问。
+    pub(super) fn stays(&self) -> bool {
+        self.edits() || self.stage().is_some_and(|stage| stage != Stage::Step)
+    }
+
+    /// 是改文件的工具。
+    pub(super) fn edits(&self) -> bool {
+        matches!(self.name.as_str(), "edit" | "write")
+    }
+
+    /// 并成一行时算哪一类，以及做在什么上；路径是模型写的原样。
+    pub(super) fn deed(&self) -> (Deed, String) {
+        let given = |key| self.argument(key).unwrap_or_default().trim();
+        match self.name.as_str() {
+            "read" => (Deed::Read, given("path").into()),
+            "grep" if given("pattern").is_empty() => (Deed::Search, String::new()),
+            "grep" => (Deed::Search, format!("/{}/", given("pattern"))),
+            "find" => (Deed::Search, given("pattern").into()),
+            "ls" if given("path").is_empty() => (Deed::List, ".".into()),
+            "ls" => (Deed::List, given("path").into()),
+            "bash" => (Deed::Run, first_line(given("command"))),
+            name => (Deed::Use, name.into()),
+        }
+    }
+
+    fn written(&self) -> Option<Written<'_>> {
         if self.status != ToolStatus::Done {
             return None;
         }
-        let (added, removed) = match self.name.as_str() {
-            "write" => {
-                let content = self.argument("content")?.trim_end_matches('\n');
-                let lines = content.split('\n').count();
-                (if content.is_empty() { 0 } else { lines }, 0)
-            }
-            "edit" => {
-                let diff = self.detail("diff").as_str()?;
+        let diff = self.detail("diff").as_str().map(Written::Diff);
+        match self.name.as_str() {
+            "edit" => diff,
+            "write" => diff.or_else(|| self.argument("content").map(Written::Whole)),
+            _ => None,
+        }
+    }
+
+    /// 改文件的工具成功后改了多少；写进去的和原来一样时不算。
+    pub(super) fn change(&self) -> Option<Change> {
+        let (added, removed) = match self.written()? {
+            Written::Diff("") => return None,
+            Written::Diff(diff) => {
                 let count = |sign| diff.lines().filter(|line| line.starts_with(sign)).count();
                 (count('+'), count('-'))
             }
-            _ => return None,
+            Written::Whole(content) => (lines_of(content).count(), 0),
         };
         Some(Change {
             path: self.argument("path")?.to_owned(),
@@ -121,12 +178,34 @@ impl ToolCall {
         })
     }
 
+    /// 平时就列出内容：改动不用点开就看得到。
+    pub(super) fn starts_open(&self) -> bool {
+        self.written().is_some() && !self.wrote_nothing()
+    }
+
+    /// 写了个空文件，或者写进去的和原来一样，没有内容可列。
+    pub(super) fn wrote_nothing(&self) -> bool {
+        self.written().is_some_and(|written| match written {
+            Written::Diff(text) | Written::Whole(text) => lines_of(text).next().is_none(),
+        })
+    }
+
+    /// 平时大致占多少行，内容一行按 40 个字节算。
+    pub(super) fn estimated_rows(&self) -> usize {
+        match self.written() {
+            // 前面还空一行。
+            Some(Written::Diff(diff)) => 2 + diff.len() / 40,
+            Some(Written::Whole(content)) => 2 + (content.len() / 40).min(HEAD_LINES),
+            None => 1,
+        }
+    }
+
     pub(super) fn draw(&self, env: &Env<'_>, place: Place) -> Drawn {
         let theme = env.theme;
         let mut block = Block::new(theme, env.width);
         let painter = Painter { call: self, env };
         let record = match tool_view(&self.name) {
-            Some(view) => match view(&self.call(env.expanded)) {
+            Some(view) => match view(&self.call(env.open())) {
                 Some(record) => Some(record),
                 None => return Drawn::default(),
             },
@@ -140,23 +219,29 @@ impl ToolCall {
         let reserved = time.as_ref().map_or(0, |time| width(time) + 2);
         let room = block.width().saturating_sub(reserved).max(1);
         let title = painter.title(record.as_ref());
-        let mut rows = title.rows(room, env.expanded, theme).into_iter();
+        let mut rows = title.rows(room, env.open(), theme).into_iter();
         let first = rows.next().unwrap_or_default();
         let lit = lit(&first);
         let first = with_time(first, time, block.width(), theme);
         block.rows([first]).rows(rows);
 
+        let mut cut = false;
         block.nested(|inner| match &record {
             Some(record) => painter.given(inner, &record.rows[1..]),
-            None if env.expanded => painter.body(inner),
+            None if env.open() => painter.body(inner),
+            None if painter.open() => cut = painter.glance(inner),
             None => {}
         });
+        let more = cut.then(|| block.len() - 1);
         let gutter = match self.status {
             _ if !place.railed => Gutter::blank(),
             ToolStatus::Failed => Gutter::rail(theme.fg(Token::Error)),
             _ => Gutter::rail(theme.rule()),
         };
-        lit.over(block, &gutter)
+        Drawn {
+            more,
+            ..lit.over(block, &gutter)
+        }
     }
 
     fn time(&self) -> Option<String> {
@@ -197,15 +282,33 @@ impl ToolCall {
     }
 }
 
+/// 文件内容的各行，末尾的空行不算。
+fn lines_of(content: &str) -> impl Iterator<Item = &str> {
+    content.trim_end_matches('\n').lines()
+}
+
+/// 命令的第一行，后面还有时加省略号。
+fn first_line(command: &str) -> String {
+    match command.split_once('\n') {
+        Some((first, _)) => format!("{} …", first.trim_end()),
+        None => command.to_owned(),
+    }
+}
+
 struct Painter<'a> {
     call: &'a ToolCall,
     env: &'a Env<'a>,
 }
 
 impl Painter<'_> {
-    /// 标题平时比回答暗一档，展开后与下面的内容区分开。
+    /// 标题下面列着内容。
+    fn open(&self) -> bool {
+        self.env.open() || self.env.fold == Fold::Usual && self.call.starts_open()
+    }
+
+    /// 标题平时比回答暗一档，下面列着内容时与它区分开。
     fn tone(&self) -> Token {
-        if self.env.expanded {
+        if self.open() {
             Token::Text
         } else {
             Token::Muted

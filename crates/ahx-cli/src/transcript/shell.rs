@@ -85,12 +85,12 @@ impl ShellRun {
             let style = theme.fg(Token::ToolOutput);
             let lines = output.split('\n');
             let lines = lines.map(|line| Line::styled(line.to_owned(), style));
-            let limit = (!env.expanded).then_some(PREVIEW_LINES);
+            let limit = (!env.open()).then_some(PREVIEW_LINES);
             body.tail(lines.collect(), limit);
         }
         // 输出长到收起时要省略的才能点：点命令，或者下面那句 `… 5 earlier lines`。
         let handle = match body.len() > PREVIEW_LINES {
-            true => rows.len() + usize::from(!env.expanded),
+            true => rows.len() + usize::from(!env.open()),
             false => 0,
         };
         match self.status {

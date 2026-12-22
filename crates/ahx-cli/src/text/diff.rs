@@ -1,11 +1,15 @@
-//! 给 edit 工具返回的 diff 上色，每行形如 `-12 旧内容`、`+12 新内容`、` 13 上下文`。
+//! 给 edit、write 工具返回的 diff 上色，每行形如 `-12 旧内容`、`+12 新内容`、` 13 上下文`。
 
+use super::wrap_hanging;
 use crate::theme::{Theme, Token};
 use ahx_diff::diff_words;
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
 };
+
+/// 一行里增删超过这么多个词就不标了：满行都是反色，看不出改了哪里，算起来也慢。
+const MAX_MARKED_WORDS: usize = 200;
 
 struct Row<'a> {
     sign: char,
@@ -25,8 +29,22 @@ fn parse(line: &str) -> Option<Row<'_>> {
     })
 }
 
+/// 折行放进 `width` 列，折出来的行对齐到行号后面。
+pub(crate) fn render(diff: &str, width: usize, theme: &Theme) -> Vec<Line<'static>> {
+    // 增减号、行号和一个空格；行号都补成一样宽。
+    let number = diff
+        .split('\n')
+        .find_map(parse)
+        .map_or(0, |row| row.number.len());
+    let lines = colored(diff, theme);
+    lines
+        .iter()
+        .flat_map(|line| wrap_hanging(line, number + 2, width))
+        .collect()
+}
+
 /// 只改了一行时，把其中改动的词反色标出。
-pub(crate) fn render(diff: &str, theme: &Theme) -> Vec<Line<'static>> {
+fn colored(diff: &str, theme: &Theme) -> Vec<Line<'static>> {
     let color = |sign| {
         theme.fg(match sign {
             '-' => Token::ToolDiffRemoved,
@@ -53,9 +71,11 @@ pub(crate) fn render(diff: &str, theme: &Theme) -> Vec<Line<'static>> {
             && sign(index + 1) == Some('+')
             && sign(index + 2) != Some('+')
             && (index == 0 || sign(index - 1) != Some('-'));
-        if single && let Some(added) = &rows[index + 1] {
-            let (before, after) = changed_words(row, added, color('-'), color('+'));
-            output.extend([before, after]);
+        if single
+            && let Some(added) = &rows[index + 1]
+            && let Some(marked) = changed_words(row, added, color('-'), color('+'))
+        {
+            output.extend(marked);
             index += 2;
             continue;
         }
@@ -71,7 +91,7 @@ fn changed_words(
     added: &Row<'_>,
     red: Style,
     green: Style,
-) -> (Line<'static>, Line<'static>) {
+) -> Option<[Line<'static>; 2]> {
     // 相同的缩进先拿掉，免得行首插入的词把它也算进改动里。
     let indent: usize = removed
         .content
@@ -101,7 +121,8 @@ fn changed_words(
     };
     let mut first_removed = true;
     let mut first_added = true;
-    for change in diff_words(&removed.content[indent..], &added.content[indent..]) {
+    let (old, new) = (&removed.content[indent..], &added.content[indent..]);
+    for change in diff_words(old, new, MAX_MARKED_WORDS)? {
         if change.removed {
             mark(&mut before, first_removed, &change.value, red);
             first_removed = false;
@@ -113,5 +134,5 @@ fn changed_words(
             after.push(Span::styled(change.value, green));
         }
     }
-    (Line::from(before), Line::from(after))
+    Some([Line::from(before), Line::from(after)])
 }

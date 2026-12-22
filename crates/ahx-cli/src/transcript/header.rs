@@ -71,7 +71,7 @@ impl Header {
                 Span::styled(format!(" {action}"), theme.fg(Token::Muted)),
             ]
         };
-        if env.expanded {
+        if env.open() {
             for key in ALL_KEYS {
                 block.line(hint(key).to_vec());
             }
@@ -104,7 +104,7 @@ impl Header {
         let theme = env.theme;
         block.gap();
         for (name, items) in sections {
-            let lines = if env.expanded {
+            let lines = if env.open() {
                 items.clone()
             } else {
                 vec![items.join(" · ")]

@@ -95,8 +95,7 @@ impl Painter<'_> {
         if self.call.output.is_none() {
             return;
         }
-        let language = self.call.argument("path").and_then(language_of);
-        self.code(block, output.trim_end_matches('\n'), language.as_deref());
+        block.lines(self.code(output.trim_end_matches('\n')));
         let truncation = self.call.detail("truncation");
         if truncation["truncated"] != true {
             return;
@@ -116,25 +115,47 @@ impl Painter<'_> {
 
     fn written(&self, block: &mut Block<'_>) {
         match self.call.argument("content") {
+            _ if self.diff(block) => {}
             None => {
                 let message = "[invalid content arg - expected string]";
                 block.text(message, Token::Error);
             }
-            Some("") => {}
             Some(content) => {
-                let language = self.call.argument("path").and_then(language_of);
-                let content = plain(content);
-                self.code(block, content.trim_end_matches('\n'), language.as_deref());
+                block.lines(self.code(plain(content).trim_end_matches('\n')));
             }
         }
         self.error_text(block);
     }
 
     fn edited(&self, block: &mut Block<'_>) {
-        if let Some(diff) = self.call.detail("diff").as_str() {
-            block.lines(render_diff(&plain(diff), self.env.theme));
-        }
+        self.diff(block);
         self.error_text(block);
+    }
+
+    /// 列出改了哪里；没有 diff 时返回 false。
+    fn diff(&self, block: &mut Block<'_>) -> bool {
+        let Some(diff) = self.call.detail("diff").as_str() else {
+            return false;
+        };
+        let diff = plain(without_outer_gaps(diff));
+        if !diff.is_empty() {
+            let width = block.width();
+            block.rows(render_diff(&diff, width, self.env.theme));
+        }
+        true
+    }
+
+    /// 改动平时列出的内容：diff 全部列出，新建的文件只列开头。
+    /// 返回末尾有没有说明省略了多少的一行。
+    pub(super) fn glance(&self, block: &mut Block<'_>) -> bool {
+        let Some(Written::Whole(content)) = self.call.written() else {
+            self.diff(block);
+            return false;
+        };
+        let total = lines_of(content).count();
+        let head = lines_of(content).take(HEAD_LINES + 1).map(plain);
+        let head = self.code(&head.collect::<Vec<_>>().join("\n"));
+        block.head(&head, total, HEAD_LINES)
     }
 
     fn error_text(&self, block: &mut Block<'_>) {
@@ -144,14 +165,22 @@ impl Painter<'_> {
         }
     }
 
-    /// 按语言上色；认不出语言时用工具输出的颜色。
-    fn code(&self, block: &mut Block<'_>, source: &str, language: Option<&str>) {
-        let Some(language) = language else {
-            self.output_lines(block, source);
-            return;
-        };
+    /// 文件内容按语言上色；认不出语言时用工具输出的颜色。
+    fn code(&self, source: &str) -> Vec<Line<'static>> {
         let theme = self.env.theme;
-        block.lines(Highlighter::default().highlight(source, language, theme));
+        if source.is_empty() {
+            return Vec::new();
+        }
+        match self.call.argument("path").and_then(language_of) {
+            Some(language) => Highlighter::default().highlight(source, &language, theme),
+            None => {
+                let style = theme.fg(Token::ToolOutput);
+                let lines = source.split('\n');
+                lines
+                    .map(|line| Line::styled(line.to_owned(), style))
+                    .collect()
+            }
+        }
     }
 }
 
@@ -241,6 +270,19 @@ impl Painter<'_> {
                 truncate(&line, room, "…")
             }));
         }
+    }
+}
+
+/// 去掉 diff 头尾的省略号，有行号就知道是哪一段；中间的隔开相距较远的几处，留着。
+fn without_outer_gaps(diff: &str) -> &str {
+    let gap = |line: &str| line.trim_start() == "...";
+    let diff = match diff.split_once('\n') {
+        Some((first, rest)) if gap(first) => rest,
+        _ => diff,
+    };
+    match diff.rsplit_once('\n') {
+        Some((rest, last)) if gap(last) => rest,
+        _ => diff,
     }
 }
 

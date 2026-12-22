@@ -456,7 +456,7 @@ fn write_output(result: WriteResult) -> ToolOutput {
     ToolOutput {
         content: format!("Successfully wrote to {}", result.path),
         images: Vec::new(),
-        details: None,
+        details: result.details,
     }
 }
 

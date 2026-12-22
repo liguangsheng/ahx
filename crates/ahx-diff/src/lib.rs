@@ -6,7 +6,7 @@ mod lines;
 mod myers;
 mod words;
 
-pub use lines::diff_lines;
+pub use lines::{diff_lines, diff_lines_within};
 pub use words::diff_words;
 
 /// 一段连续的新增、删除或相同内容。按行比较时含行尾换行，例如 "a\nb\n"。

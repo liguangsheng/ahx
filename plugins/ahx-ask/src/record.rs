@@ -10,7 +10,7 @@ struct Asked {
     text: String,
 }
 
-/// 标题写各题的标签，例如 `Ask Format · Migration`；下面是回答，它是用户做的决定，过程收起后也留着。
+/// 标题写各题的标签，例如 `Ask Format · Migration`；下面是回答，它是用户做的决定，一直显示。
 pub fn record(call: &Call<'_>) -> Option<Record> {
     let asked = asked(call.arguments);
     let headers: Vec<&str> = asked

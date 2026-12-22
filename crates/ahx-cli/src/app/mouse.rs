@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     selection::{Unit, slice},
     text::line_width,
-    transcript::GUTTER,
+    transcript::{GUTTER, Target},
 };
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::text::Line;
@@ -106,26 +106,26 @@ impl App {
         true
     }
 
-    /// 指针下面点一下能展开或收起的那一项；正在拖选时不算。
-    pub(crate) fn hovered(&self) -> Option<usize> {
+    /// 指针下面点一下有反应的地方；正在拖选时不算。
+    pub(crate) fn hovered(&self) -> Option<Target> {
         if self.drag.is_some() || self.scrollbar_active() {
             return None;
         }
         let (column, row) = self.pointer?;
-        self.foldable_at(column, row)
+        self.target_at(column, row)
     }
 
-    /// 点这个位置会展开或收起哪一项，与悬停时亮的范围一致。
-    fn foldable_at(&self, column: u16, row: u16) -> Option<usize> {
+    /// 点对话流的这个位置会点到什么，与悬停时亮的范围一致。
+    fn target_at(&self, column: u16, row: u16) -> Option<Target> {
         let chat = self.regions.chat;
         if !chat.contains((column, row).into()) {
             return None;
         }
         let at = *self.visible.get(usize::from(row - chat.y))?;
-        let columns = self.transcript.handle(at)?;
+        let (target, columns) = self.transcript.target(at)?;
         columns
             .contains(&usize::from(column - chat.x))
-            .then_some(at.entry)
+            .then_some(target)
     }
 
     fn turn_wheel(&mut self, column: u16, row: u16, direction: isize, fast: bool) {
@@ -270,9 +270,9 @@ impl App {
             self.selection = None;
             if docked {
                 self.click_editor(column, row);
-            } else if let Some(entry) = self.foldable_at(column, row) {
+            } else if let Some(target) = self.target_at(column, row) {
                 self.transcript
-                    .toggle(entry, self.expand_tools, self.hide_thinking);
+                    .click(target, self.expand_tools, self.hide_thinking);
             }
             return;
         }

@@ -37,14 +37,18 @@ use turn::Turn;
 pub(crate) struct Env<'a> {
     pub(crate) theme: &'a Theme,
     pub(crate) width: usize,
-    /// 展开收起的过程和工具输出。
-    pub(crate) expanded: bool,
+    /// 全局开关打开时全部展开；单独点过的项用自己的。
+    pub(crate) fold: Fold,
     pub(crate) hide_thinking: bool,
     pub(crate) workspace: &'a Path,
     pub(crate) home: Option<&'a Path>,
 }
 
 impl Env<'_> {
+    fn open(&self) -> bool {
+        self.fold == Fold::Open
+    }
+
     /// 工作区里的路径写成相对路径，家目录写成 `~`。
     fn shorten(&self, path: &str) -> String {
         tool::shorten(path, self.workspace, self.home)
@@ -61,6 +65,27 @@ impl Env<'_> {
     }
 }
 
+/// 一项展开到什么程度。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Fold {
+    /// 只有标题。
+    Closed,
+    /// 没有单独点过：改动直接列出来，其余只有标题。
+    #[default]
+    Usual,
+    /// 全部内容。
+    Open,
+}
+
+/// 点一下有反应的地方。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// 第几项的标题，点了展开或收起。
+    Title(usize),
+    /// 第几项里写着 `… 110 more lines` 的那一行，点了列出全部。
+    More(usize),
+}
+
 /// 对话流里的一行：第几项的第几行。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Position {
@@ -68,24 +93,25 @@ pub(crate) struct Position {
     pub(crate) row: usize,
 }
 
-/// 一项内容显示到什么程度。
+/// 一项在一轮里算什么。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Presence {
-    /// 没有可显示的，例如只有空白的思考。
-    Empty,
-    Shown,
-    /// 过程收起后仍然显示，例如用户对提问的回答。
-    Lasting,
+enum Role {
+    /// 说的话、用户消息之类，前后空一行。
+    Plain,
+    /// 零碎的一步，做完后并进第几项那一行。
+    Step(usize),
+    /// 改动、提问和插件的消息，和步骤画在一起，但一直显示。
+    Kept,
 }
 
 /// 与上一个显示出来的项之间的空行。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Gap {
-    /// 过程里的步骤一行接一行。
+    /// 步骤一行接一行。
     None,
     #[default]
     Blank,
-    /// 空行上接着画过程的竖线。
+    /// 空行上接着画步骤的竖线。
     Railed,
 }
 
@@ -99,13 +125,11 @@ struct Place {
 struct Entry {
     item: Item,
     markdown: Markdown,
-    presence: Presence,
-    /// 是哪一轮的过程，记的是收起后那一行的下标；回答、用户消息等为 None。
-    step_of: Option<usize>,
-    /// 出自第几条助手消息。
-    message: usize,
-    /// 单独点开或收起过，不随全局开关；thinking 记的是是否隐藏，其他记的是是否展开。
-    fold: Option<bool>,
+    /// 有可显示的内容；例如只有空白的思考就没有。
+    shown: bool,
+    role: Role,
+    /// 单独点开或收起过的不随全局开关；thinking 的内容显不显示也记在这里。
+    fold: Fold,
     /// 排好的行，开头包含与上一项之间的空行；内容或条件变了就重排。
     rendered: Option<(Key, Drawn)>,
 }
@@ -113,25 +137,47 @@ struct Entry {
 impl Entry {
     /// 内容变了，下次重新排。
     fn changed(&mut self) {
-        self.presence = self.item.presence();
+        self.shown = self.item.has_content();
         self.rendered = None;
     }
 
-    /// 点一下会不会变样；提示只有在过程里才收成一行。
+    /// 点一下会不会变样；提示只有算作一步时才只占一行。
     fn folds(&self) -> bool {
         match self.item {
             Item::Thinking(_) => true,
-            Item::Notice { .. } => self.step_of.is_some(),
+            Item::Notice { .. } => self.role != Role::Plain,
             _ => self.item.folds(),
         }
+    }
+
+    /// 是不是展开着；没有单独点过的随 `usual`。
+    fn open(&self, usual: bool) -> bool {
+        match self.fold {
+            Fold::Usual => usual,
+            fold => fold == Fold::Open,
+        }
+    }
+
+    /// 用户点开过，正在看；这时不并走，免得内容忽然不见。
+    fn opened(&self) -> bool {
+        self.fold == Fold::Open
+    }
+
+    /// 没想多久的思考，内容隐藏时不值得占一行。
+    fn brief(&self) -> bool {
+        matches!(&self.item, Item::Thinking(thought) if thought.brief())
     }
 
     fn rows(&mut self, env: &Env<'_>, place: Place) -> &[Line<'static>] {
         let mut env = *env;
         match (&self.item, self.fold) {
-            (Item::Thinking(_), Some(hidden)) => env.hide_thinking = hidden,
-            (_, Some(expanded)) => env.expanded = expanded,
-            _ => {}
+            (_, Fold::Usual) => {}
+            (Item::Thinking(_), fold) => env.hide_thinking = fold == Fold::Closed,
+            (_, fold) => env.fold = fold,
+        }
+        // 没有可展开的，打开全局开关也不变样。
+        if !self.item.folds() {
+            env.fold = Fold::Usual;
         }
         let key = self.item.key(&env, place);
         if self.rendered.as_ref().is_none_or(|(old, _)| *old != key) {
@@ -144,7 +190,7 @@ impl Entry {
     fn size(&self, width: usize) -> usize {
         match &self.rendered {
             Some((_, drawn)) => drawn.rows.len(),
-            None if self.presence == Presence::Empty => 0,
+            None if !self.shown => 0,
             None => self.item.estimated_rows(width),
         }
     }
@@ -155,8 +201,8 @@ impl Entry {
 pub(crate) enum Light {
     /// 正在执行，左边还要画转圈。
     Running(Range<usize>),
-    /// 刚收起的过程。
-    Folded(Range<usize>),
+    /// 刚结束的一轮，扫过结尾那一行。
+    Finished(Range<usize>),
 }
 
 /// 还没画到屏幕上的滚动请求；下次排版时才知道每项多高，到时再落实。
@@ -178,22 +224,19 @@ enum Scroll {
 pub(crate) struct Transcript {
     entries: Vec<Entry>,
     turn: Option<Turn>,
-    /// 已经收到几条完整的助手消息。
-    message: usize,
-    /// 全局的展开开关，取自上次排版。
+    /// 全局的展开开关和隐藏思考的开关，取自上次排版。
     expanded: bool,
+    hide_thinking: bool,
     /// 视口顶端固定在哪一行；None 表示跟着末尾走。
     anchor: Option<Position>,
     scroll: Scroll,
     /// 上次排版的结果。
     top: Position,
     height: usize,
-    /// 上次排版时视口里最后一项是第几项。
-    bottom: usize,
     /// 正在流式追加的那一项。
     live: Option<usize>,
-    /// 刚结束的一轮收起的过程是第几项；没有收起时为 None。
-    last_fold: Option<usize>,
+    /// 刚正常结束的一轮，结尾那一行是第几项。
+    finished: Option<usize>,
 }
 
 // 内容
@@ -204,9 +247,14 @@ impl Transcript {
 
     /// 这一轮里有工具在执行，要不断重画；正在等用户回答的不算。
     pub(crate) fn ticking(&self) -> bool {
-        let from = self.current_work().unwrap_or(self.entries.len());
-        let mut turn = self.entries[from..].iter();
+        let mut turn = self.current_turn().iter();
         turn.any(|entry| matches!(entry.item, Item::Tool(_)) && entry.item.running())
+    }
+
+    /// 正在进行的一轮里的各项。
+    fn current_turn(&self) -> &[Entry] {
+        let start = self.turn.as_ref().map(|turn| turn.start);
+        &self.entries[start.unwrap_or(self.entries.len())..]
     }
 
     pub(crate) fn clear(&mut self) {
@@ -219,20 +267,19 @@ impl Transcript {
     pub(crate) fn push(&mut self, item: Item) {
         // 流式输出时插进来的提示不打断正在写的回复，后面的字还接在原来那一项上。
         if !matches!(item, Item::Notice { .. }) {
-            self.close_live();
+            self.end_message();
         }
         self.arrange(item);
     }
 
-    /// 放在末尾；`step` 表示它是当前这一轮的过程。
-    fn add(&mut self, item: Item, step: bool) {
+    /// 放在末尾。
+    fn add(&mut self, item: Item, role: Role) {
         self.entries.push(Entry {
-            presence: item.presence(),
-            step_of: self.current_work().filter(|_| step),
-            message: self.message,
+            shown: item.has_content(),
+            role,
             item,
             markdown: Markdown::default(),
-            fold: None,
+            fold: Fold::Usual,
             rendered: None,
         });
     }
@@ -288,12 +335,6 @@ impl Transcript {
         }
     }
 
-    /// 一条消息结束，之后的增量属于下一条。
-    pub(crate) fn end_message(&mut self) {
-        self.close_live();
-        self.message += 1;
-    }
-
     fn begin(&mut self, item: Item) {
         self.push(item);
         self.live = Some(self.entries.len() - 1);
@@ -301,26 +342,37 @@ impl Transcript {
 
     /// 接在正在写的那一项后面；种类不同时返回 false。
     fn append(&mut self, delta: &str, wanted: impl Fn(&Item) -> bool) -> bool {
-        let live = self.live.and_then(|live| self.entries.get_mut(live));
-        let Some(entry) = live.filter(|entry| wanted(&entry.item)) else {
+        let Some(live) = self.live else {
             return false;
         };
+        let entry = &mut self.entries[live];
+        if !wanted(&entry.item) {
+            return false;
+        }
         match &mut entry.item {
             Item::Thinking(Thought { text, .. }) | Item::Reply(text) => text.push_str(delta),
             _ => return false,
         }
+        let shown = entry.shown;
         entry.changed();
+        if entry.shown && !shown {
+            self.appeared(live);
+        }
         true
     }
 
-    /// 正在写的那一项到此为止。
-    fn close_live(&mut self) {
-        let live = self.live.take();
-        if let Some(entry) = live.and_then(|live| self.entries.get_mut(live))
-            && let Item::Thinking(thought) = &mut entry.item
-        {
+    /// 正在写的那一项到此为止，之后的增量另起一项。
+    pub(crate) fn end_message(&mut self) {
+        let Some(live) = self.live.take() else {
+            return;
+        };
+        let entry = &mut self.entries[live];
+        if let Item::Thinking(thought) = &mut entry.item {
             thought.took = thought.started.map(|started| started.elapsed());
             entry.changed();
+            if let Role::Step(run) = entry.role {
+                self.settle(run);
+            }
         }
     }
 
@@ -332,6 +384,12 @@ impl Transcript {
             {
                 change(call);
                 entry.changed();
+                // 做完了才并进去；执行中的输出一段段地来，不必每次都数。
+                if let Role::Step(run) = entry.role
+                    && !entry.item.running()
+                {
+                    self.settle(run);
+                }
                 return;
             }
         }
@@ -339,13 +397,21 @@ impl Transcript {
 
     /// 还没有结果的调用一律记为失败，例如被中断时。
     pub(crate) fn fail_running_tools(&mut self, reason: &str) {
+        let mut runs = Vec::new();
         for entry in &mut self.entries {
             if let Item::Tool(call) = &mut entry.item
                 && call.status == ToolStatus::Running
             {
                 call.fail(reason);
                 entry.changed();
+                if let Role::Step(run) = entry.role {
+                    runs.push(run);
+                }
             }
+        }
+        runs.dedup();
+        for run in runs {
+            self.settle(run);
         }
     }
 
@@ -365,28 +431,48 @@ impl Transcript {
 
 // 折叠
 impl Transcript {
-    /// 点一下单独展开或收起某一项；画面停在原处，展开的内容接在点的那一行下面。
-    pub(crate) fn toggle(&mut self, entry: usize, expanded: bool, hide_thinking: bool) {
-        if let Some(entry) = self.entries.get_mut(entry) {
-            let default = match entry.item {
-                Item::Thinking(_) => hide_thinking,
-                _ if entry.folds() => expanded,
-                _ => return,
-            };
-            entry.fold = Some(!entry.fold.unwrap_or(default));
-            self.anchor = Some(self.top);
+    /// 点一下，画面停在原处，展开的内容接在点的那一行下面。
+    pub(crate) fn click(&mut self, target: Target, expanded: bool, hide_thinking: bool) {
+        match target {
+            Target::Title(index) => self.toggle(index, expanded, hide_thinking),
+            Target::More(index) => self.entries[index].fold = Fold::Open,
+        }
+        self.anchor = Some(self.top);
+    }
+
+    /// 单独展开或收起一项；变回平时的样子就算没有点过。
+    fn toggle(&mut self, index: usize, expanded: bool, hide_thinking: bool) {
+        let entry = &mut self.entries[index];
+        let usual = match &entry.item {
+            Item::Thinking(_) => !hide_thinking,
+            item => expanded || item.starts_open(),
+        };
+        let open = !entry.open(usual);
+        entry.fold = match open {
+            _ if open == usual => Fold::Usual,
+            true => Fold::Open,
+            false => Fold::Closed,
+        };
+        // 收起并成的一行时，里面点开过的几步一起收起。
+        if matches!(entry.item, Item::Work(_)) && !open {
+            let after = self.entries[index + 1..].iter_mut();
+            for step in after.filter(|step| step.role == Role::Step(index)) {
+                step.fold = Fold::Usual;
+            }
         }
     }
 
-    /// 这一行的哪几列点一下能展开或收起：标题从记号到最后一个字。
+    /// 这一行点得到什么，在哪几列：标题从记号到最后一个字，省略的说明是它自己的字。
     /// 空白处和展开的内容不算，那里点了没有反应，双击能选词。
-    pub(crate) fn handle(&self, at: Position) -> Option<Range<usize>> {
+    pub(crate) fn target(&self, at: Position) -> Option<(Target, Range<usize>)> {
         let entry = self.entries.get(at.entry).filter(|entry| entry.folds())?;
         let (key, drawn) = entry.rendered.as_ref()?;
         let row = at.row.checked_sub(key.first_row())?;
-        if row >= drawn.handle {
-            return None;
-        }
+        let (target, start) = match row {
+            _ if row < drawn.handle => (Target::Title(at.entry), 1),
+            _ if drawn.more == Some(row) => (Target::More(at.entry), self.text_start(at) - 1),
+            _ => return None,
+        };
         // 第一行右端可能还有用时，它不属于标题。
         let end = if row == 0 && !drawn.lit.is_empty() {
             drawn.lit.end
@@ -394,13 +480,13 @@ impl Transcript {
             width(drawn.rows.get(at.row)?.to_string().trim_end())
         };
         // 右边多留一列，最右一列是滚动条的。
-        Some(1..(end + 1).min(key.width.saturating_sub(1)))
+        Some((target, start..(end + 1).min(key.width.saturating_sub(1))))
     }
 
     /// 全部重新跟随全局开关。
     pub(crate) fn reset_folds(&mut self) {
         for entry in &mut self.entries {
-            entry.fold = None;
+            entry.fold = Fold::Usual;
         }
     }
 }
@@ -409,42 +495,38 @@ impl Transcript {
 impl Transcript {
     fn visible(&self, index: usize) -> bool {
         let entry = &self.entries[index];
-        match entry.presence {
-            Presence::Empty => false,
-            Presence::Lasting => true,
-            Presence::Shown => !entry.step_of.is_some_and(|work| self.folded(work)),
-        }
+        let Role::Step(run) = entry.role else {
+            return entry.shown;
+        };
+        let head = &self.entries[run];
+        let open = head.open(self.expanded) || entry.opened();
+        let merged = matches!(&head.item, Item::Work(work) if index < work.until);
+        let hidden = entry.brief() && self.hide_thinking;
+        entry.shown && (open || !merged && !hidden)
     }
 
     fn place(&self, index: usize) -> Place {
-        let railed = |index: usize| {
-            let step_of = self.entries[index].step_of;
-            step_of.is_some_and(|work| !self.folded(work))
+        // 步骤、改动和并成的那一行连成一串，空行上也画竖线。
+        let chained = |index: usize| {
+            let entry = &self.entries[index];
+            entry.role != Role::Plain || matches!(entry.item, Item::Work(_))
         };
-        if !railed(index) {
-            return Place::default();
-        }
-        let gap = match (0..index).rev().find(|before| self.visible(*before)) {
-            Some(before) => {
-                let title = matches!(self.entries[before].item, Item::Work(_));
-                let tight = |index: usize| self.entries[index].item.is_tight();
-                match title || railed(before) {
-                    true if tight(index) && (title || tight(before)) => Gap::None,
-                    true => Gap::Railed,
-                    false => Gap::Blank,
-                }
-            }
+        let tight = |index: usize| self.entries[index].item.is_tight();
+        let before = (0..index).rev().find(|before| self.visible(*before));
+        let gap = match before.filter(|before| chained(index) && chained(*before)) {
+            Some(before) if tight(index) && tight(before) => Gap::None,
+            Some(_) => Gap::Railed,
             None => Gap::Blank,
         };
-        Place { gap, railed: true }
+        Place {
+            gap,
+            railed: self.entries[index].role != Role::Plain,
+        }
     }
 
     /// 有步骤正在执行，或者正在思考。
     pub(crate) fn running(&self) -> bool {
-        let from = self.current_work().unwrap_or(self.entries.len());
-        self.entries[from..]
-            .iter()
-            .any(|entry| entry.item.running())
+        self.current_turn().iter().any(|entry| entry.item.running())
     }
 
     /// 一行里文字从第几列开始，前面是记号和缩进。
@@ -471,7 +553,7 @@ impl Transcript {
         if entry.item.running() {
             return Some(Light::Running(drawn.lit.clone()));
         }
-        (self.last_fold == Some(at.entry)).then(|| Light::Folded(drawn.lit.clone()))
+        (self.finished == Some(at.entry)).then(|| Light::Finished(drawn.lit.clone()))
     }
 }
 
@@ -509,7 +591,8 @@ impl Transcript {
     /// 落实滚动并排好视口里的行，从上到下返回它们的位置；内容不满一屏时少于 `height`。
     pub(crate) fn lay_out(&mut self, env: &Env<'_>, height: usize) -> Vec<Position> {
         self.height = height;
-        self.expanded = env.expanded;
+        self.expanded = env.open();
+        self.hide_thinking = env.hide_thinking;
         let start = match self.anchor {
             Some(anchor) => self.clamp(anchor, env),
             None => self.top_of_end(env, height),
@@ -533,9 +616,7 @@ impl Transcript {
         let was_following = self.anchor.is_none() && scroll == Scroll::Stay;
         self.anchor = (start < end && !was_following).then_some(start);
         self.top = start;
-        let rows = self.rows_from(start, height, env);
-        self.bottom = rows.last().map_or(0, |last| last.entry);
-        rows
+        self.rows_from(start, height, env)
     }
 
     /// 某一行的内容；只有最近一次 `lay_out` 返回的位置保证取得到。

@@ -314,26 +314,37 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 
 配色、按键和选择器与 Pi 1.11.0 的全屏模式一致。对话流、输入框和状态栏是自己的画法。
 
-- **对话流**：过程一步一行，用左边的竖线串起来；失败的一步竖线变红，后面写原因。用鼠标点标题展开那一步，再点一下收起，`Ctrl-O` 全部展开；能点的地方指上去会提亮，空白处和展开的内容点了没有反应。`edit` 展开后的 diff 标出一行里改动的词。
+- **对话流**：一步一行，写做了什么、结果如何，左边用竖线连起来；失败的一步竖线变红，后面写原因。用鼠标点标题展开那一步，再点一下收起，`Ctrl-O` 全部展开；能点的地方指上去会提亮，空白处和展开的内容点了没有反应。
+
+- **改动直接列出来**：`edit` 和覆盖已有文件的 `write` 列出 diff，一行里改动的词反色标出；新建的文件列前 10 行，点末尾的 `… 15 more lines` 看全部。点标题收成一行，再点恢复。
+
+- **零碎的步骤并成一行**：规则照 Claude Code。说的话、文件改动和你做的事（插话、回答提问、`!` 命令）一直显示；它们之间的思考、读文件、搜索和命令做完就并进一行，点一下展开，再点一下收起。正在做的和刚做完的一步单独一行，点开看着的也留着；只有一步时不并。同一类只有一个时写出来，多了只写个数，失败了几步写在最后。失败或中断的一轮，停在哪一步看得见。
 
   ```text
   ▌  看看配置解析有没有问题
 
-   │ Read src/config.rs
-   │ Edit src/config.rs  +1 −1
+     先看一下入口和配置解析。
+
+   ▸ Read 2 files, searched for /unwrap/
    ⠹ $ cargo test  Compiling ahx v0.1.0                  12s
   ```
 
-- **过程收成一行**：一轮正常结束后，思考、工具调用和中间说的话收成一行，回答留在外面；点一下展开，再点一下收起。插话、对提问的回答、`!` 命令和结尾的提醒不收进去；回答完之后又插话时，前后两段分别收起，用时写在结尾。失败或中断的一轮不收；结束时正翻上去看这一轮的过程，也先不收。结尾的 `● Done` 只用于显示，不进入请求。
+  结尾的一行写这一轮用了多久、改了几个文件，只用于显示，不进入请求。
 
   ```text
-  ▌  看看配置解析有没有问题
+     非数字的 retries 会让程序崩溃，改成按 0 处理。
 
-   ▸ Completed in 2m 13s · 12 tools · 2 files +14 −1
+   │ Edit src/config.rs  +1 −1
+   │    7 fn retries(text: &str) -> u32 {
+   │   -8     text.trim().parse().unwrap()
+   │   +8     text.trim().parse().unwrap_or(0)
+   │    9 }
+   │
+   │ $ cargo test  test result: ok. 12 passed           8.2s
 
-     非数字的 retries 会让程序崩溃，已改成按 0 处理。
+     修好了。
 
-   ● Done · 18:10:38 · 42k tokens · 4 rounds
+   ● Completed in 2m 13s · 1 file +1 −1 · 18:10:38 · 42k tokens · 4 rounds
   ```
 
 - **输入框**：上边线左端写这一轮用了多久，右端是会话名，忙时有光沿着线流过；下边线是上下文的刻度尺，粗的一段是已用的，右端是窗口大小。提示符、光标和流光的颜色随 thinking 档位变化；以 `!` 开头时换成另一种颜色，`!` 画在提示符的位置。插件的面板（例如任务计划）和排队的消息显示在输入框上方。
@@ -381,7 +392,7 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 | 用外部编辑器写消息 | `Ctrl-G` |
 | 复制最后一条回复 | `Ctrl-X` |
 | 粘贴文字；剪贴板里是图片时粘贴它的路径 | `Ctrl-V` |
-| 展开 / 收起全部过程和工具输出 | `Ctrl-O` |
+| 展开 / 收起全部步骤和工具输出 | `Ctrl-O` |
 | 显示 / 隐藏 thinking | `Ctrl-T` |
 | 切换 thinking 档位 | `Shift-Tab` |
 | 选择模型；下一个 / 上一个模型 | `Ctrl-L`；`Ctrl-P` / `Shift-Ctrl-P`（或 `Alt-P`） |
@@ -505,7 +516,7 @@ ahx --mode json "检查工具调用" > events.jsonl
 ```text
 crates/ahx-core       Model/Tool/Plugin trait、消息、会话与工具循环
 crates/ahx-host       配置、模型目录、提示词、信任、工具选择与 Agent 组装
-crates/ahx-diff       逐行和逐词比较，供 edit 工具和界面使用
+crates/ahx-diff       逐行和逐词比较，供 edit、write 工具和界面使用
 crates/ahx-openai     OpenAI Chat Completions 兼容适配器，支持 JSON/SSE
 crates/ahx-tools      内置工具：read、bash、edit、write、grep、find、ls，以及输入框的 !命令
 crates/ahx-question   插件向用户提问的通道
@@ -523,7 +534,7 @@ plugins/ahx-ask       ask_user_question 工具：把拿不准的地方列成选�
 
 `edit` 同 Pi：`edits` 里每段 `oldText` 在原文中恰好出现一次且互不重叠，精确匹配失败时按 Pi 的规则宽松匹配；保留 BOM 与未触碰行的换行风格，成功文本为 `Successfully replaced N block(s) in <path>.`，`details` 带 `diff`、`patch` 与 `firstChangedLine`，界面据此显示改动。
 
-`write` 同 Pi：自动建父目录，存在则覆盖，成功文本为 `Successfully wrote to <path>`，不限制内容大小，错误带系统调用与绝对路径。
+`write` 同 Pi：自动建父目录，存在则覆盖，成功文本为 `Successfully wrote to <path>`，不限制内容大小，错误带系统调用与绝对路径。覆盖文本文件时 `details` 带 `diff`，写法同 `edit`，这一处 Pi 没有；原文件超过 1MB 或增删超过 2000 行时不带。`details` 只给界面用，不发给模型。
 
 `ls`、`grep`、`find` 的参数、默认上限、输出格式与提示文本同 Pi，但全部用 Rust 原生 crate（`ignore`、`globset`、`regex`）实现，不调用也不下载 rg、fd：`ls` 默认 500 条、`grep` 默认 100 个匹配且每行截到 500 字符、`find` 默认 1000 个结果，三者都受 50KB 上限约束；`grep`、`find` 遵循 `.gitignore`，`grep` 跳过含 NUL 的二进制文件。与 Pi 仍有几处语义差异：结果顺序（rg/fd 并行遍历，非确定；ahx 按路径排序）、`ls` 排序（Pi 用随 locale 变化的 `localeCompare`，ahx 用 Unicode 小写码点序；C locale 下一致）、`grep` 二进制判定只看前 8KB、非 UTF-8 输入按替换字符解码。
 
@@ -567,7 +578,7 @@ registry.register_plugin(MyPlugin)?;
 
 插件要向用户提问时，在构造时接收一个 `ahx_question::Questions`，工具执行时用它的 `ask` 提问并等待回答，本轮中断时停止等待；例子见 `plugins/ahx-ask`。这个通道由宿主创建，另一份交给界面取问题、交答案；没有界面时宿主不提供这样的工具。`ahx-core` 不经手提问。
 
-工具调用在对话流里默认一步一行，写名字、参数和输出的第一行，展开后列出全部。插件想换一种写法时，提供一个 `ahx_view::ToolView`：输入一次调用的参数和结果，返回一条 `Record`，里面是几行文字和每段文字的作用，返回 `None` 时不显示。`Record` 还要说明这条记录是过程中的一步、正在等用户，还是用户的答复；答复在过程收起后仍然显示。宿主在 `tool_view` 里按工具名登记；折行、对齐和颜色由界面决定，界面不认识具体的插件。例子见 `plugins/ahx-todo/src/record.rs`。
+工具调用在对话流里默认一步一行，写名字、参数和输出的第一行，展开后列出全部。插件想换一种写法时，提供一个 `ahx_view::ToolView`：输入一次调用的参数和结果，返回一条 `Record`，里面是几行文字和每段文字的作用，返回 `None` 时不显示。`Record` 还要说明这条记录是普通的一步、正在等用户，还是用户的答复；普通的一步做完后和前后的步骤并成一行，后两种一直显示。宿主在 `tool_view` 里按工具名登记；折行、对齐和颜色由界面决定，界面不认识具体的插件。例子见 `plugins/ahx-todo/src/record.rs`。
 
 状态栏标签和输入框上方的面板随时会变：插件提供一个返回 `ahx_view::PluginView` 的方法，宿主创建插件时把它作为 `LiveView` 交给界面，界面每次刷新时读取。`ahx-core` 不经手界面的内容；例子见 `TodoPlugin::view`。
 

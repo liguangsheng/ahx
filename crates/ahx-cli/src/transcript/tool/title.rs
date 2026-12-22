@@ -219,16 +219,11 @@ impl Painter<'_> {
         let mut target = match self.call.argument("command") {
             None => vec![self.span("[invalid arg]", Token::Error)],
             Some("") => vec![self.text("...")],
-            Some(command) if self.env.expanded => vec![self.text(command.trim_end())],
-            Some(command) => {
-                let mut lines = command.trim().lines();
-                let first = lines.next().unwrap_or_default();
-                let more = if lines.next().is_some() { " …" } else { "" };
-                vec![self.text(format!("{first}{more}"))]
-            }
+            Some(command) if self.env.open() => vec![self.text(command.trim_end())],
+            Some(command) => vec![self.text(first_line(command.trim()))],
         };
         let timeout = number(&self.call.arguments["timeout"]).filter(|seconds| *seconds != 0.0);
-        if self.env.expanded
+        if self.env.open()
             && let Some(seconds) = timeout
         {
             target.push(self.span(format!(" (timeout {seconds}s)"), Token::Dim));
@@ -276,7 +271,7 @@ impl Painter<'_> {
 
     /// 读的是技能时写技能名，例如 `skills/review/SKILL.md` 写成 `review`；展开后写路径。
     fn skill(&self) -> Option<String> {
-        if self.env.expanded {
+        if self.env.open() {
             return None;
         }
         let path = self.call.argument("path").filter(|path| !path.is_empty())?;
@@ -318,7 +313,7 @@ impl Painter<'_> {
         if let Some(glob) = given("glob") {
             target.push(self.text(format!(" ({glob})")));
         }
-        if self.env.expanded
+        if self.env.open()
             && let Some(limit) = number(&self.call.arguments["limit"])
         {
             target.push(self.span(format!(" limit {limit}"), Token::Dim));
@@ -371,7 +366,7 @@ impl Painter<'_> {
     /// 工具名加参数，例如 `fetch url="https://a.b"`，结果取输出的第一行；展开后参数写在下面。
     fn other(&self) -> Title {
         let pairs: Vec<String> = match &self.call.arguments {
-            _ if self.env.expanded => Vec::new(),
+            _ if self.env.open() => Vec::new(),
             Value::Null => Vec::new(),
             Value::Object(fields) => {
                 let fields = fields.iter();

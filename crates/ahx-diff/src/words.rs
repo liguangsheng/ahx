@@ -1,12 +1,13 @@
 use crate::{Change, changes, myers::runs};
 
 /// 按词比较两段文本，忽略空白差异，同 `Diff.diffWords(old, new)`。
-pub fn diff_words(old: &str, new: &str) -> Vec<Change> {
+/// 增删一共超过 `most` 个词时放弃。
+pub fn diff_words(old: &str, new: &str, most: usize) -> Option<Vec<Change>> {
     let (old, new) = (tokenize(old), tokenize(new));
-    let runs = runs(&old, &new, |a, b| trim(a) == trim(b));
+    let runs = runs(&old, &new, most, |a, b| trim(a) == trim(b))?;
     let mut changes = changes(runs, &old, &new, join);
     tidy(&mut changes);
-    changes
+    Some(changes)
 }
 
 /// JS 正则 `\s` 认的空白。
@@ -229,7 +230,8 @@ mod tests {
                 case["before"].as_str().unwrap(),
                 case["after"].as_str().unwrap(),
             );
-            let actual: Vec<String> = diff_words(before, after)
+            let changes = diff_words(before, after, usize::MAX).unwrap();
+            let actual: Vec<String> = changes
                 .into_iter()
                 .map(|change| {
                     let mark = match (change.added, change.removed) {

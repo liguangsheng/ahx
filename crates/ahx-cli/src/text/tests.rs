@@ -123,11 +123,63 @@ fn diffs_match_pi() {
     let cases: Value =
         serde_json::from_str(include_str!("../../tests/fixtures/pi_diff.json")).unwrap();
     for case in cases.as_array().unwrap() {
-        let ours = render_diff(case["diff"].as_str().unwrap(), &theme);
+        let ours = render_diff(case["diff"].as_str().unwrap(), usize::MAX, &theme);
         if let Some(difference) = first_difference(&ours, &case["lines"]) {
             panic!("{}\n{difference}", case["diff"]);
         }
     }
+}
+
+/// 折出来的行对齐到行号后面，行号那一列只有行号。
+#[test]
+fn a_wrapped_diff_keeps_its_line_numbers_apart() {
+    let theme = Theme::markers();
+    let diff = "  9 let short = 1;\n-10     let name = old_value.trim();\n+10     let name = 新的值.trim();";
+    let rows = |width| -> Vec<String> {
+        let rows = render_diff(diff, width, &theme);
+        rows.iter().map(ToString::to_string).collect()
+    };
+    assert_eq!(
+        rows(20),
+        [
+            "  9 let short = 1;",
+            "-10     let name =",
+            "    old_value.trim()",
+            "    ;",
+            "+10     let name =",
+            "    新的值.trim();",
+        ]
+    );
+    assert_eq!(rows(7)[..3], ["  9 let", "short =", "1;"], "太窄时不缩进");
+
+    // 折开后颜色不变，对齐的空白不上色。
+    let wrapped = render_diff(diff, 20, &theme);
+    let run = |text: &str, style: &str| (text.to_owned(), style.to_owned());
+    assert_eq!(
+        describe(&wrapped[2]),
+        [
+            run("    ", ""),
+            run("old_value", "toolDiffRemoved|r"),
+            run(".trim()", "toolDiffRemoved")
+        ]
+    );
+}
+
+/// 很长的一行整个换掉时，不逐词比较：几万个词要比好几秒。
+#[test]
+fn a_rewritten_long_line_is_not_marked_word_by_word() {
+    let theme = Theme::markers();
+    let words = |name: &str| {
+        (0..40_000)
+            .map(|n| format!("{name}{n} "))
+            .collect::<String>()
+    };
+    let diff = format!("-1 {}\n+1 {}", words("old"), words("new"));
+    let started = std::time::Instant::now();
+    let rows = render_diff(&diff, usize::MAX, &theme);
+    assert!(started.elapsed().as_secs() < 5);
+    let styles: Vec<_> = rows.iter().map(|row| describe(row)[0].1.clone()).collect();
+    assert_eq!(styles, ["toolDiffRemoved", "toolDiffAdded"]);
 }
 
 fn first_difference(ours: &[Line<'_>], theirs: &Value) -> Option<String> {

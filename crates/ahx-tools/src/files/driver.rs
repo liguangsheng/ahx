@@ -14,6 +14,8 @@ use crate::truncate;
 
 const READ_MAX_LINES: usize = truncate::MAX_LINES;
 const READ_MAX_BYTES: usize = truncate::MAX_BYTES;
+/// 覆盖前的文件超过这么大就不读出来比较。
+const MAX_COMPARED_BYTES: u64 = 1024 * 1024;
 
 pub(super) struct ListResult {
     pub(super) content: String,
@@ -28,6 +30,8 @@ pub(super) struct ReadResult {
 
 pub(super) struct WriteResult {
     pub(super) path: String,
+    /// 覆盖了已有的文本文件时，写改了哪里。
+    pub(super) details: Option<Value>,
 }
 
 pub(super) struct EditResult {
@@ -277,11 +281,24 @@ impl Workspace {
         if let Some(parent) = resolved.parent() {
             fs::create_dir_all(parent).map_err(|error| node_fs_error(error, "mkdir", parent))?;
         }
+        let details = existing_text(&resolved)
+            .and_then(|old| edit_diff::generate_overwrite_diff(&old, content));
         fs::write(&resolved, content).map_err(|error| node_fs_error(error, "open", &resolved))?;
         Ok(WriteResult {
             path: path.to_string_lossy().into_owned(),
+            details,
         })
     }
+}
+
+/// 覆盖前的内容，只用来显示改了什么，读不出来不影响写入。
+/// 管道之类的特殊文件不能读，会一直等下去。
+fn existing_text(path: &Path) -> Option<String> {
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_COMPARED_BYTES {
+        return None;
+    }
+    String::from_utf8(fs::read(path).ok()?).ok()
 }
 
 /// 读权限加写权限，语义同 `access(2)`：可写的目录也算通过，到读取时才报 EISDIR。

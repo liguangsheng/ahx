@@ -37,9 +37,15 @@ struct PathState {
 }
 
 /// 比较两串单元；`same` 决定两个单元是否算相同。
-pub(crate) fn runs<T>(old: &[T], new: &[T], same: impl Fn(&T, &T) -> bool) -> Vec<Run> {
+/// 增删一共超过 `most` 个单元时放弃，即 jsdiff 的 `maxEditLength`；用时随增删个数的平方增长。
+pub(crate) fn runs<T>(
+    old: &[T],
+    new: &[T],
+    most: usize,
+    same: impl Fn(&T, &T) -> bool,
+) -> Option<Vec<Run>> {
     let mut runs = Vec::new();
-    let mut next = shortest_path(old, new, &same);
+    let mut next = shortest_path(old, new, most, &same)?.last;
     while let Some(component) = next {
         next = component.previous.clone();
         runs.push(Run {
@@ -49,10 +55,15 @@ pub(crate) fn runs<T>(old: &[T], new: &[T], same: impl Fn(&T, &T) -> bool) -> Ve
         });
     }
     runs.reverse();
-    runs
+    Some(runs)
 }
 
-fn shortest_path<T>(old: &[T], new: &[T], same: &impl Fn(&T, &T) -> bool) -> Option<Rc<Component>> {
+fn shortest_path<T>(
+    old: &[T],
+    new: &[T],
+    most: usize,
+    same: &impl Fn(&T, &T) -> bool,
+) -> Option<PathState> {
     let (old_len, new_len) = (old.len() as isize, new.len() as isize);
     let mut seed = PathState {
         old_pos: -1,
@@ -60,13 +71,14 @@ fn shortest_path<T>(old: &[T], new: &[T], same: &impl Fn(&T, &T) -> bool) -> Opt
     };
     let new_pos = extract_common(&mut seed, new, old, 0, same);
     if seed.old_pos + 1 >= old_len && new_pos + 1 >= new_len {
-        return seed.last;
+        return Some(seed);
     }
 
     let mut best_path = HashMap::from([(0, seed)]);
     let (mut min_diagonal, mut max_diagonal) = (isize::MIN, isize::MAX);
+    let most = isize::try_from(most).unwrap_or(isize::MAX);
     let mut edit_length = 1;
-    while edit_length <= old_len + new_len {
+    while edit_length <= most.min(old_len + new_len) {
         let mut diagonal = min_diagonal.max(-edit_length);
         while diagonal <= max_diagonal.min(edit_length) {
             // 读过的删除路径不会再用，同 jsdiff 置空。
@@ -97,7 +109,7 @@ fn shortest_path<T>(old: &[T], new: &[T], same: &impl Fn(&T, &T) -> bool) -> Opt
             };
             let new_pos = extract_common(&mut base_path, new, old, diagonal, same);
             if base_path.old_pos + 1 >= old_len && new_pos + 1 >= new_len {
-                return base_path.last;
+                return Some(base_path);
             }
             if base_path.old_pos + 1 >= old_len {
                 max_diagonal = max_diagonal.min(diagonal - 1);

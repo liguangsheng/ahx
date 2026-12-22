@@ -160,7 +160,72 @@ async fn write_tool_creates_parents_and_overwrites() {
     );
 }
 
+/// 覆盖文本文件时，结果里带上改了哪里，给界面显示；写法同 edit。
+#[tokio::test]
+async fn overwriting_a_text_file_tells_what_changed() {
+    let root = tempdir().unwrap();
+    let registry = registry(root.path());
+    let numbered = |lines: std::ops::Range<usize>| -> String {
+        lines.map(|line| format!("line {line}\n")).collect()
+    };
+    let long = numbered(1..21)
+        .replace("line 3\n", "")
+        .replace("line 17", "LINE 17");
+    for (before, after, expected) in [
+        (
+            Some("a\nb\nc\n"),
+            "a\nx\nc\nd\n",
+            Some(" 1 a\n-2 b\n+2 x\n 3 c\n+4 d"),
+        ),
+        (Some("same\n"), "same\n", Some("")),
+        (Some(""), "a\n", Some("+1 a")),
+        // 只换了换行风格、去掉 BOM，不算改了内容。
+        (
+            Some("\u{feff}a\r\nb\r\n"),
+            "a\nc\n",
+            Some(" 1 a\n-2 b\n+2 c"),
+        ),
+        (
+            Some(numbered(1..21).as_str()),
+            long.as_str(),
+            Some(
+                "  1 line 1\n  2 line 2\n- 3 line 3\n  4 line 4\n  5 line 5\n  6 line 6\n  7 line 7\n    \
+                 ...\n 13 line 13\n 14 line 14\n 15 line 15\n 16 line 16\n-17 line 17\n+16 LINE 17\n \
+                 18 line 18\n 19 line 19\n 20 line 20",
+            ),
+        ),
+        (None, "new\n", None),
+        // 换掉的太多。
+        (
+            Some(numbered(0..1500).as_str()),
+            &numbered(2000..3500),
+            None,
+        ),
+    ] {
+        let path = root.path().join("file.txt");
+        match before {
+            Some(text) => std::fs::write(&path, text).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        let input = json!({"path": "file.txt", "content": after});
+        let output = registry.get("write").unwrap().execute(input, context());
+        let details = output.await.unwrap().details;
+        let expected = expected.map(|diff| json!({ "diff": diff }));
+        assert_eq!(details, expected, "{after:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), after);
+    }
+
+    // 不是文本、不是普通文件，都照常写。
+    std::fs::write(root.path().join("binary"), [0xff, 0x00, 0xfe]).unwrap();
+    for path in ["binary", "/dev/null"] {
+        let input = json!({"path": path, "content": "text"});
+        let output = registry.get("write").unwrap().execute(input, context());
+        assert_eq!(output.await.unwrap().details, None, "{path}");
+    }
+}
+
 /// 期望值来自 Pi 1.9.0 的 write 工具（`tests/fixtures/pi_write.json`，由 Node 生成）。
+/// 覆盖时带的 `details` 是有意不同的地方，由上面的测试检查。
 #[tokio::test]
 async fn write_matches_pi_fixture() {
     let fixture: serde_json::Value =
@@ -215,9 +280,6 @@ async fn write_matches_pi_fixture() {
                         "{name}: 结果文本不符\n  Pi:  {}\n  ahx: {}",
                         case["content"], output.content
                     ));
-                }
-                if output.details.is_some() != !case["details"].is_null() {
-                    failures.push(format!("{name}: details 不符"));
                 }
             }
             _ => failures.push(format!("{name}: 成功与失败不一致：{result:?}")),

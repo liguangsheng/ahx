@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! ▌  用户消息           ← 色带
-//!  │ Read src/main.rs   ← 过程，竖线把一步一步连起来
+//!  │ Read src/main.rs   ← 步骤，竖线把它们连起来
 //!    回答
 //! ```
 
@@ -124,14 +124,40 @@ impl<'a> Block<'a> {
             }
         }
         if hidden > 0 {
-            let note = Span::styled(
-                format!("… {hidden} earlier lines"),
-                self.theme.fg(Token::Dim),
-            );
-            self.rows.push(truncate(&note.into(), self.width, "…"));
+            self.note(format!("… {hidden} earlier lines"));
         }
         self.rows.extend(shown.into_iter().rev());
         self
+    }
+
+    /// 只留开头 `limit` 行，按折行后的行数算；一共有 `total` 行，`lines` 至少给出前 `limit + 1` 行。
+    /// 返回末尾有没有说明省略了多少的一行。
+    pub(super) fn head(&mut self, lines: &[Line<'static>], total: usize, limit: usize) -> bool {
+        let mut rows = Vec::new();
+        // 从头到尾都列出来的有几行。
+        let mut whole = 0;
+        for line in lines {
+            rows.extend(wrap(line, self.width));
+            whole += usize::from(rows.len() <= limit);
+        }
+        // 说明也占一行，只多出一行时不如写出来。
+        let fits = lines.len() == total && rows.len() <= limit + 1;
+        if !fits {
+            rows.truncate(limit);
+        }
+        self.rows.extend(rows);
+        if !fits {
+            let hidden = total - whole;
+            let plural = if hidden == 1 { "" } else { "s" };
+            self.note(format!("… {hidden} more line{plural}"));
+        }
+        !fits
+    }
+
+    /// 说明省略了多少，只占一行。
+    fn note(&mut self, text: String) {
+        let note = Line::styled(text, self.theme.fg(Token::Dim));
+        self.rows.push(truncate(&note, self.width, "…"));
     }
 
     /// 补上窄栏。带底色的行（代码块）铺满正文的宽度，再往窄栏里伸出一列，里面的字仍与正文对齐。
