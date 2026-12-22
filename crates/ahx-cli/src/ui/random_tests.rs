@@ -149,10 +149,15 @@ fn mouse(random: &mut Random, width: u16, height: u16) -> Event {
     })
 }
 
-/// 在同一处按下再松开，展开或收起点到的那一项。
+/// 在同一处按下再松开，展开或收起点到的那一项；点之前没有亮着的，点了行数不能变。
 async fn click(random: &mut Random, app: &mut App, width: u16, height: u16) {
     let (column, row) = (random.below(width.into()), random.below(height.into()));
+    // 上次画完之后可能按过 Esc。
+    paint(app, width, height);
+    let before = app.visible.clone();
+    let mut lit = false;
     for kind in [
+        MouseEventKind::Moved,
         MouseEventKind::Down(MouseButton::Left),
         MouseEventKind::Up(MouseButton::Left),
     ] {
@@ -163,7 +168,20 @@ async fn click(random: &mut Random, app: &mut App, width: u16, height: u16) {
             modifiers: KeyModifiers::NONE,
         }))
         .await;
+        lit |= kind == MouseEventKind::Moved && app.hovered().is_some();
     }
+    let point = (column as u16, row as u16).into();
+    let regions = &app.regions;
+    let elsewhere = [regions.jump, regions.scrollbar, regions.menu];
+    if !lit && regions.chat.contains(point) && !elsewhere.iter().any(|area| area.contains(point)) {
+        paint(app, width, height);
+        assert_eq!(app.visible, before, "没亮的地方点了有反应：{point}");
+    }
+}
+
+fn paint(app: &mut App, width: u16, height: u16) {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|frame| draw(frame, app)).unwrap();
 }
 
 /// 收到模型或工具的下一段内容。
@@ -293,8 +311,7 @@ async fn play(seed: u64, steps: usize) {
         }
         app.detour = None;
         app.tick();
-        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        paint(&mut app, width, height);
         assert!(app.visible.is_sorted_by(|a, b| a < b), "行的顺序乱了");
         assert!(app.visible.len() <= usize::from(app.regions.chat.height));
         // 真的发出去的请求永远不会有回复，中断掉再继续。

@@ -46,6 +46,11 @@ impl<'a> Block<'a> {
         self.width
     }
 
+    /// 已经有几行。
+    pub(super) fn len(&self) -> usize {
+        self.rows.len()
+    }
+
     pub(super) fn nested_from(&self) -> Option<usize> {
         self.nested_from
     }

@@ -82,6 +82,8 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left) => self.drag_to(column, row),
             MouseEventKind::Up(MouseButton::Left) => self.release(column, row).await,
             MouseEventKind::Moved => {
+                // 没按着键才有这个事件。在窗口外松开时收不到松开，拖选到这里也算结束。
+                self.drag = None;
                 let chat = self.regions.chat;
                 let hovering = chat.contains((column, row).into()) && column + 1 == chat.right();
                 let scrollbar = std::mem::replace(&mut self.hovering, hovering) != hovering;
@@ -94,13 +96,24 @@ impl App {
 
     /// 指针下面点一下能展开或收起的那一项；正在拖选时不算。
     pub(crate) fn hovered(&self) -> Option<usize> {
-        let point = self.pointer?;
-        let chat = self.regions.chat;
-        if self.drag.is_some() || self.scrollbar_active() || !chat.contains(point.into()) {
+        if self.drag.is_some() || self.scrollbar_active() {
             return None;
         }
-        let at = self.visible.get(usize::from(point.1 - chat.y))?;
-        self.transcript.folds(at.entry).then_some(at.entry)
+        let (column, row) = self.pointer?;
+        self.foldable_at(column, row)
+    }
+
+    /// 点这个位置会展开或收起哪一项，与悬停时亮的范围一致。
+    fn foldable_at(&self, column: u16, row: u16) -> Option<usize> {
+        let chat = self.regions.chat;
+        if !chat.contains((column, row).into()) {
+            return None;
+        }
+        let at = *self.visible.get(usize::from(row - chat.y))?;
+        let columns = self.transcript.handle(at)?;
+        columns
+            .contains(&usize::from(column - chat.x))
+            .then_some(at.entry)
     }
 
     fn turn_wheel(&mut self, column: u16, row: u16, direction: isize, fast: bool) {
@@ -245,9 +258,9 @@ impl App {
             self.selection = None;
             if docked {
                 self.click_editor(column, row);
-            } else if let Some((at, _)) = self.pointed(column, row, false) {
+            } else if let Some(entry) = self.foldable_at(column, row) {
                 self.transcript
-                    .toggle(at.entry, self.expand_tools, self.hide_thinking);
+                    .toggle(entry, self.expand_tools, self.hide_thinking);
             }
             return;
         }

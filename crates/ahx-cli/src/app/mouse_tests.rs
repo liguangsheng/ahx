@@ -101,7 +101,7 @@ async fn clicking_an_item_folds_only_that_item() {
         Item::User("hi".into()),
         thought("second idea"),
     ]);
-    let at = draw(&mut app).find("first idea");
+    let at = draw(&mut app).find("Thought");
     click(&mut app, at).await;
     let screen = draw(&mut app);
     assert!(!screen.contains("first idea") && screen.contains("Thought"));
@@ -138,6 +138,96 @@ fn finished_turn(command: &str, output: &str) -> [Item; 4] {
             rounds: 1,
         }),
     ]
+}
+
+/// 启动头只有标题的字能点；空白处、下面几行和内容下方的空屏都没有反应。
+#[tokio::test]
+async fn only_the_title_of_the_header_can_be_clicked() {
+    let mut app = test_support::app();
+    app.header.tools = vec!["read".into(), "bash".into()];
+    app.show_entries(&[]);
+    let expanded = |app: &mut App| draw(app).contains("escape twice");
+    let screen = draw(&mut app);
+    let (x, title) = screen.find("ahx v");
+    let (_, tools) = screen.find("Tools");
+    let inert = [
+        (40, title),
+        (x, title - 1),
+        (x, title + 1),
+        (x, tools),
+        (40, tools),
+        (x, 15),
+    ];
+    for at in inert {
+        click(&mut app, at).await;
+        assert!(!expanded(&mut app), "{at:?}");
+    }
+
+    // 展开后标题还在原处，再点一下收起。
+    click(&mut app, (x, title)).await;
+    assert!(expanded(&mut app));
+    app.last_click = None;
+    click(&mut app, (x, title)).await;
+    assert!(!expanded(&mut app));
+}
+
+/// 展开的内容用来读和选字，点了不收起；空白处也一样。
+#[tokio::test]
+async fn blanks_and_opened_content_are_not_clickable() {
+    let mut app = app_with(finished_turn("ls", "one two\n\nfour"));
+    let (x, work) = draw(&mut app).find("Completed in");
+    for at in [(50, work), (x, work - 1)] {
+        click(&mut app, at).await;
+        assert!(draw(&mut app).contains("▸ Completed"), "{at:?}");
+    }
+    click(&mut app, (1, work)).await;
+    let step = draw(&mut app).find("$ ls");
+    click(&mut app, step).await;
+
+    let (x, y) = draw(&mut app).find("two");
+    for at in [(50, y), (x, y + 1), (x, y)] {
+        click(&mut app, at).await;
+        assert!(draw(&mut app).contains("one two"), "{at:?}");
+    }
+    click(&mut app, (x, y)).await;
+    assert_eq!(crate::clipboard::copied(), "two");
+}
+
+/// `!` 命令的输出省略了一部分时才能点，点命令或者那句说明都行。
+#[tokio::test]
+async fn a_shell_command_unfolds_only_when_output_is_hidden() {
+    use crate::transcript::{ShellRun, ShellStatus};
+
+    let ran = |lines: usize| {
+        Item::Shell(ShellRun {
+            output: (1..=lines).map(|line| format!("line {line}\n")).collect(),
+            status: ShellStatus::Finished(Some(0)),
+            ..ShellRun::new("seq".into(), false)
+        })
+    };
+    let draw = |app: &mut App| Screen::of(app, SIZE.0, 40);
+    let mut app = app_with([ran(20)]);
+    let command = draw(&mut app).find("! seq");
+    send(&mut app, MouseEventKind::Moved, command).await;
+    assert_eq!(app.hovered(), None);
+
+    for target in ["! seq", "… 5 earlier lines"] {
+        let mut app = app_with([ran(25)]);
+        let at = draw(&mut app).find(target);
+        click(&mut app, at).await;
+        assert!(draw(&mut app).contains("line 1"), "{target}");
+        let at = draw(&mut app).find("line 25");
+        click(&mut app, at).await;
+        assert!(draw(&mut app).contains("line 1"), "输出不能点");
+        app.last_click = None;
+        let at = draw(&mut app).find("! seq");
+        let plain = draw(&mut app).cell("! seq").style();
+        send(&mut app, MouseEventKind::Moved, at).await;
+        let lit = draw(&mut app).cell("! seq").style();
+        assert_ne!(lit, plain, "底色相同时也要看得出");
+        click(&mut app, at).await;
+        assert!(!draw(&mut app).contains("line 5"), "{target}");
+    }
 }
 
 /// 点开过程，再点开其中一步，复制出来的只有内容。
@@ -181,8 +271,19 @@ async fn hovering_lights_up_what_can_be_clicked() {
         !send(&mut app, MouseEventKind::Moved, (work.0 + 3, work.1)).await,
         "还在同一行，不必重画"
     );
+    // 亮的只有标题的字，右边的空白不亮，指着也不亮。
+    let blank = (45, work.1);
+    assert_ne!(draw(&mut app).at(blank.0, blank.1).bg, selected);
+    assert!(send(&mut app, MouseEventKind::Moved, blank).await);
+    assert!(!lit(&mut app, "Completed in"));
+    send(&mut app, MouseEventKind::Moved, work).await;
     assert!(send(&mut app, MouseEventKind::Moved, answer).await);
     assert!(!lit(&mut app, "Completed in") && !lit(&mut app, "好了"));
+
+    // 拖到窗口外才松开时收不到松开；指针再移回来，拖选已经结束，照常提亮。
+    down(&mut app, answer).await;
+    send(&mut app, MouseEventKind::Moved, work).await;
+    assert!(lit(&mut app, "Completed in"));
 
     // 开始打字后不再提亮。
     send(&mut app, MouseEventKind::Moved, work).await;

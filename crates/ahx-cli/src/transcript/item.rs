@@ -88,6 +88,8 @@ pub(super) struct Drawn {
     pub(super) lit: Range<usize>,
     /// 内容的第几行起比标题多缩进一层。
     pub(super) nested_from: Option<usize>,
+    /// 点前几行能展开或收起；没有可展开的内容时为 0。
+    pub(super) handle: usize,
 }
 
 impl Item {
@@ -109,7 +111,7 @@ impl Item {
 /// 会让一项的排版变化的条件；没变就沿用上次的结果。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Key {
-    width: usize,
+    pub(super) width: usize,
     expanded: bool,
     hide_thinking: bool,
     clock: u64,
@@ -235,7 +237,10 @@ impl Item {
             Gutter::blank()
         };
         match self {
-            Self::Header(header) => header.render(env).into(),
+            Self::Header(header) => Drawn {
+                handle: 1,
+                ..header.render(env).into()
+            },
             Self::User(text) => {
                 let format = Format {
                     text: theme.fg(Token::UserMessageText),
@@ -252,7 +257,7 @@ impl Item {
             }
             Self::Thinking(thought) => thought.draw(env, &mut block, markdown).over(block, &gutter),
             Self::Tool(call) => call.draw(env, place),
-            Self::Shell(run) => run.render(env).into(),
+            Self::Shell(run) => run.draw(env),
             Self::Work(work) => {
                 let line = Line::from(work.spans(env));
                 let lit = lit(&line);
@@ -262,12 +267,16 @@ impl Item {
             Self::Compaction { summary, tokens } => {
                 let title = format!("Compacted from {} tokens", grouped(*tokens));
                 block.text(&title, Token::Muted);
+                let handle = block.len();
                 if env.expanded {
                     let format = colored(theme, Token::CustomMessageText);
                     block.gap();
                     block.rows(markdown.render(plain(summary).trim(), width, format, theme));
                 }
-                block.finish(&chevron(theme, env.expanded)).into()
+                Drawn {
+                    handle,
+                    ..block.finish(&chevron(theme, env.expanded)).into()
+                }
             }
             Self::Compacted { tokens } => {
                 let note = format!(
@@ -315,19 +324,24 @@ impl Item {
                 };
                 let text = plain(text);
                 let text = text.trim_end();
-                // 过程里的提示和步骤一样只占一行，展开后写全。
-                if place.railed && !env.expanded {
-                    let line = Line::styled(text.replace('\n', " "), theme.fg(token));
+                // 过程里的提示和步骤一样只占一行，写不下的展开后写全。
+                let line = Line::styled(text.replace('\n', " "), theme.fg(token));
+                let cut = place.railed && (text.contains('\n') || line_width(&line) > width);
+                if cut && !env.expanded {
                     block.rows([truncate(&line, width, "…")]);
                 } else {
                     block.text(text, token);
                 }
+                let handle = if cut { block.len() } else { 0 };
                 let gutter = match kind {
                     NoticeKind::Status => gutter,
                     _ if place.railed => Gutter::rail(theme.fg(token)),
                     _ => Gutter::mark(symbol, theme.fg(token)),
                 };
-                block.finish(&gutter).into()
+                Drawn {
+                    handle,
+                    ..block.finish(&gutter).into()
+                }
             }
         }
     }
@@ -349,6 +363,7 @@ impl Lit {
     pub(super) fn over(self, block: Block<'_>, gutter: &Gutter) -> Drawn {
         Drawn {
             nested_from: block.nested_from(),
+            handle: block.nested_from().unwrap_or(block.len()),
             rows: block.finish(gutter),
             lit: self.0,
         }

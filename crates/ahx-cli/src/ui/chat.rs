@@ -4,18 +4,17 @@ use super::{draw_line, light};
 use crate::{
     app::App,
     text::width as text_width,
-    theme::Token,
+    theme::{Theme, Token},
     transcript::{Env, GUTTER, Position},
 };
 use ratatui::{
     Frame,
-    layout::{Margin, Rect},
-    style::{Modifier, Style},
+    layout::Rect,
+    style::{Color, Modifier, Style},
 };
+use std::ops::Range;
 
 const JUMP: &str = " ↓ Jump to latest message · Ctrl+End ";
-/// 提亮一行时左右各留一列，与输入框的边线对齐。
-const SIDE: Margin = Margin::new(1, 0);
 
 pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     app.regions.chat = area;
@@ -39,9 +38,10 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         };
         let row = Rect::new(area.x, area.y + index as u16, area.width, 1);
         draw_line(frame, row, line);
-        if hovered == Some(at.entry) && app.transcript.is_title(*at) {
-            let style = app.theme.bg(Token::SelectedBg);
-            frame.buffer_mut().set_style(row.inner(SIDE), style);
+        if hovered == Some(at.entry)
+            && let Some(columns) = app.transcript.handle(*at)
+        {
+            light_up(frame, row, line.style.bg, columns, &app.theme);
         }
         if let Some(light) = app.transcript.light(*at) {
             light::draw(frame.buffer_mut(), row, light, app);
@@ -64,6 +64,29 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     } else {
         app.regions.jump = Rect::ZERO;
     }
+}
+
+/// 提亮能点的标题。与这一行自己的底色相同就看不出来，例如 `!` 命令的色带、
+/// 取不到配色的终端，这时给字加下划线。
+fn light_up(
+    frame: &mut Frame,
+    row: Rect,
+    own: Option<Color>,
+    columns: Range<usize>,
+    theme: &Theme,
+) {
+    let (columns, style) = if own.unwrap_or_default() == theme.color(Token::SelectedBg) {
+        let text = GUTTER..columns.end.saturating_sub(1);
+        (text, Style::new().add_modifier(Modifier::UNDERLINED))
+    } else {
+        (columns, theme.bg(Token::SelectedBg))
+    };
+    let place = Rect {
+        x: row.x + columns.start as u16,
+        width: columns.len() as u16,
+        ..row
+    };
+    frame.buffer_mut().set_style(place, style);
 }
 
 /// 滚动后显示一小会儿，指针移到右边缘时也显示。

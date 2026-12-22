@@ -3,6 +3,7 @@
 use super::{
     Env,
     block::{Block, Gutter},
+    item::Drawn,
 };
 use crate::{text::plain, theme::Token};
 use ratatui::text::{Line, Span};
@@ -58,7 +59,7 @@ impl ShellRun {
         }
     }
 
-    pub(super) fn render(&self, env: &Env<'_>) -> Vec<Line<'static>> {
+    pub(super) fn draw(&self, env: &Env<'_>) -> Drawn {
         let theme = env.theme;
         let (sign, token) = if self.excluded {
             ("!! ", Token::Dim)
@@ -87,6 +88,11 @@ impl ShellRun {
             let limit = (!env.expanded).then_some(PREVIEW_LINES);
             body.tail(lines.collect(), limit);
         }
+        // 输出长到收起时要省略的才能点：点命令，或者下面那句 `… 5 earlier lines`。
+        let handle = match body.len() > PREVIEW_LINES {
+            true => rows.len() + usize::from(!env.expanded),
+            false => 0,
+        };
         match self.status {
             ShellStatus::Cancelled => {
                 body.text("cancelled", Token::Warning);
@@ -100,6 +106,9 @@ impl ShellRun {
             body.text(&plain(note), Token::Warning);
         }
         rows.extend(body.finish(&Gutter::blank()));
-        rows
+        Drawn {
+            handle,
+            ..rows.into()
+        }
     }
 }

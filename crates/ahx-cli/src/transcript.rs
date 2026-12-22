@@ -19,7 +19,10 @@ pub(crate) use shell::{ShellRun, ShellStatus};
 pub(crate) use tool::{ToolCall, ToolOutput, ToolStatus};
 pub(crate) use turn::{ABORTED, CANCELLED, DONE, FAILED, TurnSummary};
 
-use crate::{text::Markdown, theme::Theme};
+use crate::{
+    text::{Markdown, width},
+    theme::Theme,
+};
 use item::{Drawn, Key};
 use ratatui::text::Line;
 use std::{
@@ -375,9 +378,23 @@ impl Transcript {
         }
     }
 
-    /// 点一下会不会展开或收起。
-    pub(crate) fn folds(&self, entry: usize) -> bool {
-        self.entries.get(entry).is_some_and(Entry::folds)
+    /// 这一行的哪几列点一下能展开或收起：标题从记号到最后一个字。
+    /// 空白处和展开的内容不算，那里点了没有反应，双击能选词。
+    pub(crate) fn handle(&self, at: Position) -> Option<Range<usize>> {
+        let entry = self.entries.get(at.entry).filter(|entry| entry.folds())?;
+        let (key, drawn) = entry.rendered.as_ref()?;
+        let row = at.row.checked_sub(key.first_row())?;
+        if row >= drawn.handle {
+            return None;
+        }
+        // 第一行右端可能还有用时，它不属于标题。
+        let end = if row == 0 && !drawn.lit.is_empty() {
+            drawn.lit.end
+        } else {
+            width(drawn.rows.get(at.row)?.to_string().trim_end())
+        };
+        // 右边多留一列，最右一列是滚动条的。
+        Some(1..(end + 1).min(key.width.saturating_sub(1)))
     }
 
     /// 全部重新跟随全局开关。
@@ -428,12 +445,6 @@ impl Transcript {
         self.entries[from..]
             .iter()
             .any(|entry| entry.item.running())
-    }
-
-    /// 是不是一项的标题，即它的第一行内容。
-    pub(crate) fn is_title(&self, at: Position) -> bool {
-        let rendered = self.entries.get(at.entry).map(|entry| &entry.rendered);
-        matches!(rendered, Some(Some((key, _))) if at.row == key.first_row())
     }
 
     /// 一行里文字从第几列开始，前面是记号和缩进。
