@@ -39,7 +39,7 @@ use crate::{
 };
 use ahx_host::{
     Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage,
-    ImageContent, Message, ModelCatalog, PluginView, Plugins, QueueSnapshot, SessionStore,
+    ImageContent, Message, ModelCatalog, PluginView, Plugins, QueueSnapshot, SessionStore, Shell,
     ThinkingLevel, TurnEndReason, Usage,
 };
 use ratatui::{layout::Rect, text::Line};
@@ -185,9 +185,9 @@ pub(crate) struct App {
     agent_queue: AgentQueue,
     pub(crate) queued_messages: QueueSnapshot,
 
-    pub(crate) shell_path: Option<PathBuf>,
-    pub(crate) shell_command_prefix: Option<String>,
-    shell: Option<shell::Running>,
+    pub(crate) shell: Shell,
+    /// 正在执行的 `!` 命令。
+    shell_run: Option<shell::Running>,
     pending_bash: Vec<BashExecutionMessage>,
 
     pub(crate) session_store: Option<SessionStore>,
@@ -267,9 +267,8 @@ impl App {
             compacting: None,
             retrying: None,
             streamed: false,
-            shell_path: None,
-            shell_command_prefix: None,
-            shell: None,
+            shell: Shell::default(),
+            shell_run: None,
             pending_bash: Vec::new(),
             session_store: None,
             session_path: None,
@@ -340,7 +339,7 @@ impl App {
     /// 需要持续重画：有东西在转，或者有短暂显示的内容还没消失。
     pub(crate) fn animating(&self) -> bool {
         self.busy
-            || self.shell.is_some()
+            || self.shell_run.is_some()
             || self.flash.is_some()
             || self.just_scrolled()
             || matches!(self.drag, Some(mouse::Drag::Select { .. }))
@@ -445,8 +444,8 @@ impl App {
         if let Some(task) = self.turn_task.take() {
             let _ = task.await;
         }
-        if let Some(shell) = self.shell.take() {
-            shell.finish().await;
+        if let Some(running) = self.shell_run.take() {
+            running.finish().await;
         }
     }
 }

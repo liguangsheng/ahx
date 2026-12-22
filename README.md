@@ -17,7 +17,7 @@ cargo run --release -- \
 cargo run -- --base-url http://127.0.0.1:8000/v1 --model local-model
 ```
 
-工作区文件插件提供 `ls`、`read`、`grep`、`find`、`write`、`edit`，`plugins/ahx-shell` 提供 `bash`，`plugins/ahx-todo` 提供 `todo`（见[任务计划](#任务计划)）。默认工具与 Pi 相同：`read`、`bash`、`edit`、`write`。启用其余工具、或去掉默认工具时，用工具选择：
+内置工具有 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls`，插件提供 `todo`（见[任务计划](#任务计划)）。默认工具与 Pi 相同：`read`、`bash`、`edit`、`write`。启用其余工具、或去掉默认工具时，用工具选择：
 
 ```sh
 ahx --tools '+grep,+find'  # 在默认选择上加入 grep 和 find
@@ -437,11 +437,12 @@ crates/ahx-core       Model/Tool/Plugin trait、消息、会话与工具循环
 crates/ahx-host       配置、模型目录、提示词、信任、工具选择与 Agent 组装
 crates/ahx-diff       逐行和逐词比较，供 edit 工具和界面使用
 crates/ahx-openai     OpenAI Chat Completions 兼容适配器，支持 JSON/SSE
+crates/ahx-tools      内置工具：read、bash、edit、write、grep、find、ls，以及输入框的 !命令
 crates/ahx-cli        命令行入口与 fullscreen ratatui 前端
-plugins/ahx-workspace 工作区文件插件
-plugins/ahx-shell      bash 工具
-plugins/ahx-todo       todo 工具：分阶段的任务计划
+plugins/ahx-todo      todo 工具：分阶段的任务计划
 ```
+
+`plugins/` 只放去掉后不影响基本使用的功能，`/plugins` 列出的也只有它们；读写文件和执行命令属于基本功能，放在 `crates/`。
 
 工作区路径仅作为相对路径的解析基准；文件工具使用普通文件系统，绝对路径和 `~/` 路径也可用。它不构成访问隔离边界。
 
@@ -453,11 +454,11 @@ plugins/ahx-todo       todo 工具：分阶段的任务计划
 
 `ls`、`grep`、`find` 的参数、默认上限、输出格式与提示文本同 Pi，但全部用 Rust 原生 crate（`ignore`、`globset`、`regex`）实现，不调用也不下载 rg、fd：`ls` 默认 500 条、`grep` 默认 100 个匹配且每行截到 500 字符、`find` 默认 1000 个结果，三者都受 50KB 上限约束；`grep`、`find` 遵循 `.gitignore`，`grep` 跳过含 NUL 的二进制文件。与 Pi 仍有几处语义差异：结果顺序（rg/fd 并行遍历，非确定；ahx 按路径排序）、`ls` 排序（Pi 用随 locale 变化的 `localeCompare`，ahx 用 Unicode 小写码点序；C locale 下一致）、`grep` 二进制判定只看前 8KB、非 UTF-8 输入按替换字符解码。
 
-`bash` 在 `plugins/ahx-shell`，默认启用（同 Pi）；`--tools -bash` 或 `defaultTools: ["-bash"]` 关闭。参数、描述与文本同 Pi：stdout 与 stderr 合并；输出经进度回调流式上报；保留最后 2000 行或 50KB（先到者为准），截断时把全文写入临时文件并在结果里给出路径；非 0 退出、超时和取消都以错误结果交回模型，文本分别带 `Command exited with code N`、`Command timed out after N seconds`、`Command aborted`。每个命令单独一个进程组，超时和 Esc 都结束整个组。`shellPath` 与 `shellCommandPrefix` 同 Pi 的 `shellPath`、`shellCommandPrefix`。ahx 不注入 Pi 的 `PI_*` 会话变量。
+`bash` 默认启用（同 Pi）；`--tools -bash` 或 `defaultTools: ["-bash"]` 关闭。参数、描述与文本同 Pi：stdout 与 stderr 合并；输出经进度回调流式上报；保留最后 2000 行或 50KB（先到者为准），截断时把全文写入临时文件并在结果里给出路径；非 0 退出、超时和取消都以错误结果交回模型，文本分别带 `Command exited with code N`、`Command timed out after N seconds`、`Command aborted`。每个命令单独一个进程组，超时和 Esc 都结束整个组。`shellPath` 与 `shellCommandPrefix` 同 Pi 的 `shellPath`、`shellCommandPrefix`。ahx 不注入 Pi 的 `PI_*` 会话变量。
 
-依赖单向流动：`ahx-cli` 通过 `ahx-host` 获取组装好的 Agent、模型目录和结构化提示词来源；`ahx-host` 依赖 `ahx-core` 并显式注册 adapter 与插件，不依赖终端或界面库。新增打印 / JSON 前端可复用宿主入口，不需要引入 ratatui 或 crossterm。
+依赖单向流动：`ahx-cli` 通过 `ahx-host` 获取组装好的 Agent、模型目录和结构化提示词来源；`ahx-host` 依赖 `ahx-core` 并显式注册 adapter、内置工具与插件，不依赖终端或界面库。新增打印 / JSON 前端可复用宿主入口，不需要引入 ratatui 或 crossterm。
 
-插件总是注册全部工具，宿主再用 `ToolRegistry::retain` 按名字保留子集；`names()` 列出注册过的全部工具名，供匹配和校验。未保留的工具不出现在 `definitions()` 里，`get()` 也取不到，模型调用时按未知工具处理。
+内置工具用 `register_tools` 注册，插件用 `register_plugin`。两者都先注册全部工具，宿主再用 `ToolRegistry::retain` 按名字保留子集；`names()` 列出注册过的全部工具名，供匹配和校验。未保留的工具不出现在 `definitions()` 里，`get()` 也取不到，模型调用时按未知工具处理。
 
 ```rust
 use ahx_core::{Plugin, PluginManifest, Tool, ToolRegistry};

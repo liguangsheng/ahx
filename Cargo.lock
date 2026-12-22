@@ -24,7 +24,6 @@ dependencies = [
  "ahx-core",
  "ahx-diff",
  "ahx-host",
- "ahx-shell",
  "anyhow",
  "base64 0.22.1",
  "clap",
@@ -106,9 +105,8 @@ dependencies = [
  "ahx-core",
  "ahx-google",
  "ahx-openai",
- "ahx-shell",
  "ahx-todo",
- "ahx-workspace",
+ "ahx-tools",
  "anyhow",
  "dirs",
  "ignore",
@@ -137,19 +135,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ahx-shell"
-version = "0.1.0"
-dependencies = [
- "ahx-core",
- "rustix",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-util",
-]
-
-[[package]]
 name = "ahx-todo"
 version = "0.1.0"
 dependencies = [
@@ -160,7 +145,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "ahx-workspace"
+name = "ahx-tools"
 version = "0.1.0"
 dependencies = [
  "ahx-core",
@@ -175,6 +160,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-util",
  "url",
 ]
 

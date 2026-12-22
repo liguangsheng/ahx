@@ -995,6 +995,8 @@ def main():
             send(b"\x0c")  # Ctrl-L 打开模型选择器
             expect("alpha-model-id (Alpha Mock) [mock]", start)
             send(b"\x1b")
+            # 等它关上再按别的键：Esc 和下一个键一起被读到时，会当成 Alt 组合键。
+            read_until(lambda current: "(Alpha Mock)" not in current.text, "模型选择器关闭")
             resize(master, 60, 18, screen)
             os.killpg(process.pid, signal.SIGWINCH)
             time.sleep(0.12)

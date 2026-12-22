@@ -344,8 +344,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     app.set_external_editor(interface.external_editor);
     app.header = header;
     app.auto_compact = prepared.auto_compact;
-    app.shell_path = prepared.shell_path;
-    app.shell_command_prefix = prepared.shell_command_prefix;
+    app.shell = prepared.shell;
     app.session_store = Some(prepared.session_store);
     app.session_path = prepared.session_path;
     app.session_name = prepared.session_name;

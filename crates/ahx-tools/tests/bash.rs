@@ -1,7 +1,7 @@
 //! bash 工具的回归测试；期望值来自 Pi 1.9.0（`tests/fixtures/pi_bash.json`，由 Node 生成）。
 
 use ahx_core::{SessionId, ToolContext, ToolRegistry};
-use ahx_shell::ShellPlugin;
+use ahx_tools::Shell;
 use serde_json::{Value, json};
 use std::{path::Path, process::Command, time::Duration};
 use tempfile::tempdir;
@@ -10,10 +10,9 @@ use tokio_util::sync::CancellationToken;
 fn registry(shell_path: Option<&Path>, prefix: Option<&str>) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     registry
-        .register_plugin(ShellPlugin::new(
-            shell_path.map(Path::to_path_buf),
-            prefix.map(str::to_owned),
-        ))
+        .register_tools(
+            Shell::new(shell_path.map(Path::to_path_buf), prefix.map(str::to_owned)).tools(),
+        )
         .unwrap();
     registry
 }
@@ -180,6 +179,20 @@ async fn bash_matches_pi_fixture() {
     }
 
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+#[tokio::test]
+async fn user_commands_share_the_prefix_and_stream_output() {
+    let root = tempdir().unwrap();
+    let mut streamed = String::new();
+    let run = Shell::new(None, Some("word=hello".into()))
+        .run(root.path(), "echo $word; exit 3", None, &mut |chunk| {
+            streamed.push_str(chunk);
+        })
+        .await
+        .unwrap();
+    assert_eq!((run.output.trim(), run.exit_code), ("hello", Some(3)));
+    assert_eq!(streamed, "hello\n");
 }
 
 #[tokio::test]

@@ -1,10 +1,10 @@
 //! bash 工具的 schema 与文本，照 Pi 1.9.0 的 `dist/core/tools/bash.js`。
 
-use crate::{
+use super::{
     accumulator::{FullOutputFile, OutputAccumulator, Snapshot},
     driver::{self, ExecError},
-    truncate::{MAX_BYTES, format_size},
 };
+use crate::truncate::{MAX_BYTES, format_size};
 use ahx_core::{Tool, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolPrompt, async_trait};
 use serde::Deserialize;
 use serde_json::{Value, json};

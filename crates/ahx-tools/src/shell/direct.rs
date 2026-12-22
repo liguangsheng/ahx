@@ -1,6 +1,6 @@
 //! 用户直接执行的 shell 命令：复用工具那套进程与截断实现，但不返回工具结果。
 
-use crate::{
+use super::{
     BashRun,
     accumulator::{Decoder, FullOutputFile, OutputAccumulator},
     driver::{self, ExecError},

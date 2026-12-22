@@ -6,6 +6,7 @@ members = [
     "crates/ahx-openai",
     "crates/ahx-anthropic",
     "crates/ahx-google",
+    "crates/ahx-tools",
     "crates/ahx-host",
     "crates/ahx-cli",
     "plugins/*",
@@ -24,9 +25,8 @@ ahx-openai = { path = "crates/ahx-openai" }
 ahx-anthropic = { path = "crates/ahx-anthropic" }
 ahx-google = { path = "crates/ahx-google" }
 ahx-host = { path = "crates/ahx-host" }
-ahx-shell = { path = "plugins/ahx-shell" }
 ahx-todo = { path = "plugins/ahx-todo" }
-ahx-workspace = { path = "plugins/ahx-workspace" }
+ahx-tools = { path = "crates/ahx-tools" }
 async-trait = "0.1"
 anyhow = "1"
 clap = { version = "4.5", features = ["derive", "env"] }

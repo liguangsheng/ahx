@@ -9,7 +9,7 @@ use std::{
 use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
-use crate::edit_diff::{self, EditBlock};
+use super::edit_diff::{self, EditBlock};
 use crate::truncate;
 
 const READ_MAX_LINES: usize = truncate::MAX_LINES;

@@ -27,6 +27,7 @@ pub use ahx_core::{
     PluginView, Plugins, QueueSnapshot, SessionId, StopReason, ThinkingLevel, Tone,
     ToolResultMessage, TurnEndReason, TurnResult, Usage, ViewLine, async_trait,
 };
+pub use ahx_tools::{BashRun, Shell};
 pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_header};
 pub use models::{ConnectedModel, Entry as ModelEntry, Switch as ModelSwitch};
 pub use prompt::PromptSource;
@@ -118,9 +119,8 @@ pub struct PreparedHost {
     pub themes_dir: PathBuf,
     pub prompt_sources: Vec<PromptSource>,
     pub skipped_prompt_files: Vec<PathBuf>,
-    /// `!` / `!!` 直接执行命令时使用同一套 shell 设置。
-    pub shell_path: Option<PathBuf>,
-    pub shell_command_prefix: Option<String>,
+    /// 执行用户的 `!` / `!!` 命令，与 `bash` 工具设置相同。
+    pub shell: Shell,
     /// JSON 模式首行与文件 header 共用这个值。
     pub session_header: Value,
     pub session_path: Option<PathBuf>,
@@ -135,7 +135,7 @@ pub struct PreparedHost {
 
 pub type ModelCatalog = Catalog;
 
-/// 解析设置、信任提示词、注册插件并建立 Agent；仅在需要交互信任决定时调用 decider。
+/// 解析设置、信任提示词、注册工具与插件并建立 Agent；仅在需要交互信任决定时调用 decider。
 pub async fn prepare(
     options: StartupOptions,
     decider: &mut impl TrustDecider,
@@ -288,6 +288,7 @@ pub async fn prepare(
         no_tools: options.no_tools,
     };
     let (registry, workspace) = registry(&config, &choice)?;
+    let shell = shell(&config);
 
     let model = if let Some((loaded, _)) = &loaded_session {
         let saved_position = (options.model.is_none() && options.provider.is_none())
@@ -469,8 +470,7 @@ pub async fn prepare(
         themes_dir: home.join("themes"),
         prompt_sources: prompt.sources,
         skipped_prompt_files,
-        shell_path: config.shell_path.clone(),
-        shell_command_prefix: config.shell_command_prefix.clone(),
+        shell,
         session_header,
         session_path,
         session_store,
@@ -485,18 +485,22 @@ pub async fn prepare(
 }
 
 fn registry(config: &config::Config, choice: &Choice<'_>) -> Result<(ToolRegistry, PathBuf)> {
-    let plugin = ahx_workspace::WorkspacePlugin::new(&config.workspace)?;
-    let root = plugin.root().to_path_buf();
+    let files = ahx_tools::FileTools::new(&config.workspace)?;
+    let root = files.root().to_path_buf();
     let mut registry = ToolRegistry::new();
-    registry.register_plugin(plugin)?;
-    registry.register_plugin(ahx_shell::ShellPlugin::new(
-        config.shell_path.clone(),
-        config.shell_command_prefix.clone(),
-    ))?;
+    registry.register_tools(files.tools())?;
+    registry.register_tools(shell(config).tools())?;
     registry.register_plugin(ahx_todo::TodoPlugin::default())?;
     let selected = tools::select(registry.names(), &tools::DEFAULT_TOOLS, choice)?;
     registry.retain_ordered(&selected);
     Ok((registry, root))
+}
+
+fn shell(config: &config::Config) -> Shell {
+    Shell::new(
+        config.shell_path.clone(),
+        config.shell_command_prefix.clone(),
+    )
 }
 
 #[cfg(test)]

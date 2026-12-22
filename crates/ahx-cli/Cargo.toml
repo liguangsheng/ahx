@@ -12,7 +12,6 @@ path = "src/main.rs"
 [dependencies]
 ahx-host.workspace = true
 ahx-core.workspace = true
-ahx-shell.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 crossterm.workspace = true

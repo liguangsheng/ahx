@@ -155,7 +155,7 @@ pub enum RegistryError {
     InvalidTool(String),
 }
 
-/// 插件注册全部工具，宿主再用 `retain` 按名字选择。`tools`、`definitions` 只含选中的工具，
+/// 先注册全部工具，宿主再用 `retain` 按名字选择。`tools`、`definitions` 只含选中的工具，
 /// `names` 记下注册过的全部名字。
 #[derive(Default)]
 pub struct ToolRegistry {
@@ -178,6 +178,11 @@ impl ToolRegistry {
         Self::default()
     }
 
+    /// 注册不属于插件的工具；有一个不合格就全部不注册。
+    pub fn register_tools(&mut self, tools: Vec<Box<dyn Tool>>) -> Result<(), RegistryError> {
+        self.add(tools).map(drop)
+    }
+
     pub fn register_plugin(&mut self, plugin: impl Plugin + 'static) -> Result<(), RegistryError> {
         let manifest = plugin.manifest();
         if manifest.name.trim().is_empty() {
@@ -187,10 +192,27 @@ impl ToolRegistry {
             return Err(RegistryError::DuplicatePlugin(manifest.name));
         }
 
+        let tools = self.add(plugin.tools())?;
+        if let Some(prompt) = plugin
+            .system_prompt()
+            .filter(|value| !value.trim().is_empty())
+        {
+            self.prompts.push(prompt);
+        }
+        self.manifests.push(manifest);
+        self.plugins.push(Registered {
+            plugin: Arc::new(plugin),
+            tools,
+        });
+        Ok(())
+    }
+
+    /// 返回这一组工具的名字。
+    fn add(&mut self, tools: Vec<Box<dyn Tool>>) -> Result<Vec<String>, RegistryError> {
         let mut pending = BTreeMap::new();
         let mut definitions = Vec::new();
         let mut tool_prompts = BTreeMap::new();
-        for tool in plugin.tools() {
+        for tool in tools {
             let def = tool.definition();
             let prompt = tool.prompt();
             let name = &def.name;
@@ -210,23 +232,12 @@ impl ToolRegistry {
             definitions.push(def);
         }
 
-        let tools: Vec<String> = definitions.iter().map(|def| def.name.clone()).collect();
+        let names: Vec<String> = definitions.iter().map(|def| def.name.clone()).collect();
         self.tools.append(&mut pending);
         self.tool_prompts.append(&mut tool_prompts);
-        self.names.extend(tools.iter().cloned());
+        self.names.extend(names.iter().cloned());
         self.definitions.extend(definitions);
-        if let Some(prompt) = plugin
-            .system_prompt()
-            .filter(|value| !value.trim().is_empty())
-        {
-            self.prompts.push(prompt);
-        }
-        self.manifests.push(manifest);
-        self.plugins.push(Registered {
-            plugin: Arc::new(plugin),
-            tools,
-        });
-        Ok(())
+        Ok(names)
     }
 
     /// 只保留 `order` 里的工具，并按此顺序排列定义：模型看到的 tools 数组顺序由这里决定。

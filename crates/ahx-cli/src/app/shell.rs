@@ -2,10 +2,11 @@
 
 use super::{events::truncation_note, *};
 use crate::transcript::{ShellRun, ShellStatus};
+use ahx_host::BashRun;
 
 enum ShellEvent {
     Chunk(String),
-    Done(Result<ahx_shell::BashRun, String>),
+    Done(Result<BashRun, String>),
 }
 
 pub(super) struct Running {
@@ -24,7 +25,7 @@ impl Running {
 
 impl App {
     pub(crate) fn execute_shell(&mut self, command: String, excluded: bool) {
-        if self.shell.is_some() {
+        if self.shell_run.is_some() {
             self.transcript.push(Item::warning(
                 "A bash command is already running. Press Esc to cancel it first.",
             ));
@@ -34,8 +35,7 @@ impl App {
             .push(Item::Shell(ShellRun::new(command.clone(), excluded)));
         let cancel = CancellationToken::new();
         let (sender, events) = mpsc::unbounded_channel();
-        let shell_path = self.shell_path.clone();
-        let prefix = self.shell_command_prefix.clone();
+        let shell = self.shell.clone();
         let workspace = self.workspace.clone();
         let (script, stop) = (command.clone(), cancel.clone());
         let task = tokio::spawn(async move {
@@ -43,18 +43,12 @@ impl App {
             let mut on_chunk = |chunk: &str| {
                 let _ = chunks.send(ShellEvent::Chunk(chunk.to_owned()));
             };
-            let result = ahx_shell::execute_bash(
-                shell_path.as_deref(),
-                prefix.as_deref(),
-                &workspace,
-                &script,
-                Some(&stop),
-                &mut on_chunk,
-            )
-            .await;
+            let result = shell
+                .run(&workspace, &script, Some(&stop), &mut on_chunk)
+                .await;
             let _ = sender.send(ShellEvent::Done(result));
         });
-        self.shell = Some(Running {
+        self.shell_run = Some(Running {
             command,
             excluded,
             task,
@@ -64,23 +58,23 @@ impl App {
     }
 
     pub(crate) fn shell_running(&self) -> bool {
-        self.shell.is_some()
+        self.shell_run.is_some()
     }
 
     pub(crate) fn cancel_shell(&mut self) {
-        if let Some(shell) = &self.shell {
-            shell.cancel.cancel();
+        if let Some(running) = &self.shell_run {
+            running.cancel.cancel();
         }
     }
 
     /// 取走本轮到达的输出；命令结束时落成一条会话消息。返回是否需要重画。
     pub(crate) async fn poll_shell(&mut self) -> bool {
-        let Some(shell) = &mut self.shell else {
+        let Some(running) = &mut self.shell_run else {
             return false;
         };
         let mut output = String::new();
         let result = loop {
-            match shell.events.try_recv() {
+            match running.events.try_recv() {
                 Ok(ShellEvent::Chunk(chunk)) => output.push_str(&chunk),
                 Ok(ShellEvent::Done(result)) => break Some(result),
                 Err(mpsc::error::TryRecvError::Empty) => break None,
@@ -94,9 +88,9 @@ impl App {
             self.transcript.update_shell(|run| run.append(&output));
         }
         if let Some(result) = result
-            && let Some(shell) = self.shell.take()
+            && let Some(running) = self.shell_run.take()
         {
-            self.finish_shell(shell.command, shell.excluded, result)
+            self.finish_shell(running.command, running.excluded, result)
                 .await;
         }
         changed
@@ -106,7 +100,7 @@ impl App {
         &mut self,
         command: String,
         excluded: bool,
-        result: Result<ahx_shell::BashRun, String>,
+        result: Result<BashRun, String>,
     ) {
         self.git.invalidate();
         let run = match result {

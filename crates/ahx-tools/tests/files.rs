@@ -1,18 +1,18 @@
 use ahx_core::ToolRegistry;
-use ahx_workspace::WorkspacePlugin;
+use ahx_tools::FileTools;
 use serde_json::json;
 use tempfile::tempdir;
 
 fn registry(root: &std::path::Path) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     registry
-        .register_plugin(WorkspacePlugin::new(root).unwrap())
+        .register_tools(FileTools::new(root).unwrap().tools())
         .unwrap();
     registry
 }
 
 #[test]
-fn plugin_offers_six_tools_named_like_pi() {
+fn offers_six_tools_named_like_pi() {
     let root = tempdir().unwrap();
     let registry = registry(root.path());
     assert_eq!(

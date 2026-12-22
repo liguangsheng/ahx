@@ -103,6 +103,10 @@ fn unselected_tools_stay_registered_but_hidden() {
         ]
     );
 
+    // 读写文件和执行命令是基本功能，不算插件。
+    let plugins: Vec<_> = chosen.manifests().iter().map(|item| &item.name).collect();
+    assert_eq!(plugins, ["todo"]);
+
     let typo = vec!["nope".to_owned()];
     let error = registry(
         &config(dir.path()),

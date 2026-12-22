@@ -985,6 +985,26 @@ fn retain_hides_unselected_tools_but_names_keep_everything() {
     assert!(registry.get("write").is_none());
 }
 
+#[test]
+fn plain_tools_are_not_plugins_and_register_all_or_nothing() {
+    let mut registry = ToolRegistry::new();
+    registry
+        .register_tools(Pack("", &["read", "write"]).tools())
+        .unwrap();
+    registry.register_plugin(Pack("extra", &["plan"])).unwrap();
+    let plugins: Vec<_> = registry
+        .manifests()
+        .iter()
+        .map(|item| item.name.as_str())
+        .collect();
+    assert_eq!(plugins, ["extra"]);
+
+    let duplicate = registry.register_tools(Pack("", &["bash", "plan"]).tools());
+    assert!(matches!(duplicate, Err(RegistryError::DuplicateTool(name)) if name == "plan"));
+    assert!(registry.get("bash").is_none());
+    assert_eq!(registry.names(), ["read", "write", "plan"]);
+}
+
 #[tokio::test]
 async fn unselected_tool_is_not_offered_and_calls_fail_as_unknown() {
     let script = scripted(vec![
