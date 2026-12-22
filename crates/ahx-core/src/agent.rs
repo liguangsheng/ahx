@@ -694,7 +694,7 @@ impl Agent {
 
     fn push_entry(&mut self, payload: EntryPayload) -> Entry {
         let entry = Entry {
-            id: new_entry_id(),
+            id: new_entry_id(&self.entries),
             parent_id: self.active_leaf_id.clone(),
             timestamp: now_iso8601(),
             timestamp_ms: now_unix_ms(),

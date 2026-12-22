@@ -183,9 +183,22 @@ pub enum EntryPayload {
 }
 
 /// 条目 id：8 位十六进制，同 Pi 的常见形状。
-pub fn new_entry_id() -> String {
-    let hex = Uuid::new_v4().simple().to_string();
-    hex[..8].to_owned()
+/// 位数少，长会话里会碰巧重复：和祖先重复时父子链绕成一圈，更早的历史就不再发给模型。
+/// 所以避开 `entries` 里已有的；`entries` 是整个会话的，各条分支都算。
+pub fn new_entry_id(entries: &[Entry]) -> String {
+    unused_id(entries, || {
+        let hex = Uuid::new_v4().simple().to_string();
+        hex[..8].to_owned()
+    })
+}
+
+fn unused_id(entries: &[Entry], mut random: impl FnMut() -> String) -> String {
+    loop {
+        let id = random();
+        if entries.iter().all(|entry| entry.id != id) {
+            return id;
+        }
+    }
 }
 
 /// 当前时间的 ISO 8601 UTC 表示，精确到毫秒，例如 2026-12-16T05:38:39.424Z。
@@ -243,9 +256,23 @@ mod entry_tests {
 
     #[test]
     fn entry_ids_are_eight_hex_characters() {
-        let id = new_entry_id();
+        let id = new_entry_id(&[]);
         assert_eq!(id.len(), 8);
         assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn entry_ids_skip_the_ones_in_use() {
+        let used = ["aaaaaaaa", "bbbbbbbb"].map(|id| Entry {
+            id: id.into(),
+            parent_id: None,
+            timestamp: now_iso8601(),
+            timestamp_ms: 0,
+            payload: EntryPayload::SessionInfo { name: None },
+        });
+        let mut candidates = ["bbbbbbbb", "aaaaaaaa", "cccccccc"].into_iter();
+        let id = unused_id(&used, || candidates.next().unwrap().into());
+        assert_eq!(id, "cccccccc");
     }
 }
 

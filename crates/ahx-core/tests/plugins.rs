@@ -81,7 +81,7 @@ fn say(text: &str) -> AssistantMessage {
 fn save_plan(plan: &str) -> AssistantMessage {
     let call = ContentBlock::ToolCall(ToolCall {
         thought_signature: None,
-        id: ahx_core::new_entry_id(),
+        id: ahx_core::new_entry_id(&[]),
         name: "plan".into(),
         arguments: json!({ "plan": plan }),
     });
