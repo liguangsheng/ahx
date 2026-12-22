@@ -1,7 +1,10 @@
 //! 模型和 thinking 档位的切换。
 
 use super::*;
-use crate::test_support::{self, chord, ctrl, last_notice, outline, press, submit, type_text};
+use crate::test_support::{
+    self, chord, ctrl, entry, last_notice, outline, press, submit, type_text, user,
+};
+use ahx_core::EntryPayload;
 use crossterm::event::{KeyCode, KeyModifiers};
 
 async fn model_app() -> App {
@@ -200,4 +203,47 @@ async fn models_without_thinking_say_so() {
     assert_eq!(outline(&app), ["· Current model does not support thinking"]);
     submit(&mut app, "/thinking nonsense").await;
     assert!(last_notice(&app).starts_with("Error: "));
+}
+
+#[tokio::test]
+async fn switching_is_remembered_but_resuming_a_session_is_not() {
+    let home = tempfile::tempdir().unwrap();
+    let remembered = || {
+        let text = std::fs::read_to_string(home.path().join("state.json")).unwrap();
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()["lastModel"]["model"].clone()
+    };
+    let mut app = model_app().await;
+    app.last_model = Some(LastModel::new(home.path()));
+    submit(&mut app, "/model glm").await;
+    assert_eq!(remembered(), "glm");
+    ctrl(&mut app, 'p').await;
+    assert_eq!(remembered(), "opus");
+
+    // 会话里用的是 flash：续接后换成它，但这不是用户选的。
+    let store = SessionStore::new(home.path(), home.path(), None);
+    let (_, writer) = store.create().unwrap();
+    let model_change = EntryPayload::ModelChange {
+        provider: "compat".into(),
+        model_id: "glm-5.3-flash".into(),
+    };
+    writer.append(&entry("a", None, model_change));
+    writer.append(&entry("b", Some("a"), EntryPayload::Message(user("hello"))));
+    app.session_store = Some(store);
+    app.resume_session(writer.path()).await.unwrap();
+    assert_eq!(app.model, "GLM 5.3 Flash");
+    assert_eq!(remembered(), "opus");
+}
+
+#[tokio::test]
+async fn failing_to_remember_is_reported_once_and_does_not_block_switching() {
+    // 配置目录的位置被一个文件占着，写不进去。
+    let occupied = tempfile::NamedTempFile::new().unwrap();
+    let mut app = model_app().await;
+    app.last_model = Some(LastModel::new(occupied.path()));
+    submit(&mut app, "/model flash").await;
+    submit(&mut app, "/model opus").await;
+    assert_eq!(app.model, "Claude Opus 5.5");
+    let notices = outline(&app);
+    let failures = notices.iter().filter(|line| line.contains("没能记住模型"));
+    assert_eq!(failures.count(), 1, "{notices:?}");
 }

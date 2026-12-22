@@ -1,13 +1,10 @@
 //! 项目信任：与 Pi 的 trust.json 同格式，最近的祖先目录决定生效。
 
-use anyhow::{Context, Result};
+use crate::json_file;
+use anyhow::Result;
 use serde::Deserialize;
 use serde_json::{Map, Value};
-use std::{
-    fs,
-    io::{ErrorKind, Write},
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 /// 没有命令行参数和已保存决定时的策略，对应 Pi 的 defaultProjectTrust。
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -101,7 +98,6 @@ impl TrustStore {
             .find_map(|ancestor| entries.get(&key(ancestor))?.as_bool()))
     }
 
-    /// 先写同目录临时文件再替换：中途失败不会留下半个 trust.json。权限为 0600。
     pub(crate) fn save(&self, updates: &[(PathBuf, Option<bool>)]) -> Result<()> {
         if updates.is_empty() {
             return Ok(());
@@ -117,24 +113,11 @@ impl TrustStore {
                 }
             }
         }
-        let parent = self.path.parent().context("trust.json 没有上级目录")?;
-        fs::create_dir_all(parent).with_context(|| format!("创建 {} 失败", parent.display()))?;
-        let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer_pretty(&mut file, &entries)?;
-        file.write_all(b"\n")?;
-        file.persist(&self.path)
-            .map_err(|error| error.error)
-            .with_context(|| format!("写入 {} 失败", self.path.display()))?;
-        Ok(())
+        json_file::write(&self.path, &entries)
     }
 
     fn read(&self) -> Result<Map<String, Value>> {
-        match fs::read_to_string(&self.path) {
-            Ok(text) => serde_json::from_str(&text)
-                .with_context(|| format!("解析 {} 失败", self.path.display())),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Map::new()),
-            Err(error) => Err(error).with_context(|| format!("读取 {} 失败", self.path.display())),
-        }
+        json_file::read(&self.path)
     }
 }
 
@@ -145,6 +128,7 @@ fn key(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tempfile::tempdir;
 
     #[test]

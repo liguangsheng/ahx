@@ -368,11 +368,13 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     app.session_enabled = prepared.session_enabled;
     app.resume_on_start = prepared.resume_on_start;
     app.current_model = prepared.current_model;
+    app.last_model = prepared.last_model;
     app.catalog = prepared.catalog;
     app.show_entries(&prepared.session_entries);
     app.total_usage().await;
 
     let mut warnings: Vec<String> = theme_problem.into_iter().collect();
+    warnings.extend(prepared.model_warning);
     warnings.extend(prepared.thinking_warning);
     if !prepared.skipped_prompt_files.is_empty() {
         warnings.push(skipped_prompt_message(&prepared.skipped_prompt_files));
@@ -413,7 +415,11 @@ async fn run_print(options: StartupOptions, messages: Vec<InitialPrompt>) -> Res
     for warning in &prepared.skill_warnings {
         eprintln!("Warning: {warning}");
     }
-    if let Some(warning) = &prepared.thinking_warning {
+    for warning in prepared
+        .model_warning
+        .iter()
+        .chain(&prepared.thinking_warning)
+    {
         eprintln!("Warning: {warning}");
     }
     let mut agent = prepared.agent;
@@ -478,7 +484,11 @@ async fn run_json(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resu
     for warning in &prepared.skill_warnings {
         eprintln!("Warning: {warning}");
     }
-    if let Some(warning) = &prepared.thinking_warning {
+    for warning in prepared
+        .model_warning
+        .iter()
+        .chain(&prepared.thinking_warning)
+    {
         eprintln!("Warning: {warning}");
     }
     let mut agent = prepared.agent;

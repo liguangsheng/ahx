@@ -43,7 +43,7 @@ use crate::{
 };
 use ahx_host::{
     Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage,
-    ImageContent, Message, ModelCatalog, Questions, QueueSnapshot, SessionStore, Shell,
+    ImageContent, LastModel, Message, ModelCatalog, Questions, QueueSnapshot, SessionStore, Shell,
     ThinkingLevel, TurnEndReason, Usage,
     view::{LiveView, PluginView},
 };
@@ -170,6 +170,8 @@ pub(crate) struct App {
     /// /model 可选的模型；当前模型不在目录里时 current_model 为 None。
     pub(crate) catalog: ModelCatalog,
     pub(crate) current_model: Option<usize>,
+    /// 切换模型后记在这里，下次启动沿用；不需要记时为 None。
+    pub(crate) last_model: Option<LastModel>,
     pub(crate) workspace: PathBuf,
     pub(crate) home: Option<PathBuf>,
     pub(crate) git: GitWatch,
@@ -268,6 +270,7 @@ impl App {
             model,
             catalog: ModelCatalog::default(),
             current_model: None,
+            last_model: None,
             git: GitWatch::new(workspace.clone()),
             listing: Listing::new(workspace.clone()),
             awaiting_files: false,

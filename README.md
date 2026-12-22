@@ -263,6 +263,8 @@ Claude 4.6 及以后的模型自己决定想多久，按 effort 档位调节：�
 命令行参数 > AHX_* 环境变量 > ~/.ahx/settings.json > 内置默认值
 ```
 
+没有配置默认模型时，内置默认值之前还有上次切换的模型，见[切换模型](#切换模型)。
+
 密钥通过 `apiKeyEnv` 或 `AHX_API_KEY` 显式指定，不会自动读取其他 provider 的环境变量。配置文件中的 `"workspace": "~"` 会展开为当前用户的 home 目录。
 
 ## 系统提示词
@@ -381,7 +383,7 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 
 ### 切换模型
 
-`/model` 的行为与 Pi 相同：
+除了是否记住所选模型（见本节最后一段），`/model` 的行为与 Pi 相同：
 
 - `/model`：打开选择器。当前模型（✓）和 `defaultModel`（标 `default`）排在最前；协议尚无 adapter 的颜色暗一些，排在最后，选中时显示原因。
 - 输入 `/model ` 后的词时，输入框下方实时列出模糊匹配的模型（最多 5 行）。`↑↓` 选择，`Tab` 或 `Enter` 把 `provider/模型ID` 补进输入框，再按 `Enter` 切换；`Esc` 关闭菜单，`Tab` 重新打开。输入 `/` 时同样列出命令，`Enter` 补全并执行。这套按键与 Pi 一致。
@@ -391,6 +393,8 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 - 选择器里直接输入继续筛选。`↑↓` 或 `Ctrl-P` / `Ctrl-N` 移动，到头循环；`PgUp` / `PgDn` 翻页；`Enter` 切换，`Ctrl-U` 清空，`Esc` 关闭。
 
 切换保留已提交的会话历史，下一轮请求起使用新模型；请求进行中不能切换模型，thinking 档位可以改，下一轮生效。端点只取 `settings.json` 中该模型的配置：`--provider`、`--base-url`、`--api-key`、`--api-key-env` 及对应环境变量只作用于启动模型，避免把密钥发往别的 provider。`--temperature`、`--max-tool-rounds`、`--timeout-seconds` 是会话级调优，切换后仍优先于 settings。不可用的模型只列出，不能切换；配置了 `apiKeyEnv` 而环境变量不存在时，切换后会提示。
+
+`settings.json` 没有写默认模型和 provider（`defaultModel`、`defaultProvider`，或旧键 `model`、`provider`）时，ahx 把每次切换到的模型记在 `~/.ahx/state.json`，下次启动沿用；写了就以配置为准，不读也不写这个文件。用 `--config` 另指配置文件时同样不读不写。启动时命令行或环境变量指定了 provider、模型、base URL 或密钥，就不用这条记录；续接会话仍用会话自己的模型，也不会改变记录。记下的模型不能用了（例如已从配置里删掉）时，启动会说明原因并改用内置默认值。这里与 Pi 不同：Pi 的切换只影响当前会话，在选择器里按 `Ctrl+S` 才存为默认模型；ahx 不改写 `settings.json`。
 
 
 ### 任务计划

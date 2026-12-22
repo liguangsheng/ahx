@@ -3,6 +3,8 @@ mod fuzzy;
 pub use config::InterfaceSettings;
 pub use fuzzy::scores as fuzzy_scores;
 mod json;
+mod json_file;
+mod last_model;
 mod models;
 mod prompt;
 mod session;
@@ -31,6 +33,7 @@ pub use ahx_question::{Answer, Question, QuestionOption, Questions, Reply};
 pub use ahx_tools::{BashRun, Shell};
 pub use ahx_view as view;
 pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_header};
+pub use last_model::LastModel;
 pub use models::{ConnectedModel, Entry as ModelEntry, Switch as ModelSwitch};
 pub use prompt::PromptSource;
 pub use trust::TrustChoice;
@@ -66,6 +69,17 @@ pub struct StartupOptions {
     pub fork_session: Option<String>,
     pub session_name: Option<String>,
     pub interactive: bool,
+}
+
+impl StartupOptions {
+    /// 命令行或环境变量指定了模型、地址或密钥。
+    fn selects_endpoint(&self) -> bool {
+        self.provider.is_some()
+            || self.model.is_some()
+            || self.base_url.is_some()
+            || self.api_key.is_some()
+            || self.api_key_env.is_some()
+    }
 }
 
 pub struct TrustPrompt {
@@ -113,6 +127,10 @@ pub struct PreparedHost {
     pub workspace: PathBuf,
     pub catalog: ModelCatalog,
     pub current_model: Option<usize>,
+    /// 用户切换模型后记在这里，下次启动沿用；settings 写了默认模型或用了 --config 时为 None。
+    pub last_model: Option<LastModel>,
+    /// 上次切换的模型不能用了，附带原因。
+    pub model_warning: Option<String>,
     pub thinking_warning: Option<String>,
     /// 载入的技能名。
     pub skills: Vec<String>,
@@ -149,11 +167,33 @@ pub async fn prepare(
     let home = Settings::home().context("无法确定 ahx 配置目录；请设置 AHX_HOME")?;
     let settings_path = options.config_path.clone().or_else(Settings::default_path);
     let settings = Settings::load(settings_path.as_deref(), options.config_path.is_some())?;
+
+    // 只补 settings 的空缺。用 --config 另指文件时也不用：那份配置里未必有同一个模型。
+    let last_model = (options.config_path.is_none() && !settings.has_default_model())
+        .then(|| LastModel::new(&home));
+    let mut model_warning = None;
+    // 命令行或环境变量指定了模型、地址或密钥时，以它们为准。
+    let remembered = last_model
+        .as_ref()
+        .filter(|_| !options.selects_endpoint())
+        .and_then(|last_model| {
+            last_model.load(&settings).unwrap_or_else(|error| {
+                model_warning = Some(format!(
+                    "无法沿用上次的模型：{error:#}；可用 /model 重新选择"
+                ));
+                None
+            })
+        });
+    let (provider, model) = match &remembered {
+        Some(last) => (last.provider.clone(), Some(last.model.clone())),
+        None => (options.provider.clone(), options.model.clone()),
+    };
+
     let thinking_selection_explicit =
         options.thinking_level.is_some() || settings.default_thinking_level.is_some();
     let mut config = settings.resolve(Overrides {
-        provider: options.provider.clone(),
-        model: options.model.clone(),
+        provider,
+        model,
         base_url: options.base_url.clone(),
         api_key: options.api_key.clone(),
         api_key_env: options.api_key_env.clone(),
@@ -276,7 +316,10 @@ pub async fn prepare(
         thinking_level: options.thinking_level.unwrap_or(config.thinking_level),
     };
     let catalog = Catalog::new(settings, tuning);
-    let mut current_model = catalog.position(&config.provider, &config.model);
+    let mut current_model = match &remembered {
+        Some(last) => catalog.entries().iter().position(|entry| last.is(entry)),
+        None => catalog.position(&config.provider, &config.model),
+    };
     let mut runtime_thinking = config.thinking_level;
     let mut runtime_temperature = config.temperature;
     let mut runtime_max_tool_rounds = config.max_tool_rounds;
@@ -314,6 +357,8 @@ pub async fn prepare(
         if let Some(index) = saved_position {
             let switch = catalog.connect(index)?;
             current_model = Some(index);
+            // 会话自己记着模型，用不到上次切换的。
+            model_warning = None;
             runtime_temperature = switch.temperature;
             runtime_max_tool_rounds = switch.max_tool_rounds;
             runtime_thinking = if options.thinking_level.is_none() {
@@ -470,6 +515,8 @@ pub async fn prepare(
         workspace,
         catalog,
         current_model,
+        last_model,
+        model_warning,
         thinking_warning,
         skills: loaded_skills
             .skills

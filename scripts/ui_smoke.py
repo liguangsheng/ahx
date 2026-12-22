@@ -642,6 +642,32 @@ def todo_panel_follows_the_session(command, env):
         os.close(master)
 
 
+def switched_model_survives_restart(command, restart, env, server):
+    # 第二次启动不带模型和地址，用请求里的 model 字段确认沿用了上次切换的模型。
+    settings = Path(env["AHX_HOME"], "settings.json")
+    original, requests = settings.read_bytes(), len(server.requests)
+    for arguments, started, keys, finished in (
+        (command, "smoke-model", b"\x10\x10", "Switched to Beta Mock"),
+        (restart, "Beta Mock", b"after restart\r", "UI smoke"),
+    ):
+        process, master = open_terminal(arguments, env)
+        _, _, wait = watch(process, master)
+        try:
+            wait(f"启动模型 {started}", lambda text: started in text)
+            os.write(master, keys)
+            wait(finished, lambda text: finished in text)
+            os.write(master, b"\x04")
+            assert process.wait(timeout=5) == 0
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            os.close(master)
+    models = [request["model"] for request in server.requests[requests:]]
+    assert models == ["beta-model-id"] * 2, models
+    assert settings.read_bytes() == original, "不应改写用户的 settings.json"
+
+
 def closing_terminal_ends_commands(command, env, workspace):
     # 关闭终端后 ahx 应正常退出，并结束仍在执行的命令。
     process, master = open_terminal(command + ["hangup smoke"], env)
@@ -1115,8 +1141,13 @@ def main():
             assert {message["excludeFromContext"] for message in bash_entries} == {False, True}, bash_entries
             todo_panel_follows_the_session(launch + ["--no-session"], env)
             questions_wait_for_the_user(launch + ["--no-session"], env)
+            switched_model_survives_restart(
+                launch + ["--no-session"],
+                [str(binary), "--workspace", workspace, "--no-motion", "--no-session"],
+                env, server,
+            )
             closing_terminal_ends_commands(launch + ["--no-session"], env, workspace)
-            print("PASS: 信任对话框、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、关闭终端时结束命令")
+            print("PASS: 信任对话框、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、重启后沿用切换的模型、关闭终端时结束命令")
     finally:
         if process and process.poll() is None:
             process.kill()

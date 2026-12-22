@@ -172,9 +172,23 @@ impl App {
             self.transcript
                 .push(Item::warning(format!("未设置环境变量 {name}")));
         }
+        self.remember_model(index);
         if self.completion.is_some() {
             self.refresh_completion();
         }
         true
+    }
+
+    /// 写不进去时提示一次，之后不再尝试，免得每次切换都报。
+    fn remember_model(&mut self, index: usize) {
+        let Some(last_model) = &self.last_model else {
+            return;
+        };
+        if let Err(error) = last_model.save(&self.catalog.entries()[index]) {
+            self.last_model = None;
+            self.transcript.push(Item::warning(format!(
+                "没能记住模型，下次启动不会沿用：{error:#}"
+            )));
+        }
     }
 }

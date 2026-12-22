@@ -1719,3 +1719,121 @@ fn session_flags_reject_pi_conflicts_and_name_is_persisted() {
             .any(|entry| { entry["type"] == "session_info" && entry["name"] == "named session" })
     );
 }
+
+/// 不带端点参数启动一次，返回请求里的模型和 stderr。
+fn started_model(
+    server: &MockServer,
+    home: &std::path::Path,
+    workspace: &std::path::Path,
+    args: &[&str],
+) -> (Value, String) {
+    let before = server.requests().len();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ahx"))
+        .args(["--print", "hello", "--workspace"])
+        .arg(workspace)
+        .args(args)
+        .current_dir(workspace)
+        .env_clear()
+        .env("HOME", home)
+        .env("AHX_HOME", home)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(output.status.success(), "{args:?}: {stderr}");
+    (server.requests()[before]["model"].clone(), stderr)
+}
+
+/// `coder` 是上次切换的模型；没有默认值时，内置的 gpt-4o-mini 发往顶层 baseUrl。
+fn gateway_settings(server: &MockServer) -> Value {
+    json!({
+        "baseUrl": server.url,
+        "providers": {"gateway": {
+            "baseUrl": server.url,
+            "models": {"coder": {"model": "coder-id"}, "other": {"model": "other-id"}}
+        }}
+    })
+}
+
+const LAST_MODEL: &str = r#"{"lastModel": {"provider": "gateway", "model": "coder"}}"#;
+
+#[test]
+fn the_last_switched_model_only_fills_in_for_missing_defaults() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let config = home.path().join("settings.json");
+    let state = home.path().join("state.json");
+    fs::write(&state, LAST_MODEL).unwrap();
+    let config_path = config.to_str().unwrap();
+    for (extra, args, expected) in [
+        (json!({}), vec![], "coder-id"),
+        (json!({"defaultModel": "other"}), vec![], "other-id"),
+        (json!({"model": "other"}), vec![], "other-id"),
+        (json!({"defaultProvider": "gateway"}), vec![], "gpt-4o-mini"),
+        (json!({}), vec!["--model", "other"], "other-id"),
+        // 只指定地址或密钥时也不用，否则它们会落到别的 provider 上。
+        (json!({}), vec!["--base-url", &server.url], "gpt-4o-mini"),
+        (json!({}), vec!["--api-key", "secret"], "gpt-4o-mini"),
+        (json!({}), vec!["--config", config_path], "gpt-4o-mini"),
+    ] {
+        let mut settings = gateway_settings(&server);
+        for (key, value) in extra.as_object().unwrap() {
+            settings[key] = value.clone();
+        }
+        fs::write(&config, settings.to_string()).unwrap();
+        let (model, stderr) = started_model(&server, home.path(), workspace.path(), &args);
+        assert_eq!(model, expected, "{extra} {args:?}");
+        assert_eq!(stderr, "", "{extra} {args:?}");
+    }
+    assert_eq!(fs::read_to_string(state).unwrap(), LAST_MODEL);
+}
+
+#[test]
+fn the_last_switched_model_works_when_the_built_in_default_is_ambiguous() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let mut settings = gateway_settings(&server);
+    for provider in ["gateway", "second"] {
+        settings["providers"][provider]["models"]["gpt-4o-mini"] = json!({});
+    }
+    fs::write(home.path().join("settings.json"), settings.to_string()).unwrap();
+    fs::write(home.path().join("state.json"), LAST_MODEL).unwrap();
+    let (model, stderr) = started_model(&server, home.path(), workspace.path(), &[]);
+    assert_eq!(
+        (model, stderr.as_str()),
+        (json!("coder-id"), ""),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn an_unusable_last_model_is_reported_unless_the_session_has_its_own() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let settings = gateway_settings(&server).to_string();
+    fs::write(home.path().join("settings.json"), settings).unwrap();
+    let start = |args: &[&str]| started_model(&server, home.path(), workspace.path(), args);
+    assert_eq!(start(&["--model", "other"]).0, "other-id");
+
+    for (state, reason) in [
+        ("{", "state.json"),
+        (
+            r#"{"lastModel": {"provider": "gateway", "model": "gone"}}"#,
+            "gateway/gone 已不在配置里",
+        ),
+    ] {
+        fs::write(home.path().join("state.json"), state).unwrap();
+        assert_eq!(
+            start(&["--continue"]),
+            (json!("other-id"), String::new()),
+            "{state}"
+        );
+        let (model, stderr) = start(&["--no-session"]);
+        assert_eq!(model, "gpt-4o-mini", "{state}");
+        assert!(
+            stderr.starts_with("Warning: 无法沿用上次的模型："),
+            "{stderr}"
+        );
+        assert!(stderr.contains(reason), "{stderr}");
+    }
+}

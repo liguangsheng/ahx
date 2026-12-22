@@ -317,7 +317,7 @@ pub(crate) struct Config {
 }
 
 impl Settings {
-    /// 全局配置目录：AHX_HOME，否则 ~/.ahx。settings、SYSTEM.md、trust.json 都在这里。
+    /// 全局配置目录：AHX_HOME，否则 ~/.ahx。settings、SYSTEM.md、trust.json、state.json 都在这里。
     pub(crate) fn home() -> Option<PathBuf> {
         env::var_os("AHX_HOME")
             .map(PathBuf::from)
@@ -351,6 +351,23 @@ impl Settings {
         }
         serde_json::from_value(value)
             .with_context(|| format!("解析设置文件 {} 失败", path.display()))
+    }
+
+    /// 写了默认模型或 provider，包括旧键 model、provider。
+    pub(crate) fn has_default_model(&self) -> bool {
+        self.default_model.is_some()
+            || self.default_provider.is_some()
+            || self.model.is_some()
+            || self.provider.is_some()
+    }
+
+    /// 按 provider 和别名查找；旧格式顶层 `models` 里的模型没有 provider。
+    pub(crate) fn has_model(&self, provider: Option<&str>, alias: &str) -> bool {
+        let models = match provider {
+            Some(provider) => self.providers.get(provider).map(|found| &found.models),
+            None => Some(&self.models),
+        };
+        models.is_some_and(|models| models.contains_key(alias))
     }
 
     pub(crate) fn resolve(&self, overrides: Overrides) -> Result<Config> {

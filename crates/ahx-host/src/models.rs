@@ -30,6 +30,14 @@ pub struct Entry {
     search: String,
 }
 
+impl Entry {
+    /// 在 settings 里的位置：所在的 provider 和别名。
+    /// 不用模型 ID：同一个 ID 可以配成参数不同的几个别名。
+    pub(crate) fn reference(&self) -> (Option<&str>, &str) {
+        (self.provider_scope.as_deref(), &self.model_ref)
+    }
+}
+
 /// 启动参数里与端点无关的调优项，切换后继续覆盖 settings，优先级不变。
 /// --provider、--base-url、--api-key 等端点参数不在其中：带到别的 provider 会把密钥发往错误的地址。
 #[derive(Clone, Copy, Default)]
