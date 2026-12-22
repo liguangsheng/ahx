@@ -5,8 +5,11 @@
 mod action;
 mod cadence;
 mod plan;
+mod record;
 mod text;
 mod view;
+
+pub use record::record;
 
 use action::Action;
 use ahx_core::{
@@ -22,7 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TOOL_NAME: &str = "todo";
+pub const TOOL_NAME: &str = "todo";
 
 /// 全部任务结束后，面板再保留一会儿，让人看到最终结果。
 const FINISHED_PANEL: Duration = Duration::from_secs(5);

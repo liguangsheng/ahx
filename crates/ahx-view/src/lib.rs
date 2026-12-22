@@ -1,0 +1,98 @@
+//! 工具调用在对话流里显示什么。插件给出几行文字，说明每段文字的作用；折行、对齐和颜色由界面决定。
+//!
+//! 插件实现一个 [`ToolView`]，宿主按工具名登记。没有登记的工具，界面按通用写法列出名字、参数和输出。
+
+use serde_json::Value;
+
+/// 返回 None 时，这次调用不在对话流里显示。
+pub type ToolView = fn(&Call<'_>) -> Option<Vec<Row>>;
+
+/// 一次工具调用，执行中或者已经结束。
+#[derive(Clone, Copy, Debug)]
+pub struct Call<'a> {
+    /// 模型原样写的参数，形状可能不对。
+    pub arguments: &'a Value,
+    /// 结果，执行中时是到目前为止的输出。
+    pub output: Option<Output<'a>>,
+    pub failed: bool,
+    /// 用户展开了详情。
+    pub expanded: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Output<'a> {
+    pub text: &'a str,
+    pub details: &'a Value,
+}
+
+/// 一行文字，折行后可能占几行。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub lead: Lead,
+    pub text: Vec<Part>,
+    /// 放不下时折行，否则截断。
+    pub wraps: bool,
+}
+
+impl Row {
+    /// 放不下时折行。
+    pub fn wrapped(lead: Lead, text: impl Into<Vec<Part>>) -> Self {
+        Self {
+            lead,
+            text: text.into(),
+            wraps: true,
+        }
+    }
+
+    /// 只占一行，放不下时截断。
+    pub fn clipped(lead: Lead, text: impl Into<Vec<Part>>) -> Self {
+        Self {
+            lead,
+            text: text.into(),
+            wraps: false,
+        }
+    }
+}
+
+/// 正文前面的部分；折行后的各行与正文对齐。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lead {
+    None,
+    /// 记号，例如 "✓ "。
+    Mark(Part),
+    /// 标签，同一次调用里的各个标签补到一样宽。
+    Label(Part),
+    /// 没有自己的开头，与上一行的正文对齐。
+    Under,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub role: Role,
+    pub text: String,
+}
+
+impl Part {
+    pub fn new(role: Role, text: impl Into<String>) -> Self {
+        Self {
+            role,
+            text: text.into(),
+        }
+    }
+}
+
+/// 一段文字的作用，界面据此上色；名字同 Pi 主题里的颜色。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Plain,
+    /// 工具名。
+    Title,
+    Accent,
+    Muted,
+    /// 比 Muted 更淡。
+    Dim,
+    /// 工具的输出。
+    Output,
+    Success,
+    Error,
+}

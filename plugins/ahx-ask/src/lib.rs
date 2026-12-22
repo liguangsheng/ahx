@@ -3,7 +3,10 @@
 //! 这里只管参数和给模型的措辞。
 
 mod parse;
+mod record;
 mod report;
+
+pub use record::record;
 
 use ahx_core::{
     Plugin, PluginManifest, Tool, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolPrompt,

@@ -8,6 +8,7 @@ members = [
     "crates/ahx-google",
     "crates/ahx-question",
     "crates/ahx-tools",
+    "crates/ahx-view",
     "crates/ahx-host",
     "crates/ahx-cli",
     "plugins/*",
@@ -30,6 +31,7 @@ ahx-host = { path = "crates/ahx-host" }
 ahx-question = { path = "crates/ahx-question" }
 ahx-todo = { path = "plugins/ahx-todo" }
 ahx-tools = { path = "crates/ahx-tools" }
+ahx-view = { path = "crates/ahx-view" }
 async-trait = "0.1"
 anyhow = "1"
 clap = { version = "4.5", features = ["derive", "env"] }

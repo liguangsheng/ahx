@@ -6,7 +6,7 @@
 
 - `ahx-core` 只放对话循环自己用得到的东西。插件需要新能力时，先看 `ahx-host` 能不能在构造插件时交给它，不行再动 core。例如提问：通道在 `crates/ahx-question`，host 建好后一份给 ask 插件，一份给界面，core 不经手。
 - `plugins/` 只放去掉后不影响基本使用的功能；读写文件、执行命令这类放 `crates/`。
-- 插件只给内容，怎么画由界面决定，界面不应认识具体的插件。`transcript/tool.rs` 目前按名字单独画 `todo` 和 `ask_user_question`，不要再增加这样的特例。
+- 插件只给内容，怎么画由界面决定，界面不认识具体的插件。工具调用要有自己的写法时，由插件提供 `ahx_view::ToolView`，在 `ahx-host` 的 `tool_view` 登记，不要在界面里按名字判断。
 - 工具要长时间等待时，自己响应 `ToolContext::cancellation_token`。中断后 Agent 最多再等 5 秒，工具不响应就会卡这么久。
 
 ## 对齐 Pi

@@ -66,6 +66,7 @@ version = "0.1.0"
 dependencies = [
  "ahx-core",
  "ahx-question",
+ "ahx-view",
  "serde",
  "serde_json",
  "tokio",
@@ -120,6 +121,7 @@ dependencies = [
  "ahx-question",
  "ahx-todo",
  "ahx-tools",
+ "ahx-view",
  "anyhow",
  "dirs",
  "ignore",
@@ -159,6 +161,7 @@ name = "ahx-todo"
 version = "0.1.0"
 dependencies = [
  "ahx-core",
+ "ahx-view",
  "serde",
  "serde_json",
  "tokio",
@@ -182,6 +185,13 @@ dependencies = [
  "tokio",
  "tokio-util",
  "url",
+]
+
+[[package]]
+name = "ahx-view"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

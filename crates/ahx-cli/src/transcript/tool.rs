@@ -1,14 +1,16 @@
 //! 工具调用块：标题、输出和状态底色，各工具的写法同 Pi 的 renderers。
 
-mod ask;
-
 use super::{
     Env,
     block::{Block, EXPAND_KEY},
 };
 use crate::{
-    text::{Highlighter, language_of, plain, render_diff},
+    text::{Highlighter, language_of, line_width, plain, render_diff, truncate, wrap_spans},
     theme::{Theme, Token},
+};
+use ahx_host::{
+    tool_view,
+    view::{Call, Lead, Output, Part, Role, Row},
 };
 use ratatui::text::{Line, Span};
 use serde_json::Value;
@@ -76,16 +78,30 @@ impl ToolCall {
             "grep" => painter.grep(),
             "find" => painter.find(),
             "ls" => painter.ls(),
-            "ask_user_question" => painter.ask(),
-            "todo" if !painter.todo() => return Vec::new(),
-            "todo" => {}
-            _ => painter.other(),
+            name => match tool_view(name).map(|view| view(&self.call(env.expanded))) {
+                Some(Some(rows)) => painter.given(&rows),
+                Some(None) => return Vec::new(),
+                None => painter.other(),
+            },
         }
         block.filled(match self.status {
             ToolStatus::Running => Token::ToolPendingBg,
             ToolStatus::Done => Token::ToolSuccessBg,
             ToolStatus::Failed => Token::ToolErrorBg,
         })
+    }
+
+    /// 交给插件看的样子。
+    fn call(&self, expanded: bool) -> Call<'_> {
+        Call {
+            arguments: &self.arguments,
+            output: self.output.as_ref().map(|output| Output {
+                text: &output.text,
+                details: &output.details,
+            }),
+            failed: self.status == ToolStatus::Failed,
+            expanded,
+        }
     }
 
     /// 参数里的字符串；没写时为空串，类型不对时为 None。
@@ -500,49 +516,63 @@ impl Painter<'_, '_> {
     }
 }
 
-// 计划工具和没有专门写法的工具
+// 插件给的内容和没有专门写法的工具
 impl Painter<'_, '_> {
-    /// 计划已经在输入框上方的面板里，这里只记下制定计划和出错；返回是否要显示。
-    fn todo(&mut self) -> bool {
-        let action = self.call.argument("action").unwrap_or_default();
-        if action != "set" && !self.failed() {
-            return false;
+    /// 插件给的几行文字，在这里折行、对齐和上色。
+    fn given(&mut self, rows: &[Row]) {
+        let width = self.block.width();
+        let labels = rows.iter().map(|row| match &row.lead {
+            Lead::Label(part) => line_width(&self.part(part).into()),
+            _ => 0,
+        });
+        let label_width = labels.max().unwrap_or(0);
+        let blank = |columns| Line::raw(" ".repeat(columns));
+
+        let mut indent = 0;
+        for row in rows {
+            let lead = match &row.lead {
+                Lead::None => Line::default(),
+                Lead::Mark(part) => self.part(part).into(),
+                Lead::Label(part) => {
+                    let label = self.part(part);
+                    let missing = label_width - line_width(&label.clone().into());
+                    Line::from(vec![
+                        Span::raw("  "),
+                        label,
+                        Span::raw(" ".repeat(missing + 2)),
+                    ])
+                }
+                Lead::Under => blank(indent),
+            };
+            indent = line_width(&lead);
+
+            let text: Vec<_> = row.text.iter().map(|part| self.part(part)).collect();
+            let lines = if row.wraps {
+                wrap_spans(&text, width.saturating_sub(indent).max(1))
+            } else {
+                vec![Line::from(text)]
+            };
+            let mut lead = Some(lead);
+            self.block.rows(lines.into_iter().map(|text| {
+                let mut line = lead.take().unwrap_or_else(|| blank(indent));
+                line.spans.extend(text.spans);
+                truncate(&line, width, "…")
+            }));
         }
-        self.block.line(vec![
-            self.title("todo"),
-            self.span(format!(" {action}"), Token::Muted),
-        ]);
-        if self.failed() {
-            let output = self.output();
-            self.block.text(&output, Token::ToolOutput);
-            return true;
-        }
-        let phases = self.call.arguments["phases"].as_array();
-        let phases = phases.map_or(&[][..], Vec::as_slice);
-        let tasks: usize = phases
-            .iter()
-            .map(|phase| phase["tasks"].as_array().map_or(0, Vec::len))
-            .sum();
-        if !self.expanded {
-            let size = format!(
-                "{} · {}",
-                count(phases.len(), "phase"),
-                count(tasks, "task")
-            );
-            self.block.text(&size, Token::Muted);
-            return true;
-        }
-        for (index, phase) in phases.iter().enumerate() {
-            let name = phase["name"].as_str().unwrap_or_default();
-            let title = self.title(&format!("  {}. {name}", index + 1));
-            self.block.line(vec![title]);
-            for task in phase["tasks"].as_array().into_iter().flatten() {
-                let name = task["name"].as_str().unwrap_or_default();
-                self.block
-                    .text(&format!("    ○ {}", plain(name)), Token::Muted);
-            }
-        }
-        true
+    }
+
+    fn part(&self, part: &Part) -> Span<'static> {
+        let token = match part.role {
+            Role::Plain => return Span::raw(plain(&part.text)),
+            Role::Title => return self.title(&part.text),
+            Role::Accent => Token::Accent,
+            Role::Muted => Token::Muted,
+            Role::Dim => Token::Dim,
+            Role::Output => Token::ToolOutput,
+            Role::Success => Token::Success,
+            Role::Error => Token::Error,
+        };
+        self.span(part.text.as_str(), token)
     }
 
     /// 工具名加参数，例如 `fetch url="https://a.b"`；展开时每个参数一行。
@@ -582,11 +612,6 @@ impl Painter<'_, '_> {
             self.first_lines(&output, 10);
         }
     }
-}
-
-fn count(number: usize, unit: &str) -> String {
-    let plural = if number == 1 { "" } else { "s" };
-    format!("{number} {unit}{plural}")
 }
 
 /// 数字，或者写成字符串的数字；模型两种都会给。

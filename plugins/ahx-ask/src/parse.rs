@@ -134,7 +134,7 @@ fn items(value: Value, place: &str) -> Result<Vec<Value>, ToolError> {
 }
 
 /// 有的模型把嵌套的数组、对象写成 JSON 字符串，例如 `"[{\"question\": …}]"`，还原成本来的样子。
-fn decoded(value: Value) -> Value {
+pub(crate) fn decoded(value: Value) -> Value {
     let inner = value
         .as_str()
         .and_then(|text| serde_json::from_str(text).ok());

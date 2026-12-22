@@ -29,6 +29,7 @@ pub use ahx_core::{
 };
 pub use ahx_question::{Answer, Question, QuestionOption, Questions, Reply};
 pub use ahx_tools::{BashRun, Shell};
+pub use ahx_view as view;
 pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_header};
 pub use models::{ConnectedModel, Entry as ModelEntry, Switch as ModelSwitch};
 pub use prompt::PromptSource;
@@ -486,6 +487,15 @@ pub async fn prepare(
         session_enabled: !options.no_session,
         session_entries,
     }))
+}
+
+/// 插件自己规定的工具在对话流里怎么显示；没启用的插件也算，旧会话里有它们的调用。
+pub fn tool_view(name: &str) -> Option<view::ToolView> {
+    match name {
+        ahx_todo::TOOL_NAME => Some(ahx_todo::record),
+        ahx_ask::TOOL_NAME => Some(ahx_ask::record),
+        _ => None,
+    }
 }
 
 /// 选好的工具、工作目录，以及插件向用户提问的通道。

@@ -122,6 +122,50 @@ fn questions_and_answers_match_the_extension() {
     }
 }
 
+/// 计划显示在输入框上方，对话流里只留下制定计划和出错。
+#[test]
+fn plan_is_recorded_when_set_or_failed() {
+    let theme = Theme::markers();
+    let record = |action: &str, failed: bool, expanded: bool| {
+        let tasks = serde_json::json!([{ "name": "Write state" }, { "name": "Write tool" }]);
+        let mut call = ToolCall {
+            id: "id".into(),
+            name: "todo".into(),
+            arguments: serde_json::json!({
+                "action": action,
+                "phases": [{ "name": "Build", "tasks": tasks }]
+            }),
+            status: ToolStatus::Done,
+            output: Some(ToolOutput::default()),
+            started: None,
+            took: None,
+        };
+        if failed {
+            call.fail("Unknown task");
+        }
+        let env = Env {
+            expanded,
+            ..env(&theme, 40)
+        };
+        let mut transcript = Transcript::default();
+        transcript.push(Item::Tool(Box::new(call)));
+        shown(&mut transcript, &env, 40)
+    };
+    assert_eq!(
+        record("set", false, false),
+        ["todo set", "1 phase · 2 tasks"]
+    );
+    assert_eq!(
+        record("set", false, true),
+        ["todo set", "1. Build", "○ Write state", "○ Write tool"]
+    );
+    assert_eq!(
+        record("transition", true, false),
+        ["todo transition", "Unknown task"]
+    );
+    assert!(record("transition", false, false).is_empty());
+}
+
 #[test]
 fn shell_blocks_match_pi() {
     let fixture = blocks();
