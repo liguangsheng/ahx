@@ -1751,15 +1751,13 @@ async fn overflow_is_not_resent_unchanged_when_all_errors_are_retried() {
 #[tokio::test]
 async fn overflow_recovery_is_available_again_after_a_successful_reply() {
     let probe = |id: &str| {
-        Ok(response(
-            "",
-            vec![ToolCall {
-                thought_signature: None,
-                id: id.into(),
-                name: "probe".into(),
-                arguments: json!({}),
-            }],
-        ))
+        let call = ToolCall {
+            thought_signature: None,
+            id: id.into(),
+            name: "probe".into(),
+            arguments: json!({}),
+        };
+        Ok(response_with_usage("", vec![call], 10, 2))
     };
     let script = scripted(vec![
         overflow_error(),
@@ -1768,7 +1766,7 @@ async fn overflow_recovery_is_available_again_after_a_successful_reply() {
         probe("call-2"),
         overflow_error(),
         Ok(response("second checkpoint", vec![])),
-        Ok(response("done", vec![])),
+        Ok(response_with_usage("done", vec![], 10, 2)),
     ]);
     let mut agent = compacting_agent(&script, RetryStrategy::Partial, Default::default());
 
@@ -1778,36 +1776,42 @@ async fn overflow_recovery_is_available_again_after_a_successful_reply() {
 
     assert_eq!(result.end_reason, TurnEndReason::Completed);
     assert_eq!(result.response, "done");
+    // 压缩之前的也算；被拒绝的请求没有回复，不算。
+    assert_eq!((result.rounds, result.usage.total_tokens), (3, 36));
     assert_eq!(script.lock().unwrap().requests.len(), 7);
 }
 
 #[tokio::test]
-async fn empty_reply_at_a_full_window_is_recovered_by_compaction() {
-    let mut empty = response_with_usage("", vec![], 1_000, 0);
-    empty.stop_reason = StopReason::Length;
-    let script = scripted_with_context(
-        vec![
-            Ok(empty),
-            Ok(response("checkpoint", vec![])),
-            Ok(response("recovered", vec![])),
-        ],
-        1_000,
-    );
-    let mut agent = compacting_agent(
-        &script,
-        RetryStrategy::Partial,
-        CompactionSettings {
-            reserve_tokens: 0,
-            ..CompactionSettings::default()
-        },
-    );
+async fn reply_cut_off_by_a_full_window_is_recovered_by_compaction() {
+    // 空回复按失败处理，不计入合计；写出了内容的计入。
+    for (content, total) in [("", (1, 0)), ("cut", (2, 1_000))] {
+        let mut cut = response_with_usage(content, vec![], 1_000, 0);
+        cut.stop_reason = StopReason::Length;
+        let script = scripted_with_context(
+            vec![
+                Ok(cut),
+                Ok(response("checkpoint", vec![])),
+                Ok(response("recovered", vec![])),
+            ],
+            1_000,
+        );
+        let mut agent = compacting_agent(
+            &script,
+            RetryStrategy::Partial,
+            CompactionSettings {
+                reserve_tokens: 0,
+                ..CompactionSettings::default()
+            },
+        );
 
-    let result = agent
-        .run_turn("large request", CancellationToken::new(), |_| {})
-        .await;
+        let result = agent
+            .run_turn("large request", CancellationToken::new(), |_| {})
+            .await;
 
-    assert_eq!(result.end_reason, TurnEndReason::Completed);
-    assert_eq!(result.response, "recovered");
+        assert_eq!(result.end_reason, TurnEndReason::Completed);
+        assert_eq!(result.response, "recovered");
+        assert_eq!((result.rounds, result.usage.total_tokens), total);
+    }
 }
 
 #[tokio::test]

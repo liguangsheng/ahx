@@ -764,10 +764,12 @@ mod thinking_tests {
     }
 }
 
+/// 一轮的结果。`usage` 和 `rounds` 是整轮的合计，含插话之前和压缩之前的部分。
 #[derive(Clone, Debug)]
 pub struct TurnResult {
     pub response: String,
     pub usage: Usage,
+    /// 请求了几次模型，失败后重发的只算一次。
     pub rounds: usize,
     pub end_reason: TurnEndReason,
 }

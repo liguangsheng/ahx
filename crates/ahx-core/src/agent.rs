@@ -865,8 +865,11 @@ impl Agent {
             );
         }
 
+        // 整轮的合计，插话和压缩后重来都接着算。
+        let mut usage = Usage::default();
+        let mut rounds = 0;
         'agent_run: loop {
-            let mut usage = Usage::default();
+            // 上限和插件用的轮数，插话和压缩后重来都重新数。
             let mut round = 0;
             let mut pending_input = None;
             loop {
@@ -956,7 +959,7 @@ impl Agent {
                         return finish_run(
                             streamed_text,
                             usage,
-                            round + 1,
+                            rounds + 1,
                             TurnEndReason::Interrupted,
                             &mut emit,
                         );
@@ -1005,7 +1008,7 @@ impl Agent {
                         return finish_run(
                             String::new(),
                             usage,
-                            round + 1,
+                            rounds + 1,
                             TurnEndReason::Interrupted,
                             &mut emit,
                         );
@@ -1020,8 +1023,8 @@ impl Agent {
                     }
                     let failed_turn = finish_run(
                         text,
-                        usage,
-                        round + 1,
+                        usage.clone(),
+                        rounds + 1,
                         TurnEndReason::Error {
                             message: failure.message().to_owned(),
                         },
@@ -1046,6 +1049,7 @@ impl Agent {
                 usage.cache_read += message.usage.cache_read;
                 usage.cache_write += message.usage.cache_write;
                 usage.total_tokens += message.usage.total_tokens;
+                rounds += 1;
                 let text = message.text();
                 let stop_reason = message.stop_reason;
                 let calls: Vec<_> = message.tool_calls().cloned().collect();
@@ -1066,15 +1070,20 @@ impl Agent {
                 if stop_reason == StopReason::Length {
                     if overflow && calls.is_empty() && !overflow_recovery_attempted {
                         overflow_recovery_attempted = true;
-                        let failed_turn =
-                            finish_run(text, usage, round + 1, TurnEndReason::Length, &mut emit);
+                        let failed_turn = finish_run(
+                            text,
+                            usage.clone(),
+                            rounds,
+                            TurnEndReason::Length,
+                            &mut emit,
+                        );
                         if self.recover_from_overflow(&cancellation, &mut emit).await {
                             emit(AgentEvent::RunStarted);
                             continue 'agent_run;
                         }
                         return failed_turn;
                     }
-                    return finish_run(text, usage, round + 1, TurnEndReason::Length, &mut emit);
+                    return finish_run(text, usage, rounds, TurnEndReason::Length, &mut emit);
                 }
 
                 // 压缩后已有成功回复，说明任务在推进；之后再溢出可以重新压缩，同 Pi。
@@ -1116,7 +1125,7 @@ impl Agent {
                         };
                     if should_compact {
                         let completed_run =
-                            finish_run(text, usage, round + 1, TurnEndReason::Completed, &mut emit);
+                            finish_run(text, usage, rounds, TurnEndReason::Completed, &mut emit);
                         let reason = if overflow {
                             crate::CompactionReason::Overflow
                         } else {
@@ -1133,7 +1142,7 @@ impl Agent {
                             .await;
                         return completed_run;
                     }
-                    return finish_run(text, usage, round + 1, TurnEndReason::Completed, &mut emit);
+                    return finish_run(text, usage, rounds, TurnEndReason::Completed, &mut emit);
                 }
                 if self.config.max_tool_rounds == Some(round) {
                     for call in &calls {
@@ -1147,7 +1156,7 @@ impl Agent {
                     return finish_run(
                         text,
                         usage,
-                        round + 1,
+                        rounds,
                         TurnEndReason::ToolRoundLimit,
                         &mut emit,
                     );
@@ -1157,13 +1166,7 @@ impl Agent {
                     for call in &calls {
                         self.reject_tool_call(call, CANCELLED, true, &mut emit);
                     }
-                    return finish_run(
-                        text,
-                        usage,
-                        round + 1,
-                        TurnEndReason::Interrupted,
-                        &mut emit,
-                    );
+                    return finish_run(text, usage, rounds, TurnEndReason::Interrupted, &mut emit);
                 }
                 let results = self
                     .execute_tool_batch(&calls, &cancellation, &mut emit)
@@ -1174,13 +1177,7 @@ impl Agent {
                     self.append_message(result.message, &mut emit);
                 }
                 if interrupted {
-                    return finish_run(
-                        text,
-                        usage,
-                        round + 1,
-                        TurnEndReason::Interrupted,
-                        &mut emit,
-                    );
+                    return finish_run(text, usage, rounds, TurnEndReason::Interrupted, &mut emit);
                 }
                 if let Some(message) = self.image_input_error() {
                     self.append_message(
@@ -1190,7 +1187,7 @@ impl Agent {
                     return finish_run(
                         text,
                         usage,
-                        round + 1,
+                        rounds,
                         TurnEndReason::Error { message },
                         &mut emit,
                     );

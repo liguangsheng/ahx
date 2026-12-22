@@ -146,6 +146,8 @@ async fn steering_delivers_after_full_tool_batch_and_follow_up_after_current_run
         ModelFixture(Arc::clone(&script)),
         registry,
         AgentConfig {
+            // 上限从最近一条用户消息数起，插话后又能执行一轮工具。
+            max_tool_rounds: Some(1),
             compaction: CompactionSettings {
                 enabled: false,
                 ..CompactionSettings::default()
@@ -190,6 +192,7 @@ async fn steering_delivers_after_full_tool_batch_and_follow_up_after_current_run
         .unwrap()
         .unwrap();
     assert_eq!(result.end_reason, TurnEndReason::Completed);
+    assert_eq!(result.rounds, 3, "插话之前的也算");
     assert_eq!(queue.snapshot().follow_up, ["follow-up"]);
     agent
         .run_queued(CancellationToken::new(), |_| {})
@@ -243,10 +246,11 @@ async fn run_queued_drains_one_message_then_reports_snapshot() {
     queue.steer("queued-two");
     queue.follow_up("after");
     let mut events = Vec::new();
-    agent
+    let result = agent
         .run_queued(CancellationToken::new(), |event| events.push(event))
         .await
         .unwrap();
+    assert_eq!(result.rounds, 2, "插话之前的也算");
     {
         let state = script.lock().unwrap();
         assert_eq!(users(&state.requests[0]), ["queued"]);
