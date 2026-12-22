@@ -6,7 +6,7 @@ use crate::{
         App, Dialog, SessionPicker,
         tree::{TreeMode, TreePicker},
     },
-    test_support::{self, Screen, chain, ctrl, press, submit, type_text, user},
+    test_support::{self, Screen, chain, ctrl, press, reply, submit, type_text, user},
     theme::{Display, Rgb, TerminalColors, Theme, Token},
     transcript::{Header, Item, TurnSummary},
 };
@@ -472,6 +472,89 @@ fn the_tree_fills_most_of_the_window_and_draws_branches() {
     // 输入法的候选框跟着搜索光标。
     let (x, y) = screen.find("Type to search:");
     assert_eq!(app.cursor, Some((x + 16, y)));
+}
+
+/// 会话树里的条目，一条一行。
+fn tree_rows(app: &mut App) -> Vec<String> {
+    let rows = Screen::of(app, 100, 40).rows();
+    let search = rows.iter().position(|row| row.contains("Type to search:"));
+    let list = rows.into_iter().skip(search.unwrap() + 3);
+    list.take_while(|row| !row.is_empty()).collect()
+}
+
+/// 在 `after` 后面说一轮，一问一答，最后是平时不显示的状态记录；编号依次是 `甲`、`甲答`、`甲完`。
+fn turn(entries: &mut Vec<ahx_core::Entry>, after: Option<&str>, name: &str) {
+    use ahx_core::EntryPayload::{Message, TurnStatus};
+    let (answer, end) = (format!("{name}答"), format!("{name}完"));
+    let status = TurnStatus {
+        outcome: "Done".into(),
+        ended_at: "12:00".into(),
+        duration_ms: 0,
+        total_tokens: 0,
+        rounds: 1,
+    };
+    entries.extend([
+        test_support::entry(name, after, Message(user(&format!("问{name}")))),
+        test_support::entry(&answer, Some(name), Message(reply(&format!("答{name}")))),
+        test_support::entry(&end, Some(&answer), status),
+    ]);
+}
+
+#[tokio::test]
+async fn going_back_and_forth_keeps_each_branch_together() {
+    // 说完甲，回到第一轮的回答另起乙，再回到甲的回答接着说。
+    let mut entries = Vec::new();
+    turn(&mut entries, None, "一");
+    turn(&mut entries, Some("一完"), "甲");
+    turn(&mut entries, Some("一答"), "乙");
+    turn(&mut entries, Some("甲答"), "甲二");
+    let mut app = tree(entries);
+    assert_eq!(
+        tree_rows(&mut app),
+        [
+            "  • user: 问一",
+            "  • assistant: 答一",
+            "  ├─ • user: 问甲",
+            "  │  • assistant: 答甲",
+            "  │  • user: 问甲二",
+            "› │  • assistant: 答甲二",
+            "  └─ user: 问乙",
+            "     assistant: 答乙",
+        ]
+    );
+
+    // 连线只看显示出来的条目：状态记录也列出来时，它才算一支。
+    ctrl(&mut app, 'a').await;
+    assert_eq!(
+        tree_rows(&mut app),
+        [
+            "  • user: 问一",
+            "  • assistant: 答一",
+            "  ├─ • [turn: Done · 12:00]",
+            "  │  • user: 问甲",
+            "  │  • assistant: 答甲",
+            "  │  ├─ [turn: Done · 12:00]",
+            "  │  └─ • user: 问甲二",
+            "  │     • assistant: 答甲二",
+            "› │     • [turn: Done · 12:00]",
+            "  └─ user: 问乙",
+            "     assistant: 答乙",
+            "     [turn: Done · 12:00]",
+        ]
+    );
+    ctrl(&mut app, 'u').await;
+    assert_eq!(
+        tree_rows(&mut app),
+        [
+            "  • user: 问一",
+            "  ├─ • user: 问甲",
+            "› │  • user: 问甲二",
+            "  └─ user: 问乙",
+        ]
+    );
+    // 搜出来的都在一条线上，就没有分叉。
+    type_text(&mut app, "甲").await;
+    assert_eq!(tree_rows(&mut app), ["  • user: 问甲", "› • user: 问甲二"]);
 }
 
 #[test]

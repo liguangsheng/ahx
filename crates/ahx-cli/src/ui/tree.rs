@@ -57,7 +57,7 @@ pub(super) fn panel(picker: &TreePicker, theme: &Theme, width: usize, height: us
     // 列表之后还有计数、空行和底边。
     let rows = height.saturating_sub(lines.len() + 3).max(1);
     let visible = picker.visible();
-    let shape = Shape::new(&picker.entries, picker.current_leaf.as_deref());
+    let shape = Shape::new(&picker.entries, &visible, picker.current_leaf.as_deref());
     let shown = window(picker.selected, visible.len(), rows);
     for index in shown.clone() {
         let entry = visible[index];
@@ -101,8 +101,10 @@ pub(super) fn panel(picker: &TreePicker, theme: &Theme, width: usize, height: us
     Panel { lines, cursor }
 }
 
-/// 画连线和标题需要的父子关系。
+/// 画连线和标题需要的父子关系，只算显示出来的条目。
+/// 例如每轮结束的状态记录平时不显示，算进去就会在没有分叉的地方画出一支。
 struct Shape<'a> {
+    /// 每个条目接在哪一条下面，中间没显示的跳过。
     parents: HashMap<&'a str, Option<&'a str>>,
     /// 每个父条目的子条目，按先后排列。
     children: HashMap<Option<&'a str>, Vec<&'a str>>,
@@ -111,7 +113,11 @@ struct Shape<'a> {
 }
 
 impl<'a> Shape<'a> {
-    fn new(entries: &'a [Entry], leaf: Option<&'a str>) -> Self {
+    /// `entries` 里父条目总在子条目前面，见 `TreePicker::entries`。
+    fn new(entries: &'a [Entry], visible: &[&'a Entry], leaf: Option<&'a str>) -> Self {
+        let visible: HashSet<&str> = visible.iter().map(|entry| entry.id.as_str()).collect();
+        // 每个条目往上最近的、显示出来的一条，自己也算。
+        let mut nearest: HashMap<&str, Option<&str>> = HashMap::new();
         let mut shape = Self {
             parents: HashMap::new(),
             children: HashMap::new(),
@@ -119,9 +125,16 @@ impl<'a> Shape<'a> {
             active: HashSet::new(),
         };
         for entry in entries {
+            let id = entry.id.as_str();
             let parent = entry.parent_id.as_deref();
-            shape.parents.insert(&entry.id, parent);
-            shape.children.entry(parent).or_default().push(&entry.id);
+            let parent = parent.and_then(|parent| nearest.get(parent).copied().flatten());
+            if visible.contains(id) {
+                shape.parents.insert(id, parent);
+                shape.children.entry(parent).or_default().push(id);
+                nearest.insert(id, Some(id));
+            } else {
+                nearest.insert(id, parent);
+            }
             if let EntryPayload::Message(Message::Assistant(message)) = &entry.payload {
                 for call in message.tool_calls() {
                     shape.calls.insert(&call.id, call);
@@ -129,30 +142,31 @@ impl<'a> Shape<'a> {
             }
         }
         let mut current = leaf;
-        while let Some(id) = current
-            && shape.active.insert(id)
-        {
-            current = shape.parents.get(id).copied().flatten();
+        for entry in entries.iter().rev() {
+            if current == Some(entry.id.as_str()) {
+                shape.active.insert(&entry.id);
+                current = entry.parent_id.as_deref();
+            }
         }
         shape
     }
 
     /// 只在分叉处缩进，例如 `├─ `、`│  └─ `。
     fn guide(&self, entry: &'a Entry) -> String {
+        let above = |id: &str| self.parents.get(id).copied().flatten();
         let mut path = vec![entry.id.as_str()];
         let mut seen = HashSet::from([entry.id.as_str()]);
-        let mut parent = entry.parent_id.as_deref();
+        let mut parent = above(&entry.id);
         while let Some(id) = parent
-            && self.parents.contains_key(id)
             && seen.insert(id)
         {
             path.push(id);
-            parent = self.parents.get(id).copied().flatten();
+            parent = above(id);
         }
         let mut guide = String::new();
         for (depth, id) in path.iter().enumerate().rev() {
-            let parent = self.parents.get(id).copied().flatten();
-            let siblings = self.children.get(&parent).map_or(&[][..], Vec::as_slice);
+            let siblings = self.children.get(&above(id));
+            let siblings = siblings.map_or(&[][..], Vec::as_slice);
             if siblings.len() < 2 {
                 continue;
             }

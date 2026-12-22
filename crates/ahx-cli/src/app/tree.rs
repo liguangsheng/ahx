@@ -67,6 +67,7 @@ impl TreeFilter {
 }
 
 pub(crate) struct TreePicker {
+    /// 按分支排好，父条目在子条目前面。
     pub(crate) entries: Vec<Entry>,
     pub(crate) mode: TreeMode,
     pub(crate) filter: TreeFilter,
@@ -78,7 +79,7 @@ pub(crate) struct TreePicker {
 impl TreePicker {
     pub(crate) fn new(entries: Vec<Entry>, mode: TreeMode, current_leaf: Option<String>) -> Self {
         let mut picker = Self {
-            entries,
+            entries: by_branch(entries),
             mode,
             filter: TreeFilter::default(),
             search: String::new(),
@@ -368,6 +369,38 @@ impl App {
         self.thinking_level = agent.thinking_level();
         self.thinking_levels = agent.thinking_settings().supported_levels();
     }
+}
+
+/// 同一条分支的条目排在一起，分叉处先写的一支在前。
+/// 会话按写入先后记录，在两条分支之间来回时，同一支会断成几段。
+fn by_branch(entries: Vec<Entry>) -> Vec<Entry> {
+    let known: HashSet<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+    let mut roots = Vec::new();
+    let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (index, entry) in entries.iter().enumerate() {
+        match entry.parent_id.as_deref().filter(|id| known.contains(id)) {
+            Some(parent) => children.entry(parent).or_default().push(index),
+            None => roots.push(index),
+        }
+    }
+
+    let mut order = Vec::with_capacity(entries.len());
+    let mut placed = HashSet::new();
+    // 父子互相指着的坏记录从哪一头都走不到，放在最后照样列出来。
+    for start in roots.into_iter().chain(0..entries.len()) {
+        let mut stack = vec![start];
+        while let Some(index) = stack.pop() {
+            if placed.insert(index) {
+                order.push(index);
+                let next = children.get(entries[index].id.as_str());
+                stack.extend(next.into_iter().flatten().rev());
+            }
+        }
+    }
+
+    let mut entries: Vec<Option<Entry>> = entries.into_iter().map(Some).collect();
+    let ordered = order.into_iter().map(|index| entries[index].take());
+    ordered.flatten().collect()
 }
 
 fn rechain(mut entries: Vec<Entry>) -> Vec<Entry> {

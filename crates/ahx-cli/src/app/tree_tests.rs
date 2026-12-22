@@ -121,6 +121,29 @@ async fn filters_hide_kinds_of_entries_and_search_narrows_them() {
     assert!(app.dialog.is_none());
 }
 
+#[tokio::test]
+async fn entries_with_broken_links_are_still_listed() {
+    let mut app = app_with([
+        message("00000001", None, user("root")),
+        // 父条目不在文件里；两条互相指着；编号与祖先相同，也绕成一圈。
+        message("00000002", Some("99999999"), user("orphan")),
+        message("00000003", Some("00000004"), user("loop a")),
+        message("00000004", Some("00000003"), user("loop b")),
+        message("00000005", Some("00000001"), user("next")),
+        message("00000001", Some("00000005"), user("same id")),
+    ])
+    .await;
+    submit(&mut app, "/tree").await;
+    let visible = picker(&app).visible();
+    let texts: Vec<String> = visible.into_iter().map(entry_text).collect();
+    assert_eq!(
+        texts,
+        ["root", "next", "same id", "orphan", "loop a", "loop b"]
+    );
+    let screen = test_support::Screen::of(&mut app, 80, 30);
+    assert!(texts.iter().all(|text| screen.contains(text)));
+}
+
 fn save(root: &Path, entries: &[Entry]) -> (SessionStore, PathBuf) {
     let workspace = root.join("workspace");
     fs::create_dir_all(&workspace).unwrap();
