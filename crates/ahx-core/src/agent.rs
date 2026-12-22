@@ -30,6 +30,13 @@ fn normalize_session_name(name: String) -> String {
     normalized.trim().to_owned()
 }
 
+/// 上次请求模型之后发生的事，在下一个边界交给插件。
+#[derive(Default)]
+struct SinceRequest {
+    output_tokens: u64,
+    compacted: bool,
+}
+
 type EntrySink = Box<dyn Fn(&Entry) + Send + Sync>;
 type SystemPromptRenderer = Box<dyn Fn(&dyn Model) -> String + Send + Sync>;
 type ToolExecution = Option<(ToolResultMessage, Vec<crate::ImageContent>, u128)>;
@@ -50,6 +57,8 @@ pub struct Agent {
     last_entry_id: Option<String>,
     entry_sink: Option<EntrySink>,
     queue: AgentQueue,
+    plugins: crate::Plugins,
+    since_request: SinceRequest,
 }
 
 impl Agent {
@@ -62,6 +71,7 @@ impl Agent {
             .join("\n\n");
         let thinking_level = model.thinking_settings().clamp(config.thinking_level);
         let context_usage = ContextUsage::new(model.context_window());
+        let plugins = tools.active_plugins();
         Self {
             model: Box::new(model),
             tools,
@@ -76,6 +86,49 @@ impl Agent {
             last_entry_id: None,
             entry_sink: None,
             queue: AgentQueue::default(),
+            plugins,
+            since_request: SinceRequest::default(),
+        }
+    }
+
+    /// 前端用它读取插件的界面状态。
+    pub fn plugins(&self) -> crate::Plugins {
+        self.plugins.clone()
+    }
+
+    /// 活动分支变了：让插件重建状态。
+    fn load_plugins(&mut self) {
+        let branch = self.active_entries();
+        // 分支停在压缩条目上，之后还没有请求过模型。
+        let compacted = branch
+            .iter()
+            .rev()
+            .find_map(|entry| match &entry.payload {
+                EntryPayload::Compaction(_) => Some(true),
+                EntryPayload::Message(Message::Assistant(_)) => Some(false),
+                _ => None,
+            })
+            .unwrap_or(false);
+        self.since_request = SinceRequest {
+            output_tokens: 0,
+            compacted,
+        };
+        self.plugins.load_branch(&branch);
+    }
+
+    /// 请求模型之前让插件插话；返回的消息写入日志，随这次请求发出。
+    fn append_plugin_messages(&mut self, round: usize, emit: &mut impl FnMut(AgentEvent)) {
+        let SinceRequest {
+            output_tokens,
+            compacted,
+        } = std::mem::take(&mut self.since_request);
+        let boundary = crate::Boundary::Request {
+            round,
+            output_tokens,
+            compacted,
+        };
+        for message in self.plugins.on_boundary(&boundary) {
+            self.append_message(Message::Custom(message), emit);
         }
     }
 
@@ -114,6 +167,7 @@ impl Agent {
         self.context_usage =
             crate::context::context_usage(&self.entries, self.model.context_window());
         self.context_usage.unknown = false;
+        self.load_plugins();
     }
 
     pub fn restore_with_session(
@@ -165,6 +219,7 @@ impl Agent {
         self.last_entry_id = self.active_leaf_id.clone();
         self.entries = entries;
         self.context_usage = crate::context::context_usage(&active, self.model.context_window());
+        self.load_plugins();
     }
 
     pub fn clear_entry_sink(&mut self) {
@@ -257,6 +312,7 @@ impl Agent {
         }
         self.refresh_system_prompt();
         self.context_usage = crate::context::context_usage(&active, self.model.context_window());
+        self.load_plugins();
         Ok(())
     }
 
@@ -357,6 +413,7 @@ impl Agent {
                     from_hook: Some(false),
                     system_message,
                 }));
+                self.since_request.compacted = true;
                 self.context_usage = crate::context::context_usage(
                     &self.active_entries(),
                     self.model.context_window(),
@@ -627,6 +684,7 @@ impl Agent {
         self.session_id = SessionId::new_v4();
         self.context_usage.used_tokens = estimate_entries_tokens(&self.active_entries());
         self.context_usage.unknown = false;
+        self.load_plugins();
     }
 
     fn omit_entry(&mut self, target_id: &str, emit: &mut impl FnMut(AgentEvent)) {
@@ -756,6 +814,9 @@ impl Agent {
                 images,
             }
         };
+        // 插件消息排在用户消息之前：模型看到的最后一条仍是用户的话。
+        self.append_plugin_messages(1, &mut emit);
+        let mut boundary_done = true;
         self.append_message(user_message, &mut emit);
         if let Some(message) = self.image_input_error() {
             self.append_message(
@@ -784,11 +845,16 @@ impl Agent {
                     }
                 });
                 skip_initial_steering = false;
-                if let Some(input) = queued_input {
+                if queued_input.is_some() {
                     self.emit_queue_update(&mut emit);
-                    self.append_message(Message::User(UserMessage { content: input }), &mut emit);
                     overflow_recovery_attempted = false;
                     round = 0;
+                }
+                if !std::mem::take(&mut boundary_done) && !cancellation.is_cancelled() {
+                    self.append_plugin_messages(round + 1, &mut emit);
+                }
+                if let Some(input) = queued_input {
+                    self.append_message(Message::User(UserMessage { content: input }), &mut emit);
                 }
                 let mut retries = RetrySchedule::new(&self.config.retry);
                 let message = loop {
@@ -941,6 +1007,7 @@ impl Agent {
                     return failed_turn;
                 };
 
+                self.since_request.output_tokens = message.usage.output;
                 usage.input += message.usage.input;
                 usage.output += message.usage.output;
                 usage.cache_read += message.usage.cache_read;

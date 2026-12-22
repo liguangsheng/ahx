@@ -21,14 +21,16 @@ pub use context::{
 };
 pub use model::{AdapterIdentity, DeltaSink, Model, ModelError, RetryInfo, TextSink};
 pub use plugin::{
-    Plugin, PluginManifest, RegistryError, Tool, ToolError, ToolOutput, ToolPrompt, ToolRegistry,
+    Boundary, Plugin, PluginManifest, PluginView, Plugins, RegistryError, Tone, Tool, ToolError,
+    ToolOutput, ToolPrompt, ToolRegistry, ViewLine,
 };
 pub use queue::{AgentQueue, QueueSnapshot};
 pub use tokio_util::sync::CancellationToken;
 pub use types::{
     AgentConfig, AgentEvent, AssistantMessage, BashExecutionMessage, CompletionRequest,
-    ContentBlock, ContextUsage, DEFAULT_CONTEXT_WINDOW, Entry, EntryPayload, ImageContent, Message,
-    RetryConfig, RetryStrategy, SessionId, StopReason, StreamDelta, SystemMessage, ThinkingFormat,
-    ThinkingLevel, ThinkingSettings, ToolCall, ToolContext, ToolDefinition, ToolResultMessage,
-    TurnEndReason, TurnResult, Usage, UserMessage, new_entry_id, now_iso8601, now_unix_ms,
+    ContentBlock, ContextUsage, CustomMessage, DEFAULT_CONTEXT_WINDOW, Entry, EntryPayload,
+    ImageContent, Message, RetryConfig, RetryStrategy, SessionId, StopReason, StreamDelta,
+    SystemMessage, ThinkingFormat, ThinkingLevel, ThinkingSettings, ToolCall, ToolContext,
+    ToolDefinition, ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage, new_entry_id,
+    now_iso8601, now_unix_ms,
 };

@@ -180,6 +180,9 @@ pub(super) fn body(
             Message::BashExecution(bash) => input.push(json!({
                 "role":"user", "content":[{"type":"input_text", "text":ahx_core::bash_execution_text(bash)}]
             })),
+            Message::Custom(custom) => input.push(json!({
+                "role":"user", "content":[{"type":"input_text", "text":custom.content}]
+            })),
             Message::CompactionSummary { summary, .. } => input.push(json!({
                 "role":"user", "content":[{"type":"input_text", "text":ahx_core::compaction_summary_text(summary)}]
             })),

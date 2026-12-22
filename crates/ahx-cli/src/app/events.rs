@@ -242,6 +242,7 @@ impl App {
                     }
                 }
                 Message::System(_) => {}
+                Message::Custom(custom) => self.push_custom(&custom),
                 Message::BashExecution(bash) => {
                     let index =
                         self.push(LineKind::Bash, bash.command.clone(), bash.output.clone());

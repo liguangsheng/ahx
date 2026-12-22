@@ -147,6 +147,7 @@ fn request_message(message: &Message) -> Value {
         } => json!({
             "role":"compactionSummary", "summary":summary, "tokensBefore":tokens_before
         }),
+        Message::Custom(custom) => json!({"role":"custom", "content":custom.content}),
         Message::ToolResult(result) => json!({
             "role":"toolResult", "toolCallId":result.tool_call_id, "toolName":result.tool_name,
             "content":result.content, "details":result.details, "isError":result.is_error

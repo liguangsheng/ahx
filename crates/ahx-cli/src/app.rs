@@ -15,8 +15,8 @@ mod tree_tests;
 use crate::motion::Motion;
 use ahx_host::{
     Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage,
-    ImageContent, Message, ModelCatalog, QueueSnapshot, SessionStore, SessionSummary, StopReason,
-    ThinkingLevel, TurnEndReason,
+    ImageContent, Message, ModelCatalog, PluginView, Plugins, QueueSnapshot, SessionStore,
+    SessionSummary, StopReason, ThinkingLevel, TurnEndReason,
 };
 use ratatui_textarea::{TextArea, WrapMode};
 use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
@@ -207,6 +207,9 @@ pub(crate) struct App {
     pub(crate) model: String,
     pub(crate) workspace: PathBuf,
     pub(crate) plugins: Vec<String>,
+    plugin_source: Plugins,
+    /// 各插件的状态栏标签和面板，每次 tick 刷新。
+    pub(crate) plugin_views: Vec<PluginView>,
     /// 实际生效的提示词来源，例如 "SYSTEM.md · 项目"；空表示内置。
     pub(crate) prompt_sources: Vec<String>,
     /// /model 可选的模型；当前模型不在目录里时 current_model 为 None。
@@ -262,6 +265,8 @@ impl App {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         Self {
             agent_queue: agent.queue_handle(),
+            plugin_views: agent.plugins().views(),
+            plugin_source: agent.plugins(),
             queued_messages: QueueSnapshot::default(),
             agent: Arc::new(Mutex::new(agent)),
             event_tx,
@@ -352,6 +357,14 @@ impl App {
         {
             self.toast = None;
         }
+    }
+
+    /// 刷新插件状态；有变化时返回 true，空闲时据此重绘。
+    pub(crate) fn poll_plugins(&mut self) -> bool {
+        let views = self.plugin_source.views();
+        let changed = views != self.plugin_views;
+        self.plugin_views = views;
+        changed
     }
 
     pub(crate) fn animating(&self) -> bool {

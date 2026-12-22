@@ -341,6 +341,19 @@ pub enum Message {
         summary: String,
         tokens_before: u64,
     },
+    Custom(CustomMessage),
+}
+
+/// 插件写进会话的消息，形状同 Pi 的 custom_message；对模型表现为 user 消息。
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomMessage {
+    /// 来源标识，例如 "background-task"；不发给模型。
+    pub custom_type: String,
+    pub content: String,
+    /// false 表示只给模型看的提醒：界面不显示，压缩时也不进摘要。
+    pub display: bool,
+    /// 界面用的结构化数据；不发给模型。
+    pub details: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq)]

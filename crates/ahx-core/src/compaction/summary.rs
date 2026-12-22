@@ -13,6 +13,10 @@ pub fn serialize_conversation(messages: &[Message]) -> String {
                     crate::compaction_summary_text(summary)
                 ));
             }
+            // 隐藏的提醒不进摘要：需要延续的内容由插件在压缩后补发。
+            Message::Custom(custom) if custom.display && !custom.content.is_empty() => {
+                parts.push(format!("[User]: {}", custom.content))
+            }
             Message::User(user) if !user.content.is_empty() => {
                 parts.push(format!("[User]: {}", user.content))
             }

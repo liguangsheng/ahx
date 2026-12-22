@@ -1215,6 +1215,119 @@ fn session_rebuild_restores_turn_status_without_model_messages() {
     assert!(output.contains("1.5s"), "{output}");
 }
 
+fn plugin_view(status: Option<&str>, lines: &[(&str, ahx_host::Tone)]) -> ahx_host::PluginView {
+    ahx_host::PluginView {
+        status: status.map(str::to_owned),
+        panel: lines
+            .iter()
+            .map(|(text, tone)| ahx_host::ViewLine {
+                text: (*text).into(),
+                tone: *tone,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn plugin_panel_sits_above_the_editor_and_labels_the_status_bar() {
+    let mut app = test_support::app();
+    app.plugin_views = vec![
+        plugin_view(
+            None,
+            &[
+                ("PLAN-TITLE", ahx_host::Tone::Normal),
+                ("  ACTIVE-TASK", ahx_host::Tone::Active),
+            ],
+        ),
+        plugin_view(Some("BG 2"), &[]),
+    ];
+    let mut terminal = Terminal::new(TestBackend::new(120, 36)).unwrap();
+    terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+    let output = screen(&terminal);
+    let rows: Vec<_> = output.lines().collect();
+    let find = |needle: &str| {
+        rows.iter()
+            .position(|row| row.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} missing\n{output}"))
+    };
+    let (title, task) = (find("PLAN-TITLE"), find("ACTIVE-TASK"));
+    assert_eq!(task, title + 1);
+    // 面板下面紧接输入框的上边框，标签在最后一行。
+    assert!(rows[task + 1].contains('╭'), "{output}");
+    assert_eq!(find("BG 2"), rows.len() - 1);
+
+    let column = rows[task].find("ACTIVE-TASK").unwrap() as u16;
+    let cell = terminal.backend().buffer().cell((column, task as u16));
+    assert_eq!(cell.unwrap().fg, MINT);
+}
+
+#[test]
+fn long_plugin_panel_is_truncated_and_yields_to_the_editor() {
+    let lines: Vec<String> = (0..30).map(|index| format!("LINE-{index:02}")).collect();
+    let lines: Vec<_> = lines
+        .iter()
+        .map(|line| (line.as_str(), ahx_host::Tone::Muted))
+        .collect();
+    let mut app = test_support::app();
+    app.plugin_views = vec![plugin_view(None, &lines)];
+
+    // 36 行屏最多占 12 行，最后一行说明省略了多少。
+    let output = render(&mut app, 100, 36);
+    assert!(
+        output.contains("LINE-10") && !output.contains("LINE-11"),
+        "{output}"
+    );
+    assert!(squash(&output).contains("…还有19行"), "{output}");
+
+    // 最小的终端里输入框和状态栏仍然完整。
+    let output = render(&mut app, 40, 12);
+    assert!(output.contains('╭') && output.contains('╰'), "{output}");
+    assert!(output.lines().last().unwrap().contains("off"), "{output}");
+}
+
+#[test]
+fn plugin_messages_are_shown_live_and_after_rebuild_unless_hidden() {
+    let message = |content: &str, display| {
+        Message::Custom(ahx_host::CustomMessage {
+            custom_type: "background-task".into(),
+            content: content.into(),
+            display,
+            details: None,
+        })
+    };
+    let messages = [
+        message("VISIBLE-NOTICE", true),
+        message("HIDDEN-NOTICE", false),
+    ];
+
+    let mut live = test_support::app();
+    for message in messages.clone() {
+        live.apply_event(AgentEvent::MessageAdded { message });
+    }
+    let entries: Vec<_> = messages
+        .into_iter()
+        .enumerate()
+        .map(|(index, message)| Entry {
+            id: format!("entry-{index}"),
+            parent_id: (index > 0).then(|| format!("entry-{}", index - 1)),
+            timestamp: "2026-06-01T12:00:00.000Z".into(),
+            timestamp_ms: 0,
+            payload: EntryPayload::Message(message),
+        })
+        .collect();
+    let mut rebuilt = test_support::app();
+    rebuilt.rebuild_session_lines(&entries);
+
+    for app in [&mut live, &mut rebuilt] {
+        let output = render(app, 100, 24);
+        assert!(
+            output.contains("background-task") && output.contains("VISIBLE-NOTICE"),
+            "{output}"
+        );
+        assert!(!output.contains("HIDDEN-NOTICE"), "{output}");
+    }
+}
+
 #[test]
 fn session_rebuild_restores_the_compaction_failure() {
     let mut app = test_support::app();

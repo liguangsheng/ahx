@@ -362,6 +362,7 @@ pub(crate) fn entry_text(entry: &Entry) -> String {
         }
         EntryPayload::Message(ahx_core::Message::BashExecution(message)) => message.command.clone(),
         EntryPayload::Message(ahx_core::Message::System(_)) => "System prompt".into(),
+        EntryPayload::Message(ahx_core::Message::Custom(custom)) => custom.content.clone(),
         EntryPayload::Message(ahx_core::Message::CompactionSummary { summary, .. }) => {
             summary.clone()
         }

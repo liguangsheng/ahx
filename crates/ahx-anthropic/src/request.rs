@@ -63,7 +63,18 @@ pub(crate) fn body(config: &AnthropicConfig, request: CompletionRequest<'_>) -> 
                 messages.push(json!({"role":"user", "content":content}));
                 continue;
             }
-            _ => {}
+            // 以下三种在投影阶段已转成 user 文本，这里只是兜底。
+            Message::BashExecution(bash) => messages.push(json!({
+                "role":"user", "content":ahx_core::bash_execution_text(bash)
+            })),
+            Message::CompactionSummary { summary, .. } => messages.push(json!({
+                "role":"user", "content":ahx_core::compaction_summary_text(summary)
+            })),
+            Message::Custom(custom) => {
+                messages.push(json!({"role":"user", "content":custom.content}));
+            }
+            // 空文本不发送；系统提示词走请求的 system 字段。
+            Message::User(_) | Message::System(_) => {}
         }
         index += 1;
     }

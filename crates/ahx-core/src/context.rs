@@ -84,6 +84,7 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
         // 系统提示词占用只有在没有有效回复时才由它决定；有 usage 时会被覆盖。
         Message::System(system) => utf16_len(&system.content),
         Message::CompactionSummary { summary, .. } => utf16_len(summary),
+        Message::Custom(custom) => utf16_len(&custom.content),
     };
     chars.div_ceil(4) as u64
 }
@@ -333,7 +334,9 @@ pub fn transform_messages(
                 assistant.content = content;
                 Message::Assistant(assistant)
             }
-            Message::BashExecution(_) | Message::CompactionSummary { .. } => message.clone(),
+            Message::BashExecution(_) | Message::CompactionSummary { .. } | Message::Custom(_) => {
+                message.clone()
+            }
         })
         .collect::<Vec<_>>();
 
@@ -426,6 +429,17 @@ pub fn transform_messages(
                 );
                 output.push(Message::User(UserMessage {
                     content: compaction_summary_text(&summary),
+                }));
+            }
+            Message::Custom(custom) => {
+                close_pending_results(
+                    &mut output,
+                    &mut pending_calls,
+                    &mut result_ids,
+                    &mut held_system,
+                );
+                output.push(Message::User(UserMessage {
+                    content: custom.content,
                 }));
             }
         }

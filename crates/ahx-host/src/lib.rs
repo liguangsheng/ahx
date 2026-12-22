@@ -22,9 +22,9 @@ use trust::{Decision, TrustStore};
 
 pub use ahx_core::{
     Agent, AgentEvent, AgentQueue, AssistantMessage, BashExecutionMessage, CancellationToken,
-    ContentBlock, ContextUsage, DEFAULT_CONTEXT_WINDOW, ImageContent, Message, QueueSnapshot,
-    SessionId, StopReason, ThinkingLevel, ToolResultMessage, TurnEndReason, TurnResult, Usage,
-    async_trait,
+    ContentBlock, ContextUsage, CustomMessage, DEFAULT_CONTEXT_WINDOW, ImageContent, Message,
+    PluginView, Plugins, QueueSnapshot, SessionId, StopReason, ThinkingLevel, Tone,
+    ToolResultMessage, TurnEndReason, TurnResult, Usage, ViewLine, async_trait,
 };
 pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_header};
 pub use models::{ConnectedModel, Entry as ModelEntry, Switch as ModelSwitch};

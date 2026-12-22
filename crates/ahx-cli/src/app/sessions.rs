@@ -36,6 +36,17 @@ impl App {
             Some(serde_json::json!({"tokensBefore":tokens_before,"compaction":true}));
     }
 
+    /// 插件消息；`display` 为 false 的只给模型看。
+    pub(crate) fn push_custom(&mut self, custom: &ahx_host::CustomMessage) {
+        if custom.display {
+            self.push(
+                LineKind::System,
+                custom.custom_type.clone(),
+                custom.content.clone(),
+            );
+        }
+    }
+
     pub(crate) fn open_resume_picker(&mut self) {
         let startup = self.resume_on_start;
         self.resume_on_start = false;
@@ -310,6 +321,7 @@ impl App {
                     self.push_compaction(summary, *tokens_before);
                 }
                 EntryPayload::Message(Message::System(_)) | EntryPayload::SessionInfo { .. } => {}
+                EntryPayload::Message(Message::Custom(custom)) => self.push_custom(custom),
                 EntryPayload::ModelChange { provider, model_id }
                     if Some(entry.id.as_str()) != initial_model_change =>
                 {

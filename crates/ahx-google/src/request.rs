@@ -271,6 +271,9 @@ fn convert_messages(
             Message::BashExecution(bash) => contents.push(json!({
                 "role":"user", "parts":[{"text":ahx_core::bash_execution_text(bash)}]
             })),
+            Message::Custom(custom) => contents.push(json!({
+                "role":"user", "parts":[{"text":custom.content}]
+            })),
             Message::CompactionSummary { summary, .. } => contents.push(json!({
                 "role":"user", "parts":[{"text":ahx_core::compaction_summary_text(summary)}]
             })),

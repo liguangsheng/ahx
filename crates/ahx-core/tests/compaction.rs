@@ -1,8 +1,9 @@
 //! Pi 1.9.0 dist 由 Node 运行后生成的期望值。
 use ahx_core::{
     AssistantMessage, CompactionEntry, CompactionPreparation, CompactionSettings, ContentBlock,
-    Entry, EntryPayload, Message, StopReason, SystemMessage, ToolCall, ToolResultMessage, Usage,
-    UserMessage, prepare_compaction, project_entries, serialize_conversation, summary_prompt,
+    CustomMessage, Entry, EntryPayload, Message, StopReason, SystemMessage, ToolCall,
+    ToolResultMessage, Usage, UserMessage, prepare_compaction, project_entries,
+    serialize_conversation, summary_prompt,
 };
 use serde_json::{Value, json};
 
@@ -402,6 +403,47 @@ fn compacted_projection_matches_pi_node_fixture() {
         .map(|message| json!({"role":message["role"],"content":message["content"]}))
         .collect();
     assert_eq!(actual, expected);
+}
+
+#[test]
+fn hidden_plugin_messages_do_not_change_what_is_summarized() {
+    let run = |reminder: Option<bool>| {
+        let mut payloads = vec![
+            user("the original request"),
+            assistant(vec![call("read", json!({"path":"a"}))]),
+            tool("first result"),
+        ];
+        payloads.extend(reminder.map(|display| {
+            EntryPayload::Message(Message::Custom(CustomMessage {
+                custom_type: "todo".into(),
+                content: "reminder".into(),
+                display,
+                details: None,
+            }))
+        }));
+        payloads.push(assistant(vec![call("read", json!({"path":"b"}))]));
+        payloads.push(tool("second result"));
+        payloads.push(assistant(vec![text("latest")]));
+        let settings = CompactionSettings {
+            keep_recent_tokens: 1,
+            ..CompactionSettings::default()
+        };
+        let prepared = prepare_compaction(&chain(payloads), settings).unwrap();
+        (
+            prepared.is_split_turn,
+            serialize_conversation(&prepared.messages_to_summarize),
+            serialize_conversation(&prepared.turn_prefix_messages),
+        )
+    };
+
+    let plain = run(None);
+    assert!(plain.0 && plain.2.contains("the original request"));
+    assert_eq!(run(Some(false)), plain);
+
+    // 显示出来的插件消息（例如后台任务的通知）同 Pi，按一轮的开头处理并进入摘要。
+    let (is_split_turn, history, prefix) = run(Some(true));
+    assert!(is_split_turn && history.contains("the original request"));
+    assert!(prefix.starts_with("[User]: reminder"));
 }
 
 #[test]

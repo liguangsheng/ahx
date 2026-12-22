@@ -397,6 +397,9 @@ fn wire_messages(
             Message::BashExecution(bash) => {
                 wire.push(json!({"role":"user", "content": ahx_core::bash_execution_text(bash)}));
             }
+            Message::Custom(custom) => {
+                wire.push(json!({"role":"user", "content":custom.content}));
+            }
             // 系统提示词走请求的 system 字段，不会出现在 messages 里。
             Message::System(system) => {
                 wire.push(json!({"role":instruction_role, "content": system.content}));

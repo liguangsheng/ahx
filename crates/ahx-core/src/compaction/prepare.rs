@@ -115,17 +115,23 @@ fn is_cut_point(message: &Message) -> bool {
             | Message::Assistant(_)
             | Message::BashExecution(_)
             | Message::CompactionSummary { .. }
+            | Message::Custom(_)
     )
 }
 
 fn is_turn_start(message: &Message) -> bool {
-    matches!(
-        message,
+    match message {
         Message::User(_)
-            | Message::UserWithImages { .. }
-            | Message::BashExecution(_)
-            | Message::CompactionSummary { .. }
-    )
+        | Message::UserWithImages { .. }
+        | Message::BashExecution(_)
+        | Message::CompactionSummary { .. } => true,
+        // 隐藏的消息是插件给模型的提醒，出现在一轮中间，不是新的一轮。
+        Message::Custom(custom) => custom.display,
+        Message::System(_)
+        | Message::Assistant(_)
+        | Message::ToolResult(_)
+        | Message::ToolResultWithImages { .. } => false,
+    }
 }
 
 fn file_operations(

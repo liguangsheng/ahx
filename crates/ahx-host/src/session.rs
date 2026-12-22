@@ -503,6 +503,16 @@ pub(crate) fn entry_value(entry: &Entry) -> Value {
         "timestamp": entry.timestamp,
     });
     match &entry.payload {
+        // 同 Pi：插件消息是单独的条目类型，字段不包在 message 里。
+        EntryPayload::Message(Message::Custom(custom)) => {
+            value["type"] = json!("custom_message");
+            value["customType"] = json!(custom.custom_type);
+            value["content"] = json!(custom.content);
+            value["display"] = json!(custom.display);
+            if let Some(details) = &custom.details {
+                value["details"] = details.clone();
+            }
+        }
         EntryPayload::Message(message) => {
             value["type"] = json!("message");
             value["message"] = message_value(message, entry.timestamp_ms);
@@ -693,6 +703,7 @@ fn message_value(message: &Message, timestamp_ms: u64) -> Value {
             "role":"compactionSummary", "summary":summary, "tokensBefore":tokens_before,
             "timestamp":timestamp_ms
         }),
+        Message::Custom(_) => unreachable!("entry_value 单独写出插件消息"),
     }
 }
 
@@ -750,6 +761,18 @@ fn parse_entry(value: &Value) -> Option<Entry> {
         .unwrap_or_default();
     let payload = match value.get("type")?.as_str()? {
         "message" => EntryPayload::Message(parse_message(value.get("message")?)?),
+        "custom_message" => EntryPayload::Message(Message::Custom(ahx_core::CustomMessage {
+            custom_type: value.get("customType")?.as_str()?.to_owned(),
+            content: text_content(value.get("content")?),
+            display: value
+                .get("display")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
+            details: value
+                .get("details")
+                .filter(|details| !details.is_null())
+                .cloned(),
+        })),
         "model_change" => EntryPayload::ModelChange {
             provider: value.get("provider")?.as_str()?.to_owned(),
             model_id: value.get("modelId")?.as_str()?.to_owned(),
@@ -1157,6 +1180,35 @@ mod tests {
                 ("00000007", Some("00000005")),
             ]
         );
+    }
+
+    #[test]
+    fn plugin_messages_use_the_pi_entry_shape_and_round_trip() {
+        for details in [None, Some(json!({"exitCode":0}))] {
+            let mut original = entry(
+                "deadbeef",
+                Some("cafebabe"),
+                EntryPayload::Message(Message::Custom(ahx_core::CustomMessage {
+                    custom_type: "background-task".into(),
+                    content: "finished".into(),
+                    display: false,
+                    details: details.clone(),
+                })),
+            );
+            original.timestamp_ms = 0;
+
+            let encoded = entry_value(&original);
+            let mut expected = json!({
+                "type":"custom_message", "id":"deadbeef", "parentId":"cafebabe",
+                "timestamp":original.timestamp, "customType":"background-task",
+                "content":"finished", "display":false
+            });
+            if let Some(details) = details {
+                expected["details"] = details;
+            }
+            assert_eq!(encoded, expected);
+            assert_eq!(parse_entry(&encoded).unwrap(), original);
+        }
     }
 
     #[test]

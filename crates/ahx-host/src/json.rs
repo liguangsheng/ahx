@@ -63,6 +63,16 @@ pub fn message_value(message: &Message) -> Value {
             tool_result_value_with_images(result, images)
         }
         Message::System(system) => json!({"role": "system", "content": system.content}),
+        Message::Custom(custom) => {
+            let mut value = json!({
+                "role": "custom", "customType": custom.custom_type,
+                "content": custom.content, "display": custom.display,
+            });
+            if let Some(details) = &custom.details {
+                value["details"] = details.clone();
+            }
+            value
+        }
         Message::BashExecution(bash) => json!({
             "role": "bashExecution",
             "command": bash.command,
@@ -514,6 +524,27 @@ mod tests {
             JsonEventEncoder::default().event(&AgentEvent::MessageAdded { message: result });
         assert_eq!(event[0]["message"]["content"][1]["type"], "image");
         assert_eq!(event[0]["message"]["content"][1]["data"], "aGVsbG8=");
+    }
+
+    #[test]
+    fn plugin_messages_are_emitted_with_the_custom_role() {
+        let events = JsonEventEncoder::default().event(&AgentEvent::MessageAdded {
+            message: Message::Custom(ahx_core::CustomMessage {
+                custom_type: "todo".into(),
+                content: "plan".into(),
+                display: false,
+                details: None,
+            }),
+        });
+        let message =
+            json!({"role":"custom", "customType":"todo", "content":"plan", "display":false});
+        assert_eq!(
+            events,
+            [
+                json!({"type":"message_start", "message":message}),
+                json!({"type":"message_end", "message":message}),
+            ]
+        );
     }
 
     #[test]

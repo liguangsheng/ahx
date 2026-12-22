@@ -1,7 +1,7 @@
-use crate::types::{ImageContent, ToolContext, ToolDefinition};
+use crate::types::{CustomMessage, Entry, ImageContent, ToolContext, ToolDefinition};
 use async_trait::async_trait;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 use thiserror::Error;
 
 #[derive(Clone, Debug)]
@@ -51,6 +51,47 @@ pub trait Tool: Send + Sync {
     async fn execute(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError>;
 }
 
+/// Agent 循环里插件可以插话的位置。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Boundary {
+    /// 即将请求模型。
+    Request {
+        /// 本轮第几次请求，从 1 起；用户插话后重新计数。
+        round: usize,
+        /// 上一条回复的输出 token 数；上次请求没有得到回复时为 0。
+        output_tokens: u64,
+        /// 上次请求之后发生过压缩：此前的工具结果已被摘要取代，隐藏的插件消息已丢弃。
+        compacted: bool,
+    },
+}
+
+/// 插件给界面的状态。只描述内容和语气，布局和颜色由前端决定。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginView {
+    /// 状态栏里的短标签，例如 "后台 2"。
+    pub status: Option<String>,
+    /// 输入框上方的面板，每项一行。
+    pub panel: Vec<ViewLine>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewLine {
+    pub text: String,
+    pub tone: Tone,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tone {
+    #[default]
+    Normal,
+    Active,
+    Done,
+    Failed,
+    Muted,
+}
+
+/// 插件和它的工具共用一份内部状态。`load_branch`、`on_boundary` 在 Agent 任务上、
+/// `view` 在界面线程上同步调用，只应读写内存。
 pub trait Plugin: Send + Sync {
     fn manifest(&self) -> PluginManifest;
 
@@ -58,6 +99,47 @@ pub trait Plugin: Send + Sync {
 
     fn system_prompt(&self) -> Option<String> {
         None
+    }
+
+    /// 从活动分支重建状态：会话开始后，以及每次切换分支后调用。
+    fn load_branch(&self, _: &[Entry]) {}
+
+    /// 返回的消息写入会话，随下一次请求发给模型。
+    fn on_boundary(&self, _: &Boundary) -> Vec<CustomMessage> {
+        Vec::new()
+    }
+
+    fn view(&self) -> PluginView {
+        PluginView::default()
+    }
+}
+
+/// 已启用的插件，按注册顺序。前端持有一份克隆，Agent 忙时也能读取界面状态。
+#[derive(Clone, Default)]
+pub struct Plugins(Arc<[Arc<dyn Plugin>]>);
+
+impl From<Vec<Arc<dyn Plugin>>> for Plugins {
+    fn from(plugins: Vec<Arc<dyn Plugin>>) -> Self {
+        Self(plugins.into())
+    }
+}
+
+impl Plugins {
+    pub fn views(&self) -> Vec<PluginView> {
+        self.0.iter().map(|plugin| plugin.view()).collect()
+    }
+
+    pub(crate) fn load_branch(&self, branch: &[Entry]) {
+        for plugin in self.0.iter() {
+            plugin.load_branch(branch);
+        }
+    }
+
+    pub(crate) fn on_boundary(&self, boundary: &Boundary) -> Vec<CustomMessage> {
+        self.0
+            .iter()
+            .flat_map(|plugin| plugin.on_boundary(boundary))
+            .collect()
     }
 }
 
@@ -83,6 +165,12 @@ pub struct ToolRegistry {
     tool_prompts: BTreeMap<String, ToolPrompt>,
     manifests: Vec<PluginManifest>,
     prompts: Vec<String>,
+    plugins: Vec<Registered>,
+}
+
+struct Registered {
+    plugin: Arc<dyn Plugin>,
+    tools: Vec<String>,
 }
 
 impl ToolRegistry {
@@ -90,7 +178,7 @@ impl ToolRegistry {
         Self::default()
     }
 
-    pub fn register_plugin(&mut self, plugin: impl Plugin) -> Result<(), RegistryError> {
+    pub fn register_plugin(&mut self, plugin: impl Plugin + 'static) -> Result<(), RegistryError> {
         let manifest = plugin.manifest();
         if manifest.name.trim().is_empty() {
             return Err(RegistryError::EmptyPluginName);
@@ -122,10 +210,10 @@ impl ToolRegistry {
             definitions.push(def);
         }
 
+        let tools: Vec<String> = definitions.iter().map(|def| def.name.clone()).collect();
         self.tools.append(&mut pending);
         self.tool_prompts.append(&mut tool_prompts);
-        self.names
-            .extend(definitions.iter().map(|def| def.name.clone()));
+        self.names.extend(tools.iter().cloned());
         self.definitions.extend(definitions);
         if let Some(prompt) = plugin
             .system_prompt()
@@ -134,6 +222,10 @@ impl ToolRegistry {
             self.prompts.push(prompt);
         }
         self.manifests.push(manifest);
+        self.plugins.push(Registered {
+            plugin: Arc::new(plugin),
+            tools,
+        });
         Ok(())
     }
 
@@ -171,6 +263,18 @@ impl ToolRegistry {
     /// 选中的工具定义，按注册顺序；这就是发给模型的工具列表。
     pub fn definitions(&self) -> &[ToolDefinition] {
         &self.definitions
+    }
+
+    /// 启用的插件：至少有一个工具被选中，或者本来就不提供工具。
+    pub(crate) fn active_plugins(&self) -> Plugins {
+        self.plugins
+            .iter()
+            .filter(|item| {
+                item.tools.is_empty() || item.tools.iter().any(|name| self.tools.contains_key(name))
+            })
+            .map(|item| Arc::clone(&item.plugin))
+            .collect::<Vec<_>>()
+            .into()
     }
 
     pub fn manifests(&self) -> &[PluginManifest] {

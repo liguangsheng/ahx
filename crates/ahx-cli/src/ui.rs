@@ -8,10 +8,11 @@ mod theme;
 pub(crate) mod trust;
 
 use crate::app::App;
+use ahx_host::Tone;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::Style,
+    style::{Color, Style},
     text::{Line, Span},
     widgets::{Block, Paragraph},
 };
@@ -48,13 +49,20 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
             .saturating_add(1)
             .min(usize::from(screen.height / 3)) as u16
     };
-    let available_completion_height = screen.height.saturating_sub(
+    let available = screen.height.saturating_sub(
         input_height.saturating_add(queue_height).saturating_add(3), // 对话区至少一行、间隔一行、底部状态一行。
     );
-    let completion_height = complete::height(app, available_completion_height);
-    let [chat, _, queued, input, completion, status] = Layout::vertical([
+    let completion_height = complete::height(app, available);
+    // 插件面板最多占三分之一屏；空间不够时让给补全菜单。
+    let panel_lines: usize = app.plugin_views.iter().map(|view| view.panel.len()).sum();
+    let panel_height = panel_lines
+        .min(usize::from(screen.height / 3))
+        .min(usize::from(available.saturating_sub(completion_height)))
+        as u16;
+    let [chat, _, plugins, queued, input, completion, status] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(1),
+        Constraint::Length(panel_height),
         Constraint::Length(queue_height),
         Constraint::Length(input_height),
         Constraint::Length(completion_height),
@@ -62,6 +70,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     ])
     .areas(column);
     conversation::draw(frame, chat, app);
+    plugin_panel(frame, plugins, app);
     queued_messages(frame, queued, app);
     composer(frame, input, app);
     complete::draw(frame, input, completion, app);
@@ -79,6 +88,45 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         panels::thinking(frame, app);
     }
     models::draw(frame, app);
+}
+
+fn plugin_panel(frame: &mut Frame, area: Rect, app: &App) {
+    if area.height == 0 {
+        return;
+    }
+    let all: Vec<_> = app
+        .plugin_views
+        .iter()
+        .flat_map(|view| &view.panel)
+        .collect();
+    let room = usize::from(area.height);
+    // 放不下时最后一行说明省略了多少。
+    let shown = if all.len() > room {
+        room - 1
+    } else {
+        all.len()
+    };
+    let mut lines: Vec<_> = all[..shown]
+        .iter()
+        .map(|line| Line::styled(fit(&line.text, area.width), style(tone_color(line.tone))))
+        .collect();
+    if shown < all.len() {
+        lines.push(Line::styled(
+            format!("… 还有 {} 行", all.len() - shown),
+            style(DIM),
+        ));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn tone_color(tone: Tone) -> Color {
+    match tone {
+        Tone::Normal => TEXT,
+        Tone::Active => MINT,
+        Tone::Done => DIM,
+        Tone::Failed => RED,
+        Tone::Muted => MUTED,
+    }
 }
 
 fn queued_messages(frame: &mut Frame, area: Rect, app: &App) {
@@ -114,7 +162,7 @@ fn queued_messages(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-/// 输入框下方始终显示工作区路径、上下文用量，以及模型和 thinking 档位。
+/// 输入框下方始终显示工作区路径、上下文用量、模型和 thinking 档位，最后是插件的标签。
 fn status_bar(frame: &mut Frame, area: Rect, app: &App) {
     let (meter, meter_color) = if app.context_usage.unknown {
         (
@@ -131,10 +179,17 @@ fn status_bar(frame: &mut Frame, area: Rect, app: &App) {
         )
     };
     let thinking = app.thinking_level.to_string();
+    let plugins: String = app
+        .plugin_views
+        .iter()
+        .filter_map(|view| view.status.as_deref())
+        .map(|status| format!(" · {}", clean(status)))
+        .collect();
     let fixed_width = UnicodeWidthStr::width(meter.as_str()) as u16
         + 3 // meter 后间隔
         + 3 // thinking 前的分隔符
-        + UnicodeWidthStr::width(thinking.as_str()) as u16;
+        + UnicodeWidthStr::width(thinking.as_str()) as u16
+        + UnicodeWidthStr::width(plugins.as_str()) as u16;
     let path_text = status_path(&app.workspace);
     let path_limit = area
         .width
@@ -158,6 +213,7 @@ fn status_bar(frame: &mut Frame, area: Rect, app: &App) {
         Span::styled(fit(&app.model, model_width), style(MUTED)),
         Span::raw(" · "),
         Span::styled(thinking, style(DIM)),
+        Span::styled(plugins, style(AMBER)),
     ]);
     frame.render_widget(Paragraph::new(Line::from(right)), area);
 }

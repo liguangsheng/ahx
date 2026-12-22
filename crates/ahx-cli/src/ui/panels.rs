@@ -237,6 +237,9 @@ fn tree_entry_label(entry: &ahx_core::Entry) -> (String, ratatui::style::Color) 
         }
         EntryPayload::Message(Message::BashExecution(_)) => ("[bash]: ".into(), DIM),
         EntryPayload::Message(Message::System(_)) => ("[system]: ".into(), DIM),
+        EntryPayload::Message(Message::Custom(custom)) => {
+            (format!("[{}]: ", custom.custom_type), LILAC)
+        }
         EntryPayload::Message(Message::CompactionSummary { .. }) | EntryPayload::Compaction(_) => {
             ("[compaction]: ".into(), LILAC)
         }

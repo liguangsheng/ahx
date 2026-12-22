@@ -284,7 +284,7 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 界面使用 `ratatui` + `ratatui-textarea`，深色风格，不依赖 Nerd Font。顶部不设标题栏；会话流占主要区域，输入框固定在底部，补全菜单出现在输入框下方。
 
 - **会话流**：用户与助手消息都按 Markdown 渲染，不显示重复的 `YOU` / `AHX` 前缀；消息与工具块之间留一行间隔。左侧色条区分用户、助手、thinking、工具和错误。thinking 默认可见并以斜体显示，`Ctrl-T` 隐藏时保留 `Thinking...` 占位。工具调用显示名称、关键参数、状态和耗时；结果按工具类型提供紧凑预览（read 默认折叠结果、write 展示最多 10 行内容、bash 显示末尾 5 行、grep/find/ls 显示前 15/20 行、edit 显示 diff 预览），`Ctrl-O` 展开或收起调用参数与完整结果。工具进度随事件更新。
-- **输入框与状态**：输入框上边框左侧显示运行 spinner 和耗时（留两个空格；小于一分钟精确到 0.1 秒，之后按 d/h/m/s）；下方状态栏左对齐显示工作区路径、上下文窗口用量、模型和 thinking 档位；每轮结束后在会话流中追加一条状态记录，包含结局、本地结束时间、持续时间、token 用量和轮数。状态记录只用于界面展示，不进入模型请求上下文。`↑` / `↓` 浏览输入历史并恢复草稿。以 `!` 开头的输入直接在当前 shell 执行，`!!` 执行但不进上下文；执行期间按 Esc 取消。忙时 Enter 排队为 steering，Tab 或 Alt+Enter 排队为 follow-up，空闲时 Tab 用于补全。队列显示在输入框上方，Alt+Up 取回排队文本；Esc 取消当前运行并把未送达文本放回输入框。忙时 `!` 命令仍等本轮结束后再写入日志。
+- **输入框与状态**：输入框上边框左侧显示运行 spinner 和耗时（留两个空格；小于一分钟精确到 0.1 秒，之后按 d/h/m/s）；下方状态栏左对齐显示工作区路径、上下文窗口用量、模型和 thinking 档位，以及插件的标签；插件面板显示在输入框上方，最多占三分之一屏；每轮结束后在会话流中追加一条状态记录，包含结局、本地结束时间、持续时间、token 用量和轮数。状态记录只用于界面展示，不进入模型请求上下文。`↑` / `↓` 浏览输入历史并恢复草稿。以 `!` 开头的输入直接在当前 shell 执行，`!!` 执行但不进上下文；执行期间按 Esc 取消。忙时 Enter 排队为 steering，Tab 或 Alt+Enter 排队为 follow-up，空闲时 Tab 用于补全。队列显示在输入框上方，Alt+Up 取回排队文本；Esc 取消当前运行并把未送达文本放回输入框。忙时 `!` 命令仍等本轮结束后再写入日志。
 
 启动页显示 logo、工作区路径和生效的提示词来源。输入 `/` 弹出命令补全菜单，`F1` 打开快捷键表；插件列表用 `/plugins` 查看。
 
@@ -367,7 +367,7 @@ ahx --mode json "检查工具调用" > events.jsonl
 默认会话按工作目录存放在 `~/.ahx/sessions/--<cwd 编码>--/<时间>_<id>.jsonl`，目录编码与 Pi 一致：cwd 去掉开头分隔符，`/`、`\`、`:` 换成 `-`，两侧加 `--`。会话开始时先只在内存中记录 header 和初始化条目，首次用户或 assistant 消息到来时才创建目录与文件；空启动后退出不会留下空会话。
 
 - 首行 header 形如 `{"type":"session","version":3,"id":"…","timestamp":"…","cwd":"…"}`；之后每个条目一行，带 8 位十六进制 `id`、`parentId` 和 ISO 8601 `timestamp`，连成一条链。文件名由 header 时间戳（`:`、`.` 换成 `-`）和会话 id 组成。
-- 条目类型：`message`（user、assistant、toolResult、bashExecution，以及会话开始时记录系统提示词的 system 消息）、`model_change`、`thinking_level_change`、`compaction`、`context_edit`、`compaction_failure`（压缩失败的原因，不进入模型上下文）。
+- 条目类型：`message`（user、assistant、toolResult、bashExecution，以及会话开始时记录系统提示词的 system 消息）、`model_change`、`thinking_level_change`、`compaction`、`context_edit`、`custom_message`（插件写入的消息，字段同 Pi；`display` 为 `false` 的只给模型看，界面不显示，压缩时也不进摘要）、`compaction_failure`（压缩失败的原因，不进入模型上下文）。
 - 每条写完立即刷盘；进程被 kill -9 后，已写出的行仍可逐行解析。
 - 不认识的条目（例如由更新的版本写入）会跳过，其前后的历史照常接续。
 - 打印、JSON、全屏三种模式默认都落盘；`--no-session` 只留在内存，`--session-dir <DIR>` 改存放位置。运行 `ahx -c`（等同 `--continue`）继续当前工作目录最近的会话；全屏交互下 `ahx -r` 打开会话选择器，`--session <PATH|ID>` 指定会话。JSON 模式的首条 `session` 记录与文件 header 是同一个对象。
@@ -423,6 +423,16 @@ impl Plugin for MyPlugin {
 // host startup:
 registry.register_plugin(MyPlugin)?;
 ```
+
+插件还可以实现下面几个方法，都有默认实现。插件至少有一个工具被选中时才启用，未启用的不会被调用：
+
+| 方法 | 何时调用 | 用途 |
+| --- | --- | --- |
+| `load_branch(&[Entry])` | 会话开始后，以及每次 `/tree` 切换分支后 | 从活动分支重建状态。把状态放进工具结果的 `details`，切换、续接和分叉后都能恢复 |
+| `on_boundary(&Boundary)` | 每次请求模型之前 | 返回的消息写入会话，排在用户的话之前，随这次请求发出 |
+| `view()` | 界面每次刷新 | 状态栏标签和输入框上方的面板；只给内容和语气，颜色由前端决定 |
+
+这几个方法同步调用，只应读写内存；插件和它的工具通过 `Arc` 共用状态。插件消息对模型是一条 user 消息。
 
 插件边界是静态 Rust ABI：后续扩展直接增加 workspace member crate，并在宿主显式注册。没有运行时扫描、`libloading`、脚本执行或隐式权限提升。
 

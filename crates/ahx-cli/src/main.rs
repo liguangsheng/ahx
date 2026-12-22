@@ -583,6 +583,7 @@ async fn run_loop(
                 let was_animating = app.animating();
                 let had_toast = app.toast.is_some();
                 app.tick();
+                dirty |= app.poll_plugins();
                 dirty |= app.poll_bash().await;
                 dirty |= app.reap_task().await;
                 dirty |= app.start_next_initial_prompt();
