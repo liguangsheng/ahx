@@ -1,7 +1,7 @@
 //! 模型目录：settings 里的模型别名列成可切换的条目，并负责建立连接。
 
 use crate::{
-    config::{Config, Overrides, Settings},
+    config::{Config, Cost, Overrides, Settings},
     fuzzy,
 };
 use ahx_anthropic::{Anthropic, AnthropicConfig};
@@ -26,6 +26,7 @@ pub struct Entry {
     pub api: String,
     /// 不能切换的原因：协议没有 adapter，或配置无法解析。
     pub problem: Option<String>,
+    cost: Option<Cost>,
     search: String,
 }
 
@@ -307,6 +308,12 @@ impl Catalog {
             .position(|entry| entry.provider == provider && entry.model == model)
     }
 
+    /// 一次请求的费用（美元）；模型没有配置 `cost` 时返回 None。
+    pub fn price(&self, provider: &str, model: &str, usage: &ahx_core::Usage) -> Option<f64> {
+        let entry = &self.entries[self.position(provider, model)?];
+        entry.cost.as_ref().map(|cost| cost.of(usage))
+    }
+
     /// 精确引用，同 Pi：别名、provider/模型 ID，或唯一的模型 ID；不区分大小写。
     pub fn exact(&self, term: &str) -> Option<usize> {
         let term = term.trim();
@@ -436,6 +443,7 @@ fn entry(
             provider: config.provider,
             provider_name: config.provider_name,
             api: config.api,
+            cost: config.cost,
         },
         Err(error) => Entry {
             alias: alias.clone(),
@@ -447,6 +455,7 @@ fn entry(
             provider_name: String::new(),
             api: String::new(),
             problem: Some(format!("{error:#}")),
+            cost: None,
             search: model_ref.to_owned(),
         },
     }
@@ -669,6 +678,59 @@ mod tests {
         let selected = catalog.connect(2).unwrap();
         assert_eq!(selected.model.provider(), Some("second"));
         assert_eq!(selected.model.model_id(), Some("second-coder"));
+    }
+
+    #[test]
+    fn prices_a_request_when_the_model_has_costs() {
+        let catalog = Catalog::new(
+            serde_json::from_str(
+                r#"{
+    "providers": {
+        "main": {
+            "models": {
+                "priced": {
+                    "model": "priced-id",
+                    "cost": {"input": 3, "output": 15, "cacheRead": 0.3, "cacheWrite": 3.75}
+                },
+                "tiered": {
+                    "model": "tiered-id",
+                    "cost": {
+                        "input": 8, "output": 40, "cacheRead": 0.4, "cacheWrite": 10,
+                        "tiers": [{"inputTokensAbove": 272000, "input": 16, "output": 60, "cacheRead": 0.8, "cacheWrite": 20}]
+                    }
+                },
+                "free": {"model": "free-id"}
+            }
+        }
+    }
+}"#,
+            )
+            .unwrap(),
+            Tuning::default(),
+        );
+        let usage = ahx_core::Usage {
+            input: 1_000_000,
+            output: 100_000,
+            cache_read: 2_000_000,
+            cache_write: 0,
+            total_tokens: 3_100_000,
+        };
+        let price = catalog.price("main", "priced-id", &usage).unwrap();
+        assert!((price - 5.1).abs() < 1e-9, "{price}");
+        // 缓存命中的也算输入长度；刚好到门槛时还按原价。
+        for (cache_read, expected) in [(262_000, 0.5848), (262_001, 0.9696)] {
+            let usage = ahx_core::Usage {
+                input: 10_000,
+                output: 10_000,
+                cache_read,
+                cache_write: 0,
+                total_tokens: 0,
+            };
+            let price = catalog.price("main", "tiered-id", &usage).unwrap();
+            assert!((price - expected).abs() < 1e-4, "{cache_read}: {price}");
+        }
+        assert_eq!(catalog.price("main", "free-id", &usage), None);
+        assert_eq!(catalog.price("main", "nosuch", &usage), None);
     }
 
     #[test]

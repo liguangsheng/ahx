@@ -221,6 +221,26 @@ impl SessionStore {
             .unwrap_or_else(|| default_dir(&self.home, &self.cwd))
     }
 
+    /// 以后重新打开这个会话要加的参数，例如 `--session 01a29c68-…`；还没写进文件的会话没有。
+    pub fn resume_arguments(&self, path: &Path) -> Option<Vec<String>> {
+        if !path.is_file() {
+            return None;
+        }
+        let mut arguments = Vec::new();
+        if let Some(directory) = &self.custom_dir {
+            arguments.extend(["--session-dir".into(), directory.display().to_string()]);
+        }
+        // 编号只在会话目录里找，别处的文件要写路径。
+        let id = path
+            .file_stem()
+            .and_then(|name| name.to_str()?.rsplit_once('_'))
+            .filter(|_| path.parent() == Some(self.current_dir().as_path()))
+            .map(|(_, id)| id.to_owned());
+        let session = id.unwrap_or_else(|| path.display().to_string());
+        arguments.extend(["--session".into(), session]);
+        Some(arguments)
+    }
+
     pub fn list_current(&self) -> Vec<SessionSummary> {
         list_dir(&self.current_dir(), Some(&self.cwd))
     }
@@ -1233,6 +1253,33 @@ mod tests {
             assert_eq!(encoded["reason"], reason.as_str());
             assert_eq!(parse_entry(&encoded).unwrap(), original);
         }
+    }
+
+    #[test]
+    fn resume_arguments_reopen_the_same_session() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(root.path(), "/work", None);
+        let (header, writer) = store.create().unwrap();
+        assert_eq!(store.resume_arguments(writer.path()), None, "还没有对话");
+
+        fs::create_dir_all(store.current_dir()).unwrap();
+        fs::write(writer.path(), "").unwrap();
+        let id = header["id"].as_str().unwrap();
+        assert_eq!(
+            store.resume_arguments(writer.path()).unwrap(),
+            ["--session", id]
+        );
+
+        let other = SessionStore::new(root.path(), "/other", Some(root.path().join("mine")));
+        assert_eq!(
+            other.resume_arguments(writer.path()).unwrap(),
+            [
+                "--session-dir".to_owned(),
+                root.path().join("mine").display().to_string(),
+                "--session".to_owned(),
+                writer.path().display().to_string(),
+            ]
+        );
     }
 
     #[test]

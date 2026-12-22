@@ -1,0 +1,2321 @@
+{
+ "rust": {
+  "code": "use std::{fs, io};\n\n/// 文档\n#[derive(Debug, Clone)]\npub(crate) struct Config<'a> {\n    pub name: &'a str,\n    retries: u32,\n}\n\nimpl Config<'_> {\n    pub async fn parse(&mut self, text: &str) -> Result<Self, io::Error> {\n        // 注释\n        let mut count = 0x1f + 3.5;\n        let path = \"a\\n{x}\";\n        if text.len() > MAX && true {\n            return Err(io::Error::other(format!(\"bad {count}\")));\n        }\n        Ok(Self { name: text, retries: count as u32 })\n    }\n}\n",
+  "lines": [
+   [
+    [
+     "use",
+     "syntaxKeyword"
+    ],
+    [
+     " std::{fs, io};",
+     "text"
+    ]
+   ],
+   [],
+   [
+    [
+     "/// 文档",
+     "syntaxComment"
+    ]
+   ],
+   [
+    [
+     "#[derive(Debug, Clone)]",
+     "muted"
+    ]
+   ],
+   [
+    [
+     "pub",
+     "syntaxKeyword"
+    ],
+    [
+     "(",
+     "text"
+    ],
+    [
+     "crate",
+     "syntaxKeyword"
+    ],
+    [
+     ") ",
+     "text"
+    ],
+    [
+     "struct",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "syntaxType"
+    ],
+    [
+     "Config",
+     "syntaxFunction"
+    ],
+    [
+     "<'a> {",
+     "text"
+    ]
+   ],
+   [
+    [
+     "    ",
+     "text"
+    ],
+    [
+     "pub",
+     "syntaxKeyword"
+    ],
+    [
+     " name: &'a ",
+     "text"
+    ],
+    [
+     "str",
+     "syntaxType"
+    ],
+    [
+     ",",
+     "text"
+    ]
+   ],
+   [
+    [
+     "    retries: ",
+     "text"
+    ],
+    [
+     "u32",
+     "syntaxType"
+    ],
+    [
+     ",",
+     "text"
+    ]
+   ],
+   [
+    [
+     "}",
+     "text"
+    ]
+   ],
+   [],
+   [
+    [
+     "impl",
+     "syntaxKeyword"
+    ],
+    [
+     " Config<'_> {",
+     "text"
+    ]
+   ],
+   [
+    [
+     "    ",
+     "text"
+    ],
+    [
+     "pub",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "async",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "fn",
+     "syntaxKeyword"
+    ],
+    [
+     " parse",
+     "syntaxFunction"
+    ],
+    [
+     "(&",
+     "text"
+    ],
+    [
+     "mut",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "self",
+     "syntaxKeyword"
+    ],
+    [
+     ", text: &",
+     "text"
+    ],
+    [
+     "str",
+     "syntaxType"
+    ],
+    [
+     ") -> ",
+     "text"
+    ],
+    [
+     "Result",
+     "syntaxType"
+    ],
+    [
+     "<",
+     "text"
+    ],
+    [
+     "Self",
+     "syntaxKeyword"
+    ],
+    [
+     ", io::Error> {",
+     "text"
+    ]
+   ],
+   [
+    [
+     "        ",
+     "text"
+    ],
+    [
+     "// 注释",
+     "syntaxComment"
+    ]
+   ],
+   [
+    [
+     "        ",
+     "text"
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "mut",
+     "syntaxKeyword"
+    ],
+    [
+     " count = ",
+     "text"
+    ],
+    [
+     "0x1f",
+     "syntaxNumber"
+    ],
+    [
+     " + ",
+     "text"
+    ],
+    [
+     "3.5",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "        ",
+     "text"
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " path = ",
+     "text"
+    ],
+    [
+     "\"a\\n{x}\"",
+     "syntaxString"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "        ",
+     "text"
+    ],
+    [
+     "if",
+     "syntaxKeyword"
+    ],
+    [
+     " text.len() > MAX && ",
+     "text"
+    ],
+    [
+     "true",
+     "syntaxNumber"
+    ],
+    [
+     " {",
+     "text"
+    ]
+   ],
+   [
+    [
+     "            ",
+     "text"
+    ],
+    [
+     "return",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "Err",
+     "syntaxNumber"
+    ],
+    [
+     "(io::Error::other(",
+     "text"
+    ],
+    [
+     "format!",
+     "syntaxType"
+    ],
+    [
+     "(",
+     "text"
+    ],
+    [
+     "\"bad {count}\"",
+     "syntaxString"
+    ],
+    [
+     ")));",
+     "text"
+    ]
+   ],
+   [
+    [
+     "        }",
+     "text"
+    ]
+   ],
+   [
+    [
+     "        ",
+     "text"
+    ],
+    [
+     "Ok",
+     "syntaxNumber"
+    ],
+    [
+     "(",
+     "text"
+    ],
+    [
+     "Self",
+     "syntaxKeyword"
+    ],
+    [
+     " { name: text, retries: count ",
+     "text"
+    ],
+    [
+     "as",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "u32",
+     "syntaxType"
+    ],
+    [
+     " })",
+     "text"
+    ]
+   ],
+   [
+    [
+     "    }",
+     "text"
+    ]
+   ],
+   [
+    [
+     "}",
+     "text"
+    ]
+   ],
+   []
+  ]
+ },
+ "typescript": {
+  "code": "import { readFile } from \"node:fs\";\n\nexport interface Options<T> {\n  name?: string;\n  retries: number;\n}\n\n/** doc */\nexport async function load(path: string, opts: Options<number> = {}): Promise<void> {\n  const text = await readFile(path, \"utf-8\"); // read\n  const re = /a+b/gi;\n  if (text === null || !opts.name) throw new Error(`bad ${path}`);\n  return items.map((x) => x.id + 1);\n}\n\nclass Foo extends Bar {\n  private x = undefined;\n  constructor() { super(); this.x = true; }\n}\n",
+  "lines": [
+   [
+    [
+     "import",
+     "syntaxKeyword"
+    ],
+    [
+     " { readFile } ",
+     "text"
+    ],
+    [
+     "from",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "\"node:fs\"",
+     "syntaxString"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [],
+   [
+    [
+     "export",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "interface",
+     "syntaxKeyword"
+    ],
+    [
+     " Options<T> {",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  name?: ",
+     "text"
+    ],
+    [
+     "string",
+     "syntaxType"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  retries: ",
+     "text"
+    ],
+    [
+     "number",
+     "syntaxType"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "}",
+     "text"
+    ]
+   ],
+   [],
+   [
+    [
+     "/** doc */",
+     "syntaxComment"
+    ]
+   ],
+   [
+    [
+     "export",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "async",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "function",
+     "syntaxKeyword"
+    ],
+    [
+     " load(",
+     "syntaxFunction"
+    ],
+    [
+     "path: ",
+     "syntaxVariable"
+    ],
+    [
+     "string",
+     "syntaxType"
+    ],
+    [
+     ", opts: Options<",
+     "syntaxVariable"
+    ],
+    [
+     "number",
+     "syntaxType"
+    ],
+    [
+     "> = {}",
+     "syntaxVariable"
+    ],
+    [
+     "): Promise<void> ",
+     "syntaxFunction"
+    ],
+    [
+     "{",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "const",
+     "syntaxKeyword"
+    ],
+    [
+     " text = ",
+     "text"
+    ],
+    [
+     "await",
+     "syntaxKeyword"
+    ],
+    [
+     " readFile(path, ",
+     "text"
+    ],
+    [
+     "\"utf-8\"",
+     "syntaxString"
+    ],
+    [
+     "); ",
+     "text"
+    ],
+    [
+     "// read",
+     "syntaxComment"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "const",
+     "syntaxKeyword"
+    ],
+    [
+     " re = ",
+     "text"
+    ],
+    [
+     "/a+b/gi",
+     "syntaxString"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "if",
+     "syntaxKeyword"
+    ],
+    [
+     " (text === ",
+     "text"
+    ],
+    [
+     "null",
+     "syntaxNumber"
+    ],
+    [
+     " || !opts.name) ",
+     "text"
+    ],
+    [
+     "throw",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "new",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "Error",
+     "syntaxType"
+    ],
+    [
+     "(",
+     "text"
+    ],
+    [
+     "`bad ",
+     "syntaxString"
+    ],
+    [
+     "${path}",
+     "text"
+    ],
+    [
+     "`",
+     "syntaxString"
+    ],
+    [
+     ");",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "return",
+     "syntaxKeyword"
+    ],
+    [
+     " items.map(",
+     "text"
+    ],
+    [
+     "(",
+     "syntaxFunction"
+    ],
+    [
+     "x",
+     "syntaxVariable"
+    ],
+    [
+     ") =>",
+     "syntaxFunction"
+    ],
+    [
+     " x.id + ",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ],
+    [
+     ");",
+     "text"
+    ]
+   ],
+   [
+    [
+     "}",
+     "text"
+    ]
+   ],
+   [],
+   [
+    [
+     "class",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "syntaxType"
+    ],
+    [
+     "Foo",
+     "syntaxFunction"
+    ],
+    [
+     " ",
+     "syntaxType"
+    ],
+    [
+     "extends",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "syntaxType"
+    ],
+    [
+     "Bar",
+     "syntaxFunction"
+    ],
+    [
+     " ",
+     "syntaxType"
+    ],
+    [
+     "{",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "private",
+     "syntaxKeyword"
+    ],
+    [
+     " x = ",
+     "text"
+    ],
+    [
+     "undefined",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "constructor()",
+     "syntaxFunction"
+    ],
+    [
+     " { ",
+     "text"
+    ],
+    [
+     "super",
+     "syntaxType"
+    ],
+    [
+     "(); ",
+     "text"
+    ],
+    [
+     "this",
+     "syntaxType"
+    ],
+    [
+     ".x = ",
+     "text"
+    ],
+    [
+     "true",
+     "syntaxNumber"
+    ],
+    [
+     "; }",
+     "text"
+    ]
+   ],
+   [
+    [
+     "}",
+     "text"
+    ]
+   ],
+   []
+  ]
+ },
+ "python": {
+  "code": "import os\nfrom typing import List\n\n@decorator\nclass Foo(Base):\n    \"\"\"doc\"\"\"\n    def run(self, x: int = 3, *args) -> List[str]:\n        # note\n        value = f\"a {x}\"\n        if x is None and not self.ok:\n            raise ValueError(\"bad\")\n        return [str(i) for i in range(10)]\n\nprint(len(\"abc\"), True)\n",
+  "lines": [
+   [
+    [
+     "import",
+     "syntaxKeyword"
+    ],
+    [
+     " os",
+     "text"
+    ]
+   ],
+   [
+    [
+     "from",
+     "syntaxKeyword"
+    ],
+    [
+     " typing ",
+     "text"
+    ],
+    [
+     "import",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "List",
+     "syntaxType"
+    ]
+   ],
+   [],
+   [
+    [
+     "@decorator",
+     "muted"
+    ]
+   ],
+   [
+    [
+     "class",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "syntaxType"
+    ],
+    [
+     "Foo",
+     "syntaxFunction"
+    ],
+    [
+     "(",
+     "syntaxType"
+    ],
+    [
+     "Base",
+     "syntaxVariable"
+    ],
+    [
+     "):",
+     "syntaxType"
+    ]
+   ],
+   [
+    [
+     "    ",
+     "text"
+    ],
+    [
+     "\"\"\"doc\"\"\"",
+     "syntaxString"
+    ]
+   ],
+   [
+    [
+     "    ",
+     "text"
+    ],
+    [
+     "def",
+     "syntaxKeyword"
+    ],
+    [
+     " run(",
+     "syntaxFunction"
+    ],
+    [
+     "self, x: ",
+     "syntaxVariable"
+    ],
+    [
+     "int",
+     "syntaxType"
+    ],
+    [
+     " = ",
+     "syntaxVariable"
+    ],
+    [
+     "3",
+     "syntaxNumber"
+    ],
+    [
+     ", *args",
+     "syntaxVariable"
+    ],
+    [
+     ") -> ",
+     "syntaxFunction"
+    ],
+    [
+     "List",
+     "syntaxType"
+    ],
+    [
+     "[",
+     "syntaxFunction"
+    ],
+    [
+     "str",
+     "syntaxType"
+    ],
+    [
+     "]:",
+     "syntaxFunction"
+    ]
+   ],
+   [
+    [
+     "        ",
+     "text"
+    ],
+    [
+     "# note",
+     "syntaxComment"
+    ]
+   ],
+   [
+    [
+     "        value = ",
+     "text"
+    ],
+    [
+     "f\"a ",
+     "syntaxString"
+    ],
+    [
+     "{x}",
+     "text"
+    ],
+    [
+     "\"",
+     "syntaxString"
+    ]
+   ],
+   [
+    [
+     "        ",
+     "text"
+    ],
+    [
+     "if",
+     "syntaxKeyword"
+    ],
+    [
+     " x ",
+     "text"
+    ],
+    [
+     "is",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "None",
+     "syntaxNumber"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "and",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "not",
+     "syntaxKeyword"
+    ],
+    [
+     " self.ok:",
+     "text"
+    ]
+   ],
+   [
+    [
+     "            ",
+     "text"
+    ],
+    [
+     "raise",
+     "syntaxKeyword"
+    ],
+    [
+     " ValueError(",
+     "text"
+    ],
+    [
+     "\"bad\"",
+     "syntaxString"
+    ],
+    [
+     ")",
+     "text"
+    ]
+   ],
+   [
+    [
+     "        ",
+     "text"
+    ],
+    [
+     "return",
+     "syntaxKeyword"
+    ],
+    [
+     " [",
+     "text"
+    ],
+    [
+     "str",
+     "syntaxType"
+    ],
+    [
+     "(i) ",
+     "text"
+    ],
+    [
+     "for",
+     "syntaxKeyword"
+    ],
+    [
+     " i ",
+     "text"
+    ],
+    [
+     "in",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "range",
+     "syntaxType"
+    ],
+    [
+     "(",
+     "text"
+    ],
+    [
+     "10",
+     "syntaxNumber"
+    ],
+    [
+     ")]",
+     "text"
+    ]
+   ],
+   [],
+   [
+    [
+     "print",
+     "syntaxType"
+    ],
+    [
+     "(",
+     "text"
+    ],
+    [
+     "len",
+     "syntaxType"
+    ],
+    [
+     "(",
+     "text"
+    ],
+    [
+     "\"abc\"",
+     "syntaxString"
+    ],
+    [
+     "), ",
+     "text"
+    ],
+    [
+     "True",
+     "syntaxNumber"
+    ],
+    [
+     ")",
+     "text"
+    ]
+   ],
+   []
+  ]
+ },
+ "bash": {
+  "code": "#!/bin/bash\nset -euo pipefail\n# note\nfor f in *.rs; do\n  echo \"file $f\" | grep -v 'x' > out.txt\ndone\nif [ -n \"$HOME\" ]; then exit 1; fi\nfoo() { local a=1; return 0; }\ngit commit -m \"msg\" --amend\n",
+  "lines": [
+   [
+    [
+     "#!/bin/bash",
+     "muted"
+    ]
+   ],
+   [
+    [
+     "set",
+     "syntaxType"
+    ],
+    [
+     " -euo pipefail",
+     "text"
+    ]
+   ],
+   [
+    [
+     "# note",
+     "syntaxComment"
+    ]
+   ],
+   [
+    [
+     "for",
+     "syntaxKeyword"
+    ],
+    [
+     " f ",
+     "text"
+    ],
+    [
+     "in",
+     "syntaxKeyword"
+    ],
+    [
+     " *.rs; ",
+     "text"
+    ],
+    [
+     "do",
+     "syntaxKeyword"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "echo",
+     "syntaxType"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "\"file ",
+     "syntaxString"
+    ],
+    [
+     "$f",
+     "syntaxVariable"
+    ],
+    [
+     "\"",
+     "syntaxString"
+    ],
+    [
+     " | grep -v ",
+     "text"
+    ],
+    [
+     "'x'",
+     "syntaxString"
+    ],
+    [
+     " > out.txt",
+     "text"
+    ]
+   ],
+   [
+    [
+     "done",
+     "syntaxKeyword"
+    ]
+   ],
+   [
+    [
+     "if",
+     "syntaxKeyword"
+    ],
+    [
+     " [ -n ",
+     "text"
+    ],
+    [
+     "\"",
+     "syntaxString"
+    ],
+    [
+     "$HOME",
+     "syntaxVariable"
+    ],
+    [
+     "\"",
+     "syntaxString"
+    ],
+    [
+     " ]; ",
+     "text"
+    ],
+    [
+     "then",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "exit",
+     "syntaxType"
+    ],
+    [
+     " 1; ",
+     "text"
+    ],
+    [
+     "fi",
+     "syntaxKeyword"
+    ]
+   ],
+   [
+    [
+     "foo",
+     "syntaxFunction"
+    ],
+    [
+     "() { ",
+     "text"
+    ],
+    [
+     "local",
+     "syntaxType"
+    ],
+    [
+     " a=1; ",
+     "text"
+    ],
+    [
+     "return",
+     "syntaxType"
+    ],
+    [
+     " 0; }",
+     "text"
+    ]
+   ],
+   [
+    [
+     "git commit -m ",
+     "text"
+    ],
+    [
+     "\"msg\"",
+     "syntaxString"
+    ],
+    [
+     " --amend",
+     "text"
+    ]
+   ],
+   []
+  ]
+ },
+ "toml": {
+  "code": "[package]\nname = \"ahx\"\nversion = \"0.1.0\"\ncount = 3\nflag = true\n\n[dependencies]\nserde = { version = \"1\", features = [\"derive\"] }\n# note\n",
+  "lines": [
+   [
+    [
+     "[package]",
+     "text"
+    ]
+   ],
+   [
+    [
+     "name",
+     "syntaxVariable"
+    ],
+    [
+     " = ",
+     "text"
+    ],
+    [
+     "\"ahx\"",
+     "syntaxString"
+    ]
+   ],
+   [
+    [
+     "version",
+     "syntaxVariable"
+    ],
+    [
+     " = ",
+     "text"
+    ],
+    [
+     "\"0.1.0\"",
+     "syntaxString"
+    ]
+   ],
+   [
+    [
+     "count",
+     "syntaxVariable"
+    ],
+    [
+     " = ",
+     "text"
+    ],
+    [
+     "3",
+     "syntaxNumber"
+    ]
+   ],
+   [
+    [
+     "flag",
+     "syntaxVariable"
+    ],
+    [
+     " = ",
+     "text"
+    ],
+    [
+     "true",
+     "syntaxNumber"
+    ]
+   ],
+   [],
+   [
+    [
+     "[dependencies]",
+     "text"
+    ]
+   ],
+   [
+    [
+     "serde",
+     "syntaxVariable"
+    ],
+    [
+     " = { version = ",
+     "text"
+    ],
+    [
+     "\"1\"",
+     "syntaxString"
+    ],
+    [
+     ", features = [",
+     "text"
+    ],
+    [
+     "\"derive\"",
+     "syntaxString"
+    ],
+    [
+     "] }",
+     "text"
+    ]
+   ],
+   [
+    [
+     "# note",
+     "syntaxComment"
+    ]
+   ],
+   []
+  ]
+ },
+ "json": {
+  "code": "{\n  \"name\": \"x\",\n  \"count\": 3,\n  \"ok\": true,\n  \"none\": null,\n  \"list\": [1, \"a\"]\n}\n",
+  "lines": [
+   [
+    [
+     "{",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "\"name\"",
+     "syntaxVariable"
+    ],
+    [
+     ": ",
+     "text"
+    ],
+    [
+     "\"x\"",
+     "syntaxString"
+    ],
+    [
+     ",",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "\"count\"",
+     "syntaxVariable"
+    ],
+    [
+     ": ",
+     "text"
+    ],
+    [
+     "3",
+     "syntaxNumber"
+    ],
+    [
+     ",",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "\"ok\"",
+     "syntaxVariable"
+    ],
+    [
+     ": ",
+     "text"
+    ],
+    [
+     "true",
+     "syntaxNumber"
+    ],
+    [
+     ",",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "\"none\"",
+     "syntaxVariable"
+    ],
+    [
+     ": ",
+     "text"
+    ],
+    [
+     "null",
+     "syntaxNumber"
+    ],
+    [
+     ",",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "\"list\"",
+     "syntaxVariable"
+    ],
+    [
+     ": [",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ],
+    [
+     ", ",
+     "text"
+    ],
+    [
+     "\"a\"",
+     "syntaxString"
+    ],
+    [
+     "]",
+     "text"
+    ]
+   ],
+   [
+    [
+     "}",
+     "text"
+    ]
+   ],
+   []
+  ]
+ },
+ "yaml": {
+  "code": "name: ci\non:\n  push:\n    branches: [main]\njobs:\n  build:\n    runs-on: ubuntu-latest # note\n    steps:\n      - run: echo \"hi\"\n        count: 3\n        ok: true\n",
+  "lines": [
+   [
+    [
+     "name:",
+     "syntaxVariable"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "ci",
+     "syntaxString"
+    ]
+   ],
+   [
+    [
+     "on:",
+     "syntaxVariable"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "push:",
+     "syntaxVariable"
+    ]
+   ],
+   [
+    [
+     "    ",
+     "text"
+    ],
+    [
+     "branches:",
+     "syntaxVariable"
+    ],
+    [
+     " [",
+     "text"
+    ],
+    [
+     "main",
+     "syntaxString"
+    ],
+    [
+     "]",
+     "text"
+    ]
+   ],
+   [
+    [
+     "jobs:",
+     "syntaxVariable"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "build:",
+     "syntaxVariable"
+    ]
+   ],
+   [
+    [
+     "    ",
+     "text"
+    ],
+    [
+     "runs-on:",
+     "syntaxVariable"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "ubuntu-latest",
+     "syntaxString"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "# note",
+     "syntaxComment"
+    ]
+   ],
+   [
+    [
+     "    ",
+     "text"
+    ],
+    [
+     "steps:",
+     "syntaxVariable"
+    ]
+   ],
+   [
+    [
+     "      - ",
+     "text"
+    ],
+    [
+     "run:",
+     "syntaxVariable"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "echo",
+     "syntaxString"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "\"hi\"",
+     "syntaxString"
+    ]
+   ],
+   [
+    [
+     "        ",
+     "text"
+    ],
+    [
+     "count:",
+     "syntaxVariable"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "3",
+     "syntaxNumber"
+    ]
+   ],
+   [
+    [
+     "        ",
+     "text"
+    ],
+    [
+     "ok:",
+     "syntaxVariable"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "true",
+     "syntaxNumber"
+    ]
+   ],
+   []
+  ]
+ },
+ "go": {
+  "code": "package main\n\nimport \"fmt\"\n\ntype Config struct {\n\tName string\n}\n\nfunc (c *Config) Run(x int) error {\n\t// note\n\tfmt.Println(\"hi\", x+1)\n\tif x == nil { return nil }\n\treturn errors.New(\"bad\")\n}\n",
+  "lines": [
+   [
+    [
+     "package",
+     "syntaxKeyword"
+    ],
+    [
+     " main",
+     "text"
+    ]
+   ],
+   [],
+   [
+    [
+     "import",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "\"fmt\"",
+     "syntaxString"
+    ]
+   ],
+   [],
+   [
+    [
+     "type",
+     "syntaxKeyword"
+    ],
+    [
+     " Config ",
+     "text"
+    ],
+    [
+     "struct",
+     "syntaxKeyword"
+    ],
+    [
+     " {",
+     "text"
+    ]
+   ],
+   [
+    [
+     "\tName ",
+     "text"
+    ],
+    [
+     "string",
+     "syntaxKeyword"
+    ]
+   ],
+   [
+    [
+     "}",
+     "text"
+    ]
+   ],
+   [],
+   [
+    [
+     "func",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "syntaxFunction"
+    ],
+    [
+     "(c *Config)",
+     "syntaxVariable"
+    ],
+    [
+     " Run",
+     "syntaxFunction"
+    ],
+    [
+     "(x ",
+     "syntaxVariable"
+    ],
+    [
+     "int",
+     "syntaxKeyword"
+    ],
+    [
+     ")",
+     "syntaxVariable"
+    ],
+    [
+     " error",
+     "syntaxFunction"
+    ],
+    [
+     " {",
+     "text"
+    ]
+   ],
+   [
+    [
+     "\t",
+     "text"
+    ],
+    [
+     "// note",
+     "syntaxComment"
+    ]
+   ],
+   [
+    [
+     "\tfmt.Println(",
+     "text"
+    ],
+    [
+     "\"hi\"",
+     "syntaxString"
+    ],
+    [
+     ", x+",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ],
+    [
+     ")",
+     "text"
+    ]
+   ],
+   [
+    [
+     "\t",
+     "text"
+    ],
+    [
+     "if",
+     "syntaxKeyword"
+    ],
+    [
+     " x == ",
+     "text"
+    ],
+    [
+     "nil",
+     "syntaxNumber"
+    ],
+    [
+     " { ",
+     "text"
+    ],
+    [
+     "return",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "nil",
+     "syntaxNumber"
+    ],
+    [
+     " }",
+     "text"
+    ]
+   ],
+   [
+    [
+     "\t",
+     "text"
+    ],
+    [
+     "return",
+     "syntaxKeyword"
+    ],
+    [
+     " errors.New(",
+     "text"
+    ],
+    [
+     "\"bad\"",
+     "syntaxString"
+    ],
+    [
+     ")",
+     "text"
+    ]
+   ],
+   [
+    [
+     "}",
+     "text"
+    ]
+   ],
+   []
+  ]
+ },
+ "diff": {
+  "code": "--- a/x.rs\n+++ b/x.rs\n@@ -1,3 +1,3 @@\n context\n-old line\n+new line\n",
+  "lines": [
+   [
+    [
+     "--- a/x.rs",
+     "syntaxComment"
+    ]
+   ],
+   [
+    [
+     "+++ b/x.rs",
+     "syntaxComment"
+    ]
+   ],
+   [
+    [
+     "@@ -1,3 +1,3 @@",
+     "muted"
+    ]
+   ],
+   [
+    [
+     " context",
+     "text"
+    ]
+   ],
+   [
+    [
+     "-old line",
+     "toolDiffRemoved"
+    ]
+   ],
+   [
+    [
+     "+new line",
+     "toolDiffAdded"
+    ]
+   ],
+   []
+  ]
+ },
+ "html": {
+  "code": "<!-- note -->\n<div class=\"a\" id=x>\n  <p>text &amp; more</p>\n</div>\n",
+  "lines": [
+   [
+    [
+     "<!-- note -->",
+     "syntaxComment"
+    ]
+   ],
+   [
+    [
+     "<",
+     "syntaxPunctuation"
+    ],
+    [
+     "div",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "syntaxPunctuation"
+    ],
+    [
+     "class",
+     "syntaxVariable"
+    ],
+    [
+     "=",
+     "syntaxPunctuation"
+    ],
+    [
+     "\"a\"",
+     "syntaxString"
+    ],
+    [
+     " ",
+     "syntaxPunctuation"
+    ],
+    [
+     "id",
+     "syntaxVariable"
+    ],
+    [
+     "=",
+     "syntaxPunctuation"
+    ],
+    [
+     "x",
+     "syntaxString"
+    ],
+    [
+     ">",
+     "syntaxPunctuation"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "<",
+     "syntaxPunctuation"
+    ],
+    [
+     "p",
+     "syntaxKeyword"
+    ],
+    [
+     ">",
+     "syntaxPunctuation"
+    ],
+    [
+     "text &amp; more",
+     "text"
+    ],
+    [
+     "</",
+     "syntaxPunctuation"
+    ],
+    [
+     "p",
+     "syntaxKeyword"
+    ],
+    [
+     ">",
+     "syntaxPunctuation"
+    ]
+   ],
+   [
+    [
+     "</",
+     "syntaxPunctuation"
+    ],
+    [
+     "div",
+     "syntaxKeyword"
+    ],
+    [
+     ">",
+     "syntaxPunctuation"
+    ]
+   ],
+   []
+  ]
+ },
+ "css": {
+  "code": ".a:hover > #b {\n  color: #fff;\n  margin: 0 10px;\n}\n",
+  "lines": [
+   [
+    [
+     ".a:hover > #b {",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  color: ",
+     "text"
+    ],
+    [
+     "#fff",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  margin: ",
+     "text"
+    ],
+    [
+     "0",
+     "syntaxNumber"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "10px",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "}",
+     "text"
+    ]
+   ],
+   []
+  ]
+ },
+ "sql": {
+  "code": "SELECT id, COUNT(*) FROM users WHERE name = 'x' AND age > 3 -- note\n",
+  "lines": [
+   [
+    [
+     "SELECT",
+     "syntaxKeyword"
+    ],
+    [
+     " id, ",
+     "text"
+    ],
+    [
+     "COUNT",
+     "syntaxType"
+    ],
+    [
+     "(",
+     "text"
+    ],
+    [
+     "*",
+     "syntaxOperator"
+    ],
+    [
+     ") ",
+     "text"
+    ],
+    [
+     "FROM",
+     "syntaxKeyword"
+    ],
+    [
+     " users ",
+     "text"
+    ],
+    [
+     "WHERE",
+     "syntaxKeyword"
+    ],
+    [
+     " name ",
+     "text"
+    ],
+    [
+     "=",
+     "syntaxOperator"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "'x'",
+     "syntaxString"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "AND",
+     "syntaxKeyword"
+    ],
+    [
+     " age ",
+     "text"
+    ],
+    [
+     ">",
+     "syntaxOperator"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "3",
+     "syntaxNumber"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "-- note",
+     "syntaxComment"
+    ]
+   ],
+   []
+  ]
+ },
+ "c": {
+  "code": "#include <stdio.h>\nint main(int argc, char **argv) {\n  /* note */\n  printf(\"%d\\n\", argc + 1);\n  return 0;\n}\n",
+  "lines": [
+   [
+    [
+     "#include <stdio.h>",
+     "muted"
+    ]
+   ],
+   [
+    [
+     "int",
+     "syntaxKeyword"
+    ],
+    [
+     " main",
+     "syntaxFunction"
+    ],
+    [
+     "(",
+     "syntaxVariable"
+    ],
+    [
+     "int",
+     "syntaxKeyword"
+    ],
+    [
+     " argc, ",
+     "syntaxVariable"
+    ],
+    [
+     "char",
+     "syntaxKeyword"
+    ],
+    [
+     " **argv)",
+     "syntaxVariable"
+    ],
+    [
+     " ",
+     "syntaxFunction"
+    ],
+    [
+     "{",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "/* note */",
+     "syntaxComment"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "printf",
+     "syntaxType"
+    ],
+    [
+     "(",
+     "text"
+    ],
+    [
+     "\"%d\\n\"",
+     "syntaxString"
+    ],
+    [
+     ", argc + ",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ],
+    [
+     ");",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     "text"
+    ],
+    [
+     "return",
+     "syntaxKeyword"
+    ],
+    [
+     " ",
+     "text"
+    ],
+    [
+     "0",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "}",
+     "text"
+    ]
+   ],
+   []
+  ]
+ }
+}

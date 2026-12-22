@@ -1,8 +1,13 @@
 use std::time::{Duration, Instant};
 
+const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const FRAME: Duration = Duration::from_millis(80);
+
+/// 界面时钟和转圈动画。
 pub(crate) struct Motion {
     origin: Instant,
     pub(crate) now: Duration,
+    /// 关闭动画，转圈换成一个静止的点。
     pub(crate) reduced: bool,
 }
 
@@ -19,27 +24,21 @@ impl Motion {
         self.now = self.origin.elapsed();
     }
 
+    /// 转到第几帧；不变就不必重画。
+    pub(crate) fn frame(&self) -> u64 {
+        if self.reduced {
+            0
+        } else {
+            (self.now.as_millis() / FRAME.as_millis()) as u64
+        }
+    }
+
     pub(crate) fn spinner(&self) -> &'static str {
         if self.reduced {
-            return "●";
+            "●"
+        } else {
+            FRAMES[self.frame() as usize % FRAMES.len()]
         }
-        const FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-        FRAMES[(self.now.as_millis() / 80 % FRAMES.len() as u128) as usize]
-    }
-
-    pub(crate) fn pulse(&self, phase: f32) -> f32 {
-        if self.reduced {
-            return 1.0;
-        }
-        (self.now.as_secs_f32().mul_add(3.0, phase).sin() + 1.0) * 0.5
-    }
-
-    pub(crate) fn reveal(&self, since: Duration, seconds: f32) -> f32 {
-        if self.reduced {
-            return 1.0;
-        }
-        let t = (self.now.saturating_sub(since).as_secs_f32() / seconds).clamp(0.0, 1.0);
-        1.0 - (1.0 - t).powi(3)
     }
 }
 
@@ -50,20 +49,16 @@ mod tests {
     #[test]
     fn animation_depends_on_time_not_render_count() {
         let mut motion = Motion::new(false);
-        assert_eq!(motion.reveal(Duration::ZERO, 0.5), 0.0);
         let first = motion.spinner();
+        assert_eq!(motion.spinner(), first);
         motion.now = Duration::from_millis(160);
         assert_ne!(motion.spinner(), first);
-        assert!((0.0..=1.0).contains(&motion.pulse(0.0)));
-        motion.now = Duration::from_secs(2);
-        assert_eq!(motion.reveal(Duration::ZERO, 0.5), 1.0);
     }
 
     #[test]
-    fn reduced_motion_is_static_and_fully_visible() {
-        let motion = Motion::new(true);
-        assert_eq!(motion.spinner(), "●");
-        assert_eq!(motion.reveal(Duration::ZERO, 0.5), 1.0);
-        assert_eq!(motion.pulse(1.0), 1.0);
+    fn reduced_motion_is_static() {
+        let mut motion = Motion::new(true);
+        motion.now = Duration::from_millis(160);
+        assert_eq!((motion.spinner(), motion.frame()), ("●", 0));
     }
 }

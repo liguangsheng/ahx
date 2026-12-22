@@ -1,4 +1,10 @@
-use crate::{terminal::Session, ui};
+//! 进入主界面之前的提问。需要问的时候才进入全屏。
+
+use crate::{
+    terminal::Session,
+    theme::Theme,
+    ui::trust::{self, Question},
+};
 use ahx_host::{
     SessionStartupChoice, SessionStartupPrompt, TrustChoice, TrustDecider, TrustDecision,
     TrustPrompt, async_trait,
@@ -15,17 +21,19 @@ pub(crate) struct TrustDialog {
 }
 
 impl TrustDialog {
-    fn enter(&mut self) -> Result<()> {
+    fn enter(&mut self) -> Result<(&mut Session, &mut EventStream)> {
         if self.session.is_none() {
             self.session = Some(Session::enter()?);
-            self.input = Some(EventStream::new());
         }
-        Ok(())
+        let session = self.session.as_mut().expect("just entered");
+        Ok((session, self.input.get_or_insert_with(EventStream::new)))
     }
 
     pub(crate) fn into_session(mut self) -> Result<(Session, EventStream)> {
         self.enter()?;
-        Ok((self.session.take().unwrap(), self.input.take().unwrap()))
+        let session = self.session.take().expect("just entered");
+        let input = self.input.take().expect("just entered");
+        Ok((session, input))
     }
 }
 
@@ -35,80 +43,115 @@ impl TrustDecider for TrustDialog {
         &mut self,
         prompt: SessionStartupPrompt,
     ) -> Result<SessionStartupChoice> {
-        self.enter()?;
-        let (choices, labels): (Vec<_>, Vec<_>) = if prompt.missing_cwd {
-            (
-                vec![
-                    SessionStartupChoice::Continue,
-                    SessionStartupChoice::Fork,
-                    SessionStartupChoice::Cancel,
-                ],
-                vec!["在当前目录继续", "在当前目录分叉", "取消"],
-            )
-        } else {
-            (
-                vec![SessionStartupChoice::Fork, SessionStartupChoice::Cancel],
-                vec!["分叉到当前目录", "取消"],
-            )
-        };
-        Ok(ask_session(
-            self.session.as_mut().unwrap(),
-            self.input.as_mut().unwrap(),
-            &prompt,
-            &choices,
-            &labels,
-        )
-        .await?)
+        let (question, choices) = session_question(&prompt);
+        let (session, input) = self.enter()?;
+        let answer = ask(session, input, &question).await?;
+        Ok(match answer {
+            Answer::Choice(index) => choices[index],
+            Answer::Escape | Answer::Quit => SessionStartupChoice::Cancel,
+        })
     }
 
     async fn decide(&mut self, prompt: TrustPrompt) -> Result<TrustDecision> {
-        self.enter()?;
-        let labels: Vec<String> = prompt
+        let question = trust_question(&prompt);
+        let (session, input) = self.enter()?;
+        let choice = match ask(session, input, &question).await? {
+            Answer::Choice(index) => prompt.choices[index],
+            // Esc 等于这次先不信任。
+            Answer::Escape if prompt.choices.contains(&TrustChoice::RejectOnce) => {
+                TrustChoice::RejectOnce
+            }
+            Answer::Escape | Answer::Quit => return Ok(TrustDecision::Cancel),
+        };
+        Ok(TrustDecision::Choice(choice))
+    }
+}
+
+fn trust_question(prompt: &TrustPrompt) -> Question {
+    let files = prompt.files.iter().map(|file| {
+        let file = file.strip_prefix(&prompt.workspace).unwrap_or(file);
+        format!("  {}", file.display())
+    });
+    Question {
+        title: "Project trust".into(),
+        details: std::iter::once(prompt.workspace.display().to_string())
+            .chain(files)
+            .collect(),
+        choices: prompt
             .choices
             .iter()
-            .map(|choice| choice_label(*choice, &prompt.workspace))
-            .collect();
-        let Some(index) = ask(
-            self.session.as_mut().unwrap(),
-            self.input.as_mut().unwrap(),
-            &prompt,
-            &labels,
-        )
-        .await?
-        else {
-            return Ok(TrustDecision::Cancel);
-        };
-        Ok(TrustDecision::Choice(prompt.choices[index]))
+            .map(|choice| trust_label(*choice, &prompt.workspace))
+            .collect(),
     }
 }
 
-fn choice_label(choice: TrustChoice, workspace: &Path) -> String {
+fn trust_label(choice: TrustChoice, workspace: &Path) -> String {
     match choice {
-        TrustChoice::TrustWorkspace => "信任此目录".into(),
+        TrustChoice::TrustWorkspace => "Trust".into(),
         TrustChoice::TrustParent => format!(
-            "信任上级目录（{}）",
+            "Trust parent folder ({})",
             workspace.parent().unwrap_or(workspace).display()
         ),
-        TrustChoice::TrustOnce => "仅本次信任".into(),
-        TrustChoice::RejectWorkspace => "不信任".into(),
-        TrustChoice::RejectOnce => "仅本次不信任".into(),
+        TrustChoice::TrustOnce => "Trust (this session only)".into(),
+        TrustChoice::RejectWorkspace => "Do not trust".into(),
+        TrustChoice::RejectOnce => "Do not trust (this session only)".into(),
     }
 }
 
-async fn ask_session(
+fn session_question(prompt: &SessionStartupPrompt) -> (Question, Vec<SessionStartupChoice>) {
+    use SessionStartupChoice::{Cancel, Continue, Fork};
+    let (title, choices) = if prompt.missing_cwd {
+        (
+            "会话的工作目录已不存在",
+            vec![
+                (Continue, "在当前目录继续"),
+                (Fork, "分叉到当前目录"),
+                (Cancel, "取消"),
+            ],
+        )
+    } else {
+        (
+            "会话属于另一个目录",
+            vec![(Fork, "分叉到当前目录"), (Cancel, "取消")],
+        )
+    };
+    let (choices, labels) = choices
+        .into_iter()
+        .map(|(choice, label)| (choice, label.to_owned()))
+        .unzip();
+    let question = Question {
+        title: title.into(),
+        details: vec![
+            format!("会话 {}", prompt.session_path.display()),
+            format!("会话目录 {}", prompt.session_cwd.display()),
+            format!("当前目录 {}", prompt.current_cwd.display()),
+        ],
+        choices: labels,
+    };
+    (question, choices)
+}
+
+enum Answer {
+    Choice(usize),
+    Escape,
+    /// Ctrl-C，或者终端关闭了。
+    Quit,
+}
+
+async fn ask(
     session: &mut Session,
     input: &mut EventStream,
-    prompt: &SessionStartupPrompt,
-    choices: &[SessionStartupChoice],
-    labels: &[&str],
-) -> Result<SessionStartupChoice> {
+    question: &Question,
+) -> Result<Answer> {
+    let theme = Theme::system(&session.display);
+    let last = question.choices.len() - 1;
     let mut selected = 0;
     loop {
         session
             .terminal
-            .draw(|frame| ui::trust::draw_session_choice(frame, prompt, labels, selected))?;
+            .draw(|frame| trust::draw(frame, question, selected, &theme))?;
         let Some(event) = input.next().await else {
-            return Ok(SessionStartupChoice::Cancel);
+            return Ok(Answer::Quit);
         };
         let Event::Key(key) = event? else {
             continue;
@@ -118,79 +161,22 @@ async fn ask_session(
         }
         match key.code {
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                return Ok(SessionStartupChoice::Cancel);
+                return Ok(Answer::Quit);
             }
             KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => {
                 selected = selected.saturating_sub(1);
             }
             KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => {
-                selected = (selected + 1).min(choices.len().saturating_sub(1));
+                selected = (selected + 1).min(last)
             }
             KeyCode::Char(digit @ '1'..='9') => {
                 let index = digit as usize - '1' as usize;
-                if let Some(choice) = choices.get(index) {
-                    return Ok(*choice);
+                if index <= last {
+                    return Ok(Answer::Choice(index));
                 }
             }
-            KeyCode::Enter => return Ok(choices[selected]),
-            KeyCode::Esc => return Ok(SessionStartupChoice::Cancel),
-            _ => {}
-        }
-    }
-}
-
-async fn ask(
-    session: &mut Session,
-    input: &mut EventStream,
-    prompt: &TrustPrompt,
-    labels: &[String],
-) -> Result<Option<usize>> {
-    let files: Vec<String> = prompt
-        .files
-        .iter()
-        .map(|file| {
-            file.strip_prefix(&prompt.workspace)
-                .unwrap_or(file)
-                .display()
-                .to_string()
-        })
-        .collect();
-    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
-    let decline = prompt
-        .choices
-        .iter()
-        .position(|choice| *choice == TrustChoice::RejectOnce)
-        .unwrap_or(prompt.choices.len().saturating_sub(1));
-    let mut selected = 0;
-    loop {
-        session
-            .terminal
-            .draw(|frame| ui::trust::draw(frame, &prompt.workspace, &files, &labels, selected))?;
-        let Some(event) = input.next().await else {
-            return Ok(None);
-        };
-        let Event::Key(key) = event? else {
-            continue;
-        };
-        if key.kind == KeyEventKind::Release {
-            continue;
-        }
-        match key.code {
-            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(None),
-            KeyCode::Up | KeyCode::BackTab | KeyCode::Char('k') => {
-                selected = selected.saturating_sub(1);
-            }
-            KeyCode::Down | KeyCode::Tab | KeyCode::Char('j') => {
-                selected = (selected + 1).min(prompt.choices.len() - 1);
-            }
-            KeyCode::Char(digit @ '1'..='9') => {
-                let index = digit as usize - '1' as usize;
-                if index < prompt.choices.len() {
-                    return Ok(Some(index));
-                }
-            }
-            KeyCode::Enter => return Ok(Some(selected)),
-            KeyCode::Esc => return Ok(Some(decline)),
+            KeyCode::Enter => return Ok(Answer::Choice(selected)),
+            KeyCode::Esc => return Ok(Answer::Escape),
             _ => {}
         }
     }

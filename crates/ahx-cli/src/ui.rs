@@ -1,347 +1,282 @@
-mod complete;
-mod conversation;
-mod models;
-mod panels;
+//! 全屏界面的绘制：上面是滚动的对话区，下面依次是排队消息、插件面板、输入框或选择器、页脚。
+
+mod chat;
+mod composer;
+mod dialogs;
+mod footer;
+mod menu;
+#[cfg(test)]
+mod random_tests;
 #[cfg(test)]
 mod tests;
-mod theme;
+mod tree;
 pub(crate) mod trust;
 
-use crate::app::App;
+use crate::{
+    app::{App, Dialog},
+    text::{plain, truncate},
+    theme::{Theme, Token},
+};
 use ahx_host::Tone;
+use dialogs::{Panel, Sources};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Paragraph},
+    widgets::{Clear, Paragraph},
 };
-use std::{path::Path, time::Duration};
-use theme::*;
-use unicode_width::UnicodeWidthStr;
+use std::path::Path;
 
-/// 对话、排队消息、输入框和底部状态行；顶部不设标题栏。
 pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     let screen = frame.area();
-    frame.render_widget(Block::default().style(style(TEXT).bg(BG)), screen);
-    if screen.width < 40 || screen.height < 12 {
-        frame.render_widget(
-            Paragraph::new("ahx · 终端至少 40 × 12").style(style(MUTED)),
-            screen,
-        );
+    app.cursor = None;
+    if screen.width < 20 || screen.height < 6 {
+        frame.render_widget(Paragraph::new("ahx · 终端太小"), screen);
         return;
     }
-    let margin = if screen.width >= 80 { 2 } else { 1 };
-    // 主内容区随终端宽度伸缩，保留边距，避免内容贴边。
-    let width = screen.width.saturating_sub(margin * 2);
-    let column = Rect::new(
-        screen.x + (screen.width - width) / 2,
-        screen.y,
-        width,
-        screen.height,
-    );
-    let input_height = (app.input.lines().len() as u16).clamp(1, 5) + 2;
-    let pending_count = app.queued_messages.steering.len() + app.queued_messages.follow_up.len();
-    let queue_height = if pending_count == 0 {
-        0
-    } else {
-        pending_count
-            .saturating_add(1)
-            .min(usize::from(screen.height / 3)) as u16
+    app.auto_scroll();
+    let width = usize::from(screen.width);
+    let footer = footer::lines(app, width);
+    let queue = queue_lines(app, width);
+    let widgets = widget_lines(app, width, usize::from(screen.height / 3));
+
+    // 对话区至少留一行；放不下时先压缩插件面板，再压缩排队消息。
+    let mut room = screen.height - 1;
+    let mut take = |want: usize, least: u16| {
+        let size = (want as u16).max(least).min(room);
+        room -= size;
+        size
     };
-    let available = screen.height.saturating_sub(
-        input_height.saturating_add(queue_height).saturating_add(3), // 对话区至少一行、间隔一行、底部状态一行。
-    );
-    let completion_height = complete::height(app, available);
-    // 插件面板最多占三分之一屏；空间不够时让给补全菜单。
-    let panel_lines: usize = app.plugin_views.iter().map(|view| view.panel.len()).sum();
-    let panel_height = panel_lines
-        .min(usize::from(screen.height / 3))
-        .min(usize::from(available.saturating_sub(completion_height)))
-        as u16;
-    let [chat, _, plugins, queued, input, completion, status] = Layout::vertical([
+    let footer_height = take(footer.len(), 1);
+    let (input, menu) = input_lines(app, screen);
+    let input_height = take(input.height(), 3);
+    let menu_height = take(menu.len(), 0);
+    let queue_height = take(queue.len(), 0);
+    let widget_height = take(widgets.len(), 0);
+
+    let [
+        chat,
+        queue_area,
+        widget_area,
+        input_area,
+        menu_area,
+        footer_area,
+    ] = Layout::vertical([
         Constraint::Min(1),
-        Constraint::Length(1),
-        Constraint::Length(panel_height),
         Constraint::Length(queue_height),
+        Constraint::Length(widget_height),
         Constraint::Length(input_height),
-        Constraint::Length(completion_height),
-        Constraint::Length(1),
+        Constraint::Length(menu_height),
+        Constraint::Length(footer_height),
     ])
-    .areas(column);
-    conversation::draw(frame, chat, app);
-    plugin_panel(frame, plugins, app);
-    queued_messages(frame, queued, app);
-    composer(frame, input, app);
-    complete::draw(frame, input, completion, app);
-    status_bar(frame, status, app);
-    if app.show_help {
-        panels::help(frame, app);
+    .areas(screen);
+    chat::draw(frame, chat, app);
+    draw_lines(frame, queue_area, queue);
+    draw_lines(frame, widget_area, widgets);
+    match input {
+        Input::Editor(_) => composer::draw(frame, input_area, app),
+        Input::Panel(panel) => {
+            app.regions.editor = Rect::ZERO;
+            app.cursor = panel
+                .cursor
+                .map(|(row, column)| (input_area.x + column as u16, input_area.y + row as u16));
+            draw_lines(frame, input_area, panel.lines);
+        }
     }
-    if let Some(picker) = &app.session_picker {
-        panels::sessions(frame, picker);
-    }
-    if let Some(picker) = &app.tree_picker {
-        panels::tree(frame, picker);
-    }
-    if app.thinking_picker.is_some() {
-        panels::thinking(frame, app);
-    }
-    models::draw(frame, app);
+    app.regions.menu = menu_area;
+    draw_lines(frame, menu_area, menu);
+    draw_lines(frame, footer_area, footer);
+    let dock = Rect::new(
+        0,
+        chat.bottom(),
+        screen.width,
+        screen.height - chat.bottom(),
+    );
+    select_docked(frame, dock, app);
+    draw_flash(frame, screen, app);
 }
 
-fn plugin_panel(frame: &mut Frame, area: Rect, app: &App) {
-    if area.height == 0 {
-        return;
+/// 记下对话区下面各行的文字，并标出其中选中的部分。
+fn select_docked(frame: &mut Frame, area: Rect, app: &mut App) {
+    let buffer = frame.buffer_mut();
+    app.dock = area
+        .rows()
+        .map(|row| {
+            let mut text = String::new();
+            let mut x = row.x;
+            while x < row.right() {
+                let symbol = buffer[(x, row.y)].symbol();
+                text.push_str(symbol);
+                // 汉字占两格，后一格是空的占位。
+                x += (crate::text::width(symbol) as u16).max(1);
+            }
+            Line::raw(text)
+        })
+        .collect();
+    for (index, row) in area.rows().enumerate() {
+        if let Some(columns) = app.docked_selection(index, usize::from(area.width)) {
+            let columns = Rect::new(columns.start as u16, row.y, columns.len() as u16, 1);
+            buffer.set_style(columns, Style::new().add_modifier(Modifier::REVERSED));
+        }
     }
-    let all: Vec<_> = app
+}
+
+/// 输入框，或者占用它位置的选择器。
+enum Input {
+    Editor(u16),
+    Panel(Panel),
+}
+
+impl Input {
+    fn height(&self) -> usize {
+        match self {
+            Self::Editor(height) => usize::from(*height),
+            Self::Panel(panel) => panel.lines.len(),
+        }
+    }
+}
+
+/// 选择器和补全菜单的内容；两者不会同时出现。
+fn input_lines(app: &mut App, screen: Rect) -> (Input, Vec<Line<'static>>) {
+    let width = usize::from(screen.width);
+    // 列表按屏幕高度收缩，标题、搜索框和边线占去约 10 行。
+    let rows = usize::from(screen.height / 2).saturating_sub(5).max(3);
+    let mut dialog = app.dialog.take();
+    let panel = match &mut dialog {
+        Some(Dialog::Model(picker)) => {
+            let sources = Sources {
+                theme: &app.theme,
+                catalog: &app.catalog,
+                current_model: app.current_model,
+            };
+            dialogs::model(picker, &sources, width)
+        }
+        Some(Dialog::Thinking(picker)) => dialogs::thinking(picker, app, width),
+        Some(Dialog::Sessions(picker)) => {
+            let current = app.session_path.as_deref();
+            dialogs::sessions(picker, &app.theme, current, width, rows)
+        }
+        Some(Dialog::Tree(picker)) => {
+            // 会话树占窗口的八成高。
+            let height = usize::from(screen.height) * 4 / 5;
+            tree::panel(picker, &app.theme, width, height)
+        }
+        None => {
+            let height = composer::height(app, screen.width, screen.height);
+            let menu = app
+                .completion
+                .as_ref()
+                .map(|menu| menu::lines(menu, width, &app.theme));
+            return (Input::Editor(height), menu.unwrap_or_default());
+        }
+    };
+    app.dialog = dialog;
+    (Input::Panel(panel), Vec::new())
+}
+
+fn draw_lines(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
+    for (line, row) in lines.iter().zip(area.rows()) {
+        draw_line(frame, row, line);
+    }
+}
+
+/// ratatui 画空行时不铺底色，块上下的留白会断开，所以先铺一遍。
+fn draw_line(frame: &mut Frame, area: Rect, line: &Line<'_>) {
+    frame.buffer_mut().set_style(area, line.style);
+    frame.render_widget(line, area);
+}
+
+fn queue_lines(app: &App, width: usize) -> Vec<Line<'static>> {
+    let queued = &app.queued_messages;
+    let steering = queued.steering.iter().map(|text| ("Steering", text));
+    let follow_up = queued.follow_up.iter().map(|text| ("Follow-up", text));
+    let style = app.theme.fg(Token::Dim);
+    let mut lines: Vec<Line<'static>> = steering
+        .chain(follow_up)
+        .map(|(label, text)| {
+            let text = plain(text).replace('\n', " ");
+            let line = Line::from(Span::styled(format!(" {label}: {text}"), style));
+            truncate(&line, width.saturating_sub(1), "…")
+        })
+        .collect();
+    if !lines.is_empty() {
+        lines.insert(0, Line::default());
+        lines.push(Line::styled(" ↳ Alt+Up to edit all queued messages", style));
+    }
+    lines
+}
+
+/// 输入框上方恒有一行空行，然后是插件面板；面板太长时写明省略了多少。
+fn widget_lines(app: &App, width: usize, limit: usize) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::default()];
+    let panel: Vec<_> = app
         .plugin_views
         .iter()
         .flat_map(|view| &view.panel)
         .collect();
-    let room = usize::from(area.height);
-    // 放不下时最后一行说明省略了多少。
-    let shown = if all.len() > room {
-        room - 1
+    let shown = if panel.len() > limit {
+        limit.saturating_sub(1)
     } else {
-        all.len()
+        panel.len()
     };
-    let mut lines: Vec<_> = all[..shown]
-        .iter()
-        .map(|line| Line::styled(fit(&line.text, area.width), style(tone_color(line.tone))))
-        .collect();
-    if shown < all.len() {
+    lines.extend(panel[..shown].iter().map(|line| {
+        let text = Span::styled(
+            format!(" {}", plain(&line.text).replace('\n', " ")),
+            tone_style(line.tone, &app.theme),
+        );
+        truncate(&Line::from(text), width.saturating_sub(1), "…")
+    }));
+    if shown < panel.len() {
         lines.push(Line::styled(
-            format!("… 还有 {} 行", all.len() - shown),
-            style(DIM),
+            format!(" … 还有 {} 行", panel.len() - shown),
+            app.theme.fg(Token::Dim),
         ));
     }
-    frame.render_widget(Paragraph::new(lines), area);
+    lines
 }
 
-fn tone_color(tone: Tone) -> Color {
-    match tone {
-        Tone::Normal => TEXT,
-        Tone::Active => MINT,
-        Tone::Done => DIM,
-        Tone::Failed => RED,
-        Tone::Muted => MUTED,
-    }
+fn tone_style(tone: Tone, theme: &Theme) -> Style {
+    theme.fg(match tone {
+        Tone::Normal => Token::Text,
+        Tone::Active => Token::Accent,
+        Tone::Done => Token::Success,
+        Tone::Failed => Token::Error,
+        Tone::Muted => Token::Muted,
+    })
 }
 
-fn queued_messages(frame: &mut Frame, area: Rect, app: &App) {
-    if area.height == 0 {
+/// 右上角短暂显示的一句话，例如 `Copied!`。
+fn draw_flash(frame: &mut Frame, screen: Rect, app: &App) {
+    let Some((text, _)) = &app.flash else {
         return;
-    }
-    let mut lines: Vec<_> = app
-        .queued_messages
-        .steering
-        .iter()
-        .map(|message| ("Steering", message))
-        .chain(
-            app.queued_messages
-                .follow_up
-                .iter()
-                .map(|message| ("Follow-up", message)),
-        )
-        .take(area.height.saturating_sub(1) as usize)
-        .map(|(label, message)| {
-            Line::styled(
-                fit(
-                    &format!("{label}: {}", message.replace(['\r', '\n'], " ")),
-                    area.width,
-                ),
-                style(DIM),
-            )
-        })
-        .collect();
-    lines.push(Line::styled(
-        fit("↳ Alt+Up to edit all queued messages", area.width),
-        style(DIM),
-    ));
-    frame.render_widget(Paragraph::new(lines), area);
-}
-
-/// 输入框下方始终显示工作区路径、上下文用量、模型和 thinking 档位，最后是插件的标签。
-fn status_bar(frame: &mut Frame, area: Rect, app: &App) {
-    let (meter, meter_color) = if app.context_usage.unknown {
-        (
-            format!("?/{}", format_tokens(app.context_usage.context_window)),
-            DIM,
-        )
-    } else {
-        (
-            context_meter(app),
-            context_color(
-                app.context_usage.used_tokens,
-                app.context_usage.context_window,
-            ),
-        )
     };
-    let thinking = app.thinking_level.to_string();
-    let plugins: String = app
-        .plugin_views
-        .iter()
-        .filter_map(|view| view.status.as_deref())
-        .map(|status| format!(" · {}", clean(status)))
-        .collect();
-    let fixed_width = UnicodeWidthStr::width(meter.as_str()) as u16
-        + 3 // meter 后间隔
-        + 3 // thinking 前的分隔符
-        + UnicodeWidthStr::width(thinking.as_str()) as u16
-        + UnicodeWidthStr::width(plugins.as_str()) as u16;
-    let path_text = status_path(&app.workspace);
-    let path_limit = area
-        .width
-        .saturating_div(4)
-        .min(32)
-        .min(area.width.saturating_sub(fixed_width + 3));
-    let path = fit(&path_text, path_limit);
-    let path_width = UnicodeWidthStr::width(path.as_str()) as u16;
-    let path_gap = if path.is_empty() { 0 } else { 2 };
-    let model_width = area
-        .width
-        .saturating_sub(path_width + path_gap + fixed_width);
-
-    let mut right = Vec::new();
-    if !path.is_empty() {
-        right.extend([Span::styled(path, style(DIM)), Span::raw("  ")]);
-    }
-    right.extend([
-        Span::styled(meter, style(meter_color)),
-        Span::raw("   "),
-        Span::styled(fit(&app.model, model_width), style(MUTED)),
-        Span::raw(" · "),
-        Span::styled(thinking, style(DIM)),
-        Span::styled(plugins, style(AMBER)),
-    ]);
-    frame.render_widget(Paragraph::new(Line::from(right)), area);
+    let line = Line::from(format!(" {} ", plain(text)));
+    let line = truncate(&line, usize::from(screen.width), "");
+    let width = crate::text::line_width(&line) as u16;
+    let area = Rect::new(screen.right() - width, screen.y, width, 1);
+    frame.render_widget(Clear, area);
+    let style = Style::new().add_modifier(Modifier::REVERSED);
+    frame.render_widget(line.style(style), area);
 }
 
-fn status_path(path: &Path) -> String {
-    match dirs::home_dir().and_then(|home| {
-        path.strip_prefix(&home)
-            .ok()
-            .map(|relative| relative.to_path_buf())
-    }) {
-        Some(relative) if relative.as_os_str().is_empty() => "~".into(),
-        Some(relative) => format!("~/{}", relative.display()),
+/// 家目录缩写成 `~`，例如 `/home/me/Projects/ahx` 写成 `~/Projects/ahx`。
+pub(crate) fn home_path(path: &Path) -> String {
+    match dirs::home_dir().and_then(|home| path.strip_prefix(home).ok().map(Path::to_owned)) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     }
 }
 
-/// 圆角输入框：运行状态显示在顶边，提示嵌在底边，历史阅读时右上角一个 ↓。
-fn composer(frame: &mut Frame, area: Rect, app: &mut App) {
-    let overlay = app.show_help
-        || app.picker.is_some()
-        || app.tree_picker.is_some()
-        || app.thinking_picker.is_some();
-    let color = if app.busy {
-        mix(BORDER, MINT, 0.25 + app.motion.pulse(0.0) * 0.45)
-    } else if app.input.is_empty() || overlay {
-        BORDER
-    } else {
-        mix(BORDER, MINT, 0.6)
-    };
-    let mut card = panel().border_style(style(color));
-    if let Some((message, _)) = &app.toast {
-        let text = format!(" {} ", fit(message, area.width.saturating_sub(8)));
-        card = card.title_bottom(Line::styled(text, style(MUTED)).right_aligned());
-    }
-    if app.busy {
-        let mut status = vec![
-            Span::styled("─", style(color)),
-            Span::raw("  "),
-            Span::styled(app.motion.spinner(), style(MINT)),
-        ];
-        if app.compacting {
-            status.extend([Span::raw("  "), Span::styled("压缩中", style(AMBER))]);
-        }
-        status.push(Span::styled(
-            format!(" {} ", format_elapsed(app.elapsed())),
-            style(MUTED),
-        ));
-        card = card.title_top(Line::from(status));
-    }
-    if app.scroll.offset.is_some() {
-        card = card.title_top(Line::styled(" ↓ ", style(MUTED)).right_aligned());
-    }
-    let inside = card.inner(area);
-    frame.render_widget(card, area);
-    let [prompt, text] =
-        Layout::horizontal([Constraint::Length(2), Constraint::Min(1)]).areas(inside);
-    frame.render_widget(
-        Paragraph::new(Span::styled("›", bold(if overlay { DIM } else { MINT }))),
-        prompt,
-    );
-    app.input.set_style(style(TEXT).bg(PANEL));
-    app.input.set_cursor_line_style(Style::default());
-    // 弹层打开时输入框不接收按键，光标变暗。
-    app.input.set_cursor_style(if overlay {
-        style(TEXT)
-    } else {
-        style(BG).bg(MINT)
-    });
-    frame.render_widget(&app.input, text);
-}
-
-fn format_elapsed(elapsed: Duration) -> String {
-    if elapsed < Duration::from_secs(60) {
-        let tenths = elapsed.as_millis() / 100;
-        return format!("{}.{:01}s", tenths / 10, tenths % 10);
-    }
-
-    let mut seconds = elapsed.as_secs();
-    let days = seconds / 86_400;
-    seconds %= 86_400;
-    let hours = seconds / 3_600;
-    seconds %= 3_600;
-    let minutes = seconds / 60;
-    seconds %= 60;
-    let mut parts = Vec::with_capacity(4);
-    if days > 0 {
-        parts.push(format!("{days}d"));
-    }
-    if hours > 0 {
-        parts.push(format!("{hours}h"));
-    }
-    if minutes > 0 {
-        parts.push(format!("{minutes}m"));
-    }
-    parts.push(format!("{seconds}s"));
-    parts.join(" ")
-}
-
-fn context_meter(app: &App) -> String {
-    let percent =
-        app.context_usage.used_tokens as f64 / app.context_usage.context_window as f64 * 100.0;
-    format!(
-        "{}/{} ({percent:.1}%)",
-        format_tokens(app.context_usage.used_tokens),
-        format_tokens(app.context_usage.context_window)
-    )
-}
-
-fn context_color(used_tokens: u64, context_window: u64) -> ratatui::style::Color {
-    let percent = used_tokens as f64 / context_window as f64 * 100.0;
-    if percent > 90.0 {
-        RED
-    } else if percent > 70.0 {
-        AMBER
-    } else {
-        DIM
-    }
-}
-
+/// `950`、`8.4k`、`293k`、`1.0M`。
+#[allow(clippy::cast_precision_loss)]
 pub(crate) fn format_tokens(value: u64) -> String {
     match value {
         0..1_000 => value.to_string(),
         1_000..10_000 => format!("{:.1}k", value as f64 / 1_000.0),
-        10_000..1_000_000 => format!("{}k", value / 1_000 + u64::from(value % 1_000 >= 500)),
+        10_000..1_000_000 => format!("{}k", (value + 500) / 1_000),
         1_000_000..10_000_000 => format!("{:.1}M", value as f64 / 1_000_000.0),
-        _ => format!(
-            "{}M",
-            value / 1_000_000 + u64::from(value % 1_000_000 >= 500_000)
-        ),
+        _ => format!("{}M", (value + 500_000) / 1_000_000),
     }
 }

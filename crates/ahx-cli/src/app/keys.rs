@@ -1,387 +1,185 @@
-use super::*;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind};
+//! 键盘和粘贴事件的分派，键位同 Pi 的默认设置。
 
-const DOUBLE_ESCAPE_WINDOW: std::time::Duration = std::time::Duration::from_millis(500);
+use super::{tree::TreeMode, *};
+use crate::{clipboard::Content, editor::Outcome, files};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+/// 两次按键间隔在这以内算连按。
+const DOUBLE_PRESS: Duration = Duration::from_millis(500);
 
 impl App {
-    pub(crate) async fn handle_event(&mut self, event: Event) {
+    /// 返回是否需要重画。
+    pub(crate) async fn handle_event(&mut self, event: Event) -> bool {
         match event {
             Event::Key(key) if key.kind != KeyEventKind::Release => self.handle_key(key).await,
-            Event::Paste(_) if self.thinking_picker.is_some() => {}
-            Event::Paste(text) if self.tree_picker.is_some() => {
-                if let Some(picker) = &mut self.tree_picker {
-                    picker.append_filter(&text);
-                }
-            }
-            Event::Paste(text) if self.session_picker.is_some() => {
-                let text: String = text
-                    .chars()
-                    .filter(|character| !character.is_control())
-                    .collect();
-                self.session_picker_filter(&text);
-            }
-            Event::Paste(text) if self.picker.is_some() => self.picker_append(&text),
-            Event::Paste(text) if !self.show_help => {
-                // 粘贴只插入文本；其中的换行不会提交消息或命令。
-                let text: String = text
-                    .chars()
-                    .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-                    .take(32_768)
-                    .collect();
-                self.input.insert_str(text);
-                self.reset_input_history_navigation();
-                // 同 Pi：粘贴关闭补全菜单。
+            Event::Paste(text) if self.dialog.is_some() => self.dialog_paste(&text),
+            Event::Paste(text) => {
+                self.editor.paste(&text);
                 self.completion = None;
             }
-            Event::Mouse(mouse) if self.tree_picker.is_some() => match mouse.kind {
-                MouseEventKind::ScrollUp => {
-                    if let Some(picker) = &mut self.tree_picker {
-                        picker.move_selection(-1)
-                    }
-                }
-                MouseEventKind::ScrollDown => {
-                    if let Some(picker) = &mut self.tree_picker {
-                        picker.move_selection(1)
-                    }
-                }
-                _ => {}
-            },
-            Event::Mouse(mouse) if self.picker.is_some() => match mouse.kind {
-                MouseEventKind::ScrollUp => self.picker_move(-1),
-                MouseEventKind::ScrollDown => self.picker_move(1),
-                _ => {}
-            },
-            Event::Mouse(mouse) if !self.show_help => match mouse.kind {
-                MouseEventKind::ScrollUp => self.scroll.up(3),
-                MouseEventKind::ScrollDown => self.scroll.down(3),
-                _ => {}
-            },
+            Event::Mouse(mouse) => return self.handle_mouse(mouse).await,
             _ => {}
         }
+        true
     }
 
     async fn handle_key(&mut self, key: KeyEvent) {
+        self.selection = None;
+        self.awaiting_files = false;
+        self.git.touch();
+        if self.dialog.is_some() {
+            self.dialog_key(key).await;
+            return;
+        }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        if ctrl && key.code == KeyCode::Char('c') {
-            self.should_quit = true;
-            return;
-        }
-        if self.thinking_picker.is_some() {
-            self.thinking_picker_key(key);
-            return;
-        }
-        if self.tree_picker.is_some() {
-            self.tree_picker_key(key).await;
-            return;
-        }
-        if self.session_picker.is_some() {
-            self.session_picker_key(key).await;
-            return;
-        }
-        if self.picker.is_some() {
-            self.picker_key(key).await;
-            return;
-        }
-        if self.show_help {
-            if key.code == KeyCode::Esc && self.double_escape_tree(key.kind) {
-                self.show_help = false;
-                self.open_tree_picker(crate::app::tree::TreePickerMode::Navigate)
-                    .await;
-            } else if matches!(key.code, KeyCode::Esc | KeyCode::F(1) | KeyCode::Enter) {
-                self.show_help = false;
-            }
-            return;
-        }
-        let input_text = self.input_command();
-        if key.code == KeyCode::Up && key.modifiers.contains(KeyModifiers::ALT) {
-            let restored = self.restore_queued_messages();
-            self.notify(if restored == 0 {
-                "No queued messages to restore".to_owned()
-            } else {
-                format!(
-                    "Restored {restored} queued message{} to editor",
-                    if restored > 1 { "s" } else { "" }
-                )
-            });
-            return;
-        }
-        if key.code == KeyCode::Tab && self.busy && !input_text.is_empty() {
-            self.queue_input(true);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        if ctrl && !alt && key.code == KeyCode::Char('c') {
+            self.interrupt();
             return;
         }
         if self.completion_key(key) {
             return;
         }
-        if key.modifiers == KeyModifiers::NONE {
-            if key.code == KeyCode::Up && self.input.cursor().0 == 0 {
-                self.history_previous();
-                return;
-            }
-            if key.code == KeyCode::Down && self.input.cursor().0 + 1 == self.input.lines().len() {
-                self.history_next();
-                return;
-            }
-        }
         match key.code {
-            KeyCode::F(1) => self.open_help(),
-            KeyCode::Esc if self.busy => self.cancel_turn().await,
-            KeyCode::Esc if self.bash_running() => self.cancel_bash(),
-            KeyCode::Esc if self.double_escape_tree(key.kind) => {
-                self.open_tree_picker(crate::app::tree::TreePickerMode::Navigate)
-                    .await
+            KeyCode::Esc => self.escape(key.kind).await,
+            KeyCode::Char('d') if ctrl && !alt && self.editor.is_empty() => {
+                self.should_quit = true;
             }
-            KeyCode::Esc => self.open_help(),
-            KeyCode::Char('o') if ctrl => self.expand_tools = !self.expand_tools,
-            KeyCode::Char('t') if ctrl => self.toggle_thinking(),
-            KeyCode::BackTab => self.cycle_thinking(),
-            // 同 Pi：Ctrl-L 选模型；Ctrl-P / Shift-Ctrl-P 切到下一个 / 上一个。
+            KeyCode::Char('z') if ctrl && !alt => self.detour = Some(Detour::Suspend),
+            KeyCode::Char('g') if ctrl && !alt => self.edit_externally(),
+            KeyCode::Char('x') if ctrl && !alt => self.copy_last_reply(true).await,
+            KeyCode::Char('v') if ctrl && !alt => self.paste_clipboard().await,
+            KeyCode::Char('o') if ctrl && !alt => self.toggle_tools(),
+            KeyCode::Char('t') if ctrl && !alt => self.toggle_thinking(),
+            KeyCode::Char('l') if ctrl && !alt => self.model_command("").await,
             // Shift-Ctrl-P 只在 kitty 键盘协议下能与 Ctrl-P 区分，Alt-P 是其他终端的备用键。
-            KeyCode::Char('l') if ctrl => self.model_command("").await,
-            KeyCode::Char(c @ ('p' | 'P')) if ctrl => {
-                let back = c == 'P' || key.modifiers.contains(KeyModifiers::SHIFT);
-                self.cycle_model(!back).await;
+            KeyCode::Char('p' | 'P') if ctrl => {
+                self.cycle_model(!shift && key.code == KeyCode::Char('p'))
+                    .await;
             }
-            KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::ALT) => {
-                self.cycle_model(false).await
-            }
-            KeyCode::End if ctrl => self.scroll.offset = None,
-            KeyCode::PageUp => self
-                .scroll
-                .up(self.scroll.viewport.saturating_sub(2).max(1)),
-            KeyCode::PageDown => self
-                .scroll
-                .down(self.scroll.viewport.saturating_sub(2).max(1)),
-            KeyCode::Enter if key.modifiers.contains(KeyModifiers::SHIFT) => {
-                self.input.insert_newline();
-                self.reset_input_history_navigation();
-                self.completion = None;
-            }
-            KeyCode::Enter if key.modifiers.contains(KeyModifiers::ALT) => {
-                if self.busy {
-                    self.queue_input(true);
-                } else {
-                    self.submit_input().await;
-                }
-            }
-            KeyCode::Char('j') if ctrl => {
-                self.input.insert_newline();
-                self.reset_input_history_navigation();
-                self.completion = None;
-            }
-            // 忙时仍允许 `!` / `!!`：Pi 会把它排到本轮结束后再写进日志。
-            KeyCode::Enter
-                if self.busy && !input_text.starts_with('!') && !input_text.starts_with('/') =>
-            {
-                self.queue_input(false);
-            }
-            KeyCode::Enter
-                if self.busy
-                    && input_text.starts_with('/')
-                    && input_text.split_whitespace().next() != Some("/compact") =>
-            {
-                self.notify("请求进行中");
-            }
-            KeyCode::Enter => self.submit_input().await,
-            // 同 Pi：Tab 在命令里打开补全，否则照常输入。
-            KeyCode::Tab => {
-                self.refresh_completion();
-                if self.completion.is_none() && self.input.input(key) {
-                    self.reset_input_history_navigation();
-                }
-            }
-            // 改了文本就重算菜单；菜单打开时光标移动也要重算，因为只看光标前的文本。
-            _ => {
-                let changed = self.input.input(key);
-                if changed {
-                    self.reset_input_history_navigation();
-                }
-                if changed || self.completion.is_some() {
-                    self.refresh_completion();
-                }
-            }
+            KeyCode::Char('p') if alt => self.cycle_model(false).await,
+            KeyCode::BackTab => self.cycle_thinking(),
+            KeyCode::F(1) => self.show_hotkeys(),
+
+            KeyCode::Up if alt => self.restore_queue(),
+            KeyCode::Up if ctrl => self.jump_to_prompt(-1),
+            KeyCode::Down if ctrl => self.jump_to_prompt(1),
+            KeyCode::Home if ctrl => self.transcript.scroll_to_start(),
+            KeyCode::End if ctrl => self.transcript.scroll_to_end(),
+            KeyCode::PageUp if !ctrl => self.scroll_page(-1),
+            KeyCode::PageDown if !ctrl => self.scroll_page(1),
+
+            KeyCode::Tab => self.tab(),
+            KeyCode::Enter if alt && self.busy => self.queue_follow_up(),
+            KeyCode::Enter if alt => self.submit_input().await,
+            _ => self.edit(key).await,
         }
     }
 
-    fn double_escape_tree(&mut self, kind: KeyEventKind) -> bool {
-        if kind == KeyEventKind::Repeat
-            || self.busy
-            || self.compacting
-            || self.bash_running()
-            || !self.input_command().is_empty()
-        {
-            self.last_escape_at = None;
-            return false;
+    async fn edit(&mut self, key: KeyEvent) {
+        match self.editor.handle(key) {
+            Outcome::Submit => self.submit_input().await,
+            Outcome::Changed => self.refresh_completion(),
+            // 菜单只看光标前的文字，光标动了也要重算。
+            Outcome::Moved if self.completion.is_some() => self.refresh_completion(),
+            Outcome::Moved | Outcome::Ignored => {}
         }
-        let now = std::time::Instant::now();
-        let is_double = self
-            .last_escape_at
-            .is_some_and(|last| now.duration_since(last) < DOUBLE_ESCAPE_WINDOW);
-        self.last_escape_at = if is_double { None } else { Some(now) };
-        is_double
     }
 
-    fn open_help(&mut self) {
-        self.show_help = true;
-        self.help_opened = self.motion.now;
-    }
-
-    pub(super) fn reset_input_history_navigation(&mut self) {
-        self.input_history_index = None;
-        self.input_history_draft = None;
-    }
-
-    pub(super) fn record_input_history(&mut self, prompt: &str) {
-        if self
-            .input_history
-            .last()
-            .is_none_or(|entry| entry != prompt)
-        {
-            self.input_history.push(prompt.to_owned());
-            if self.input_history.len() > super::INPUT_HISTORY_LIMIT {
-                self.input_history.remove(0);
-            }
-        }
-        self.reset_input_history_navigation();
-    }
-
-    fn history_previous(&mut self) {
-        if self.input_history.is_empty() {
-            return;
-        }
-        let index = match self.input_history_index {
-            Some(index) => index.saturating_sub(1),
-            None => {
-                self.input_history_draft = Some(self.input.lines().join("\n"));
-                self.input_history.len() - 1
-            }
-        };
-        self.input_history_index = Some(index);
-        self.show_history_input(self.input_history[index].clone());
-    }
-
-    fn history_next(&mut self) {
-        let Some(index) = self.input_history_index else {
-            return;
-        };
-        if index + 1 < self.input_history.len() {
-            self.input_history_index = Some(index + 1);
-            self.show_history_input(self.input_history[index + 1].clone());
+    /// Ctrl-C：第一次清空输入框，紧接着再按一次退出。
+    fn interrupt(&mut self) {
+        let now = Instant::now();
+        let again = self
+            .last_interrupt
+            .is_some_and(|last| now.duration_since(last) < DOUBLE_PRESS);
+        self.last_interrupt = Some(now);
+        if again {
+            self.should_quit = true;
         } else {
-            let draft = self.input_history_draft.take().unwrap_or_default();
-            self.reset_input_history_navigation();
-            self.show_history_input(draft);
+            self.editor.set_text("");
+            self.completion = None;
         }
     }
 
-    fn show_history_input(&mut self, prompt: String) {
-        self.input = editor();
-        self.input.insert_str(prompt);
-        self.refresh_completion();
-    }
-
-    fn input_command(&self) -> String {
-        self.input.lines().join("\n").trim().to_owned()
-    }
-
-    async fn submit_input(&mut self) {
-        let prompt = self.input.lines().join("\n");
-        let command = prompt.trim();
-        if command.is_empty() {
-            return;
+    async fn escape(&mut self, kind: KeyEventKind) {
+        let last = self.last_escape.take();
+        if self.busy {
+            self.cancel_turn().await;
+        } else if self.shell_running() {
+            self.cancel_shell();
+        } else if self.editor.text().trim_start().starts_with('!') {
+            self.editor.set_text("");
+        } else if self.editor.is_empty() && kind != KeyEventKind::Repeat {
+            let now = Instant::now();
+            if last.is_some_and(|last| now.duration_since(last) < DOUBLE_PRESS) {
+                self.open_tree(TreeMode::Navigate).await;
+            } else {
+                self.last_escape = Some(now);
+            }
         }
-        self.record_input_history(&prompt);
-        self.input = editor();
-        self.completion = None;
-        // 同 Pi：`!!` 不进上下文；空命令按普通输入处理。
-        for (prefix, exclude) in [("!!", true), ("!", false)] {
-            if let Some(rest) = command.strip_prefix(prefix) {
-                let shell = rest.trim();
-                if !shell.is_empty() {
-                    self.execute_bash(shell.to_owned(), exclude).await;
+    }
+
+    fn toggle_tools(&mut self) {
+        self.expand_tools = !self.expand_tools;
+        self.transcript.reset_folds();
+        self.transcript.status(if self.expand_tools {
+            "Tool output: expanded"
+        } else {
+            "Tool output: collapsed"
+        });
+    }
+
+    fn restore_queue(&mut self) {
+        let count = self.restore_queued_messages();
+        self.transcript.status(match count {
+            0 => "No queued messages to restore".to_owned(),
+            1 => "Restored 1 queued message to editor".to_owned(),
+            count => format!("Restored {count} queued messages to editor"),
+        });
+    }
+
+    fn scroll_page(&mut self, pages: isize) {
+        self.transcript.scroll_page(pages);
+        self.scrolled_at = Some(self.motion.now);
+    }
+
+    fn jump_to_prompt(&mut self, step: isize) {
+        self.transcript.scroll_to_prompt(step);
+        self.scrolled_at = Some(self.motion.now);
+    }
+
+    /// 剪贴板里是图片时存成临时文件，把路径写进输入框，模型用 read 工具看图；是文字时直接粘贴。
+    async fn paste_clipboard(&mut self) {
+        let text = match crate::clipboard::paste().await {
+            Some(Content::Text(text)) => text,
+            Some(Content::Image(bytes, extension)) => match files::keep_image(&bytes, extension) {
+                Ok(path) => {
+                    let (_, before) = self.editor.before_cursor();
+                    let apart = before.is_empty() || before.ends_with(char::is_whitespace);
+                    format!("{}{}", if apart { "" } else { " " }, path.display())
+                }
+                Err(error) => {
+                    self.transcript
+                        .push(Item::error(format!("无法保存剪贴板里的图片：{error:#}")));
                     return;
                 }
-                break;
-            }
-        }
-        if let Some(rest) = command.strip_prefix("/thinking")
-            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-        {
-            self.thinking_command(rest.trim());
-            return;
-        }
-        if let Some(rest) = command.strip_prefix("/model")
-            && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-        {
-            self.model_command(rest.trim()).await;
-            return;
-        }
-        match command {
-            "/compact" => self.start_compaction(None).await,
-            _ if command
-                .strip_prefix("/compact")
-                .is_some_and(|rest| rest.starts_with(char::is_whitespace)) =>
-            {
-                let instructions = command["/compact".len()..].trim();
-                self.start_compaction((!instructions.is_empty()).then(|| instructions.to_owned()))
-                    .await;
-            }
-            "/tree" => {
-                self.open_tree_picker(crate::app::tree::TreePickerMode::Navigate)
-                    .await
-            }
-            "/fork" => {
-                self.open_tree_picker(crate::app::tree::TreePickerMode::Fork)
-                    .await
-            }
-            "/resume" if self.busy || self.compacting => self.notify("请求进行中"),
-            "/resume" => self.open_resume_picker(),
-            "/new" if self.busy || self.compacting => self.notify("请求进行中"),
-            "/new" => {
-                if let Err(error) = self.new_session().await {
-                    self.notify(format!("无法新建会话：{error:#}"));
-                }
-            }
-            "/session" => {
-                let info = self.session_info().await;
-                self.push(LineKind::System, "SESSION", info);
-                self.scroll.offset = None;
-            }
-            "/name" => {
-                let name = self.session_name.clone();
-                if let Some(name) = name {
-                    self.push(LineKind::System, "SESSION", format!("Session name: {name}"));
-                } else {
-                    self.notify("Usage: /name <name>");
-                }
-            }
-            _ if command.starts_with("/name ") => {
-                self.set_session_name(Some(command[6..].trim().to_owned()))
-                    .await;
-                self.notify("Session name updated");
-            }
-            "/help" => self.open_help(),
-            "/plugins" => {
-                self.push(
-                    LineKind::System,
-                    "PLUGINS",
-                    if self.plugins.is_empty() {
-                        "没有已注册插件".into()
-                    } else {
-                        self.plugins.join("\n")
-                    },
-                );
-                self.scroll.offset = None;
-            }
-            "/motion" => {
-                self.motion.reduced = !self.motion.reduced;
-                self.notify(if self.motion.reduced {
-                    "动效已关闭"
-                } else {
-                    "动效已开启"
-                });
-            }
-            "/quit" | "/exit" => self.should_quit = true,
-            _ => self.start_turn(prompt),
-        }
+            },
+            None => return,
+        };
+        self.editor.paste(&text);
+        self.completion = None;
+    }
+
+    /// 编辑器依次取设置、VISUAL、EDITOR，都没有时用 nano。
+    fn edit_externally(&mut self) {
+        let command = self
+            .external_editor
+            .clone()
+            .or_else(|| std::env::var("VISUAL").ok())
+            .or_else(|| std::env::var("EDITOR").ok())
+            .filter(|command| !command.trim().is_empty())
+            .unwrap_or_else(|| "nano".into());
+        self.detour = Some(Detour::Editor(command));
     }
 }

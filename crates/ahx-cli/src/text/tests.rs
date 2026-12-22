@@ -1,0 +1,113 @@
+//! 与 Pi 的排版结果逐字比较，样本由 `scripts/pi_ui_fixtures.mjs` 生成。
+
+use super::*;
+use crate::{
+    test_support::{describe, fixture_lines},
+    theme::{Theme, Token},
+};
+use ratatui::{
+    style::{Modifier, Style},
+    text::{Line, Span},
+};
+use serde_json::Value;
+
+#[test]
+fn wraps_like_pi() {
+    let cases: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/pi_wrap.json")).unwrap();
+    for case in cases.as_array().unwrap() {
+        let text = case["text"].as_str().unwrap();
+        let width = usize::try_from(case["width"].as_u64().unwrap()).unwrap();
+        let rows: Vec<String> = wrap(&Line::from(text), width)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(serde_json::json!(rows), case["lines"], "{text:?} @ {width}");
+    }
+}
+
+#[test]
+fn wrapping_keeps_styles() {
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let line = Line::from(vec![Span::raw("aa "), Span::styled("bb cc", bold)]);
+    assert_eq!(
+        wrap(&line, 5),
+        [
+            Line::from(vec![Span::raw("aa "), Span::styled("bb", bold)]),
+            Line::from(Span::styled("cc", bold)),
+        ]
+    );
+}
+
+#[test]
+fn truncates_to_width() {
+    for (text, limit, expected) in [
+        ("short", 5, "short"),
+        ("too long", 6, "too..."),
+        ("中文标题", 6, "中..."),
+        ("abc", 2, "ab"),
+    ] {
+        let ellipsis = if limit > 3 { "..." } else { "" };
+        let result = truncate(&Line::from(text), limit, ellipsis);
+        assert_eq!(result.to_string(), expected, "{text}");
+    }
+}
+
+#[test]
+fn markdown_matches_pi() {
+    let theme = Theme::markers();
+    let cases: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/pi_markdown.json")).unwrap();
+    let mut failures = Vec::new();
+    for case in cases.as_array().unwrap() {
+        let format = match case["style"].as_str().unwrap() {
+            "user" => Format {
+                text: theme.fg(Token::UserMessageText),
+                verbatim: true,
+            },
+            "thinking" => Format {
+                text: theme.fg(Token::ThinkingText).add_modifier(Modifier::ITALIC),
+                verbatim: false,
+            },
+            _ => Format::default(),
+        };
+        let width = usize::try_from(case["width"].as_u64().unwrap()).unwrap();
+        let text = case["text"].as_str().unwrap();
+        let ours = Markdown::default().render(text, width, format, &theme);
+        if let Some(difference) = first_difference(&ours, &case["lines"]) {
+            failures.push(format!(
+                "{} / {} / {width}\n{difference}",
+                case["name"], case["style"]
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+#[test]
+fn diffs_match_pi() {
+    let theme = Theme::markers();
+    let cases: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/pi_diff.json")).unwrap();
+    for case in cases.as_array().unwrap() {
+        let ours = render_diff(case["diff"].as_str().unwrap(), &theme);
+        if let Some(difference) = first_difference(&ours, &case["lines"]) {
+            panic!("{}\n{difference}", case["diff"]);
+        }
+    }
+}
+
+fn first_difference(ours: &[Line<'_>], theirs: &Value) -> Option<String> {
+    let ours: Vec<_> = ours.iter().map(describe).collect();
+    let mut theirs = fixture_lines(theirs);
+    // Pi 给末尾的链接定义留了一个空行，这里不留。
+    while theirs.last().is_some_and(Vec::is_empty) {
+        theirs.pop();
+    }
+    let row = (0..ours.len().max(theirs.len())).find(|row| ours.get(*row) != theirs.get(*row))?;
+    Some(format!(
+        "  row {row}\n  ahx {:?}\n  pi  {:?}",
+        ours.get(row),
+        theirs.get(row)
+    ))
+}

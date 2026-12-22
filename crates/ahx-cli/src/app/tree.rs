@@ -1,177 +1,242 @@
-use super::*;
-use ahx_core::{Entry, EntryPayload};
+//! 会话树：查看所有分支，跳到某一处继续，或者从某条消息分叉出新会话。
+
+use super::{
+    dialog::{PAGE, cancels, moved},
+    *,
+};
+use ahx_core::{Entry, EntryPayload, UserMessage};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::collections::{HashMap, HashSet};
 
-const TREE_PAGE_STEP: isize = 10;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TreePickerMode {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TreeMode {
     Navigate,
     Fork,
 }
 
+/// 显示哪些条目。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TreeFilter {
+    /// 对话内容，不含模型切换之类的设置记录。
+    #[default]
+    Default,
+    NoTools,
+    UserOnly,
+    All,
+}
+
+impl TreeFilter {
+    const ORDER: [Self; 4] = [Self::Default, Self::NoTools, Self::UserOnly, Self::All];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Default => "",
+            Self::NoTools => " [no-tools]",
+            Self::UserOnly => " [user]",
+            Self::All => " [all]",
+        }
+    }
+
+    fn accepts(self, entry: &Entry) -> bool {
+        let settings = matches!(
+            entry.payload,
+            EntryPayload::ModelChange { .. }
+                | EntryPayload::ThinkingLevelChange { .. }
+                | EntryPayload::SessionInfo { .. }
+                | EntryPayload::ContextOmission { .. }
+                | EntryPayload::TurnStatus { .. }
+        );
+        let tool = matches!(
+            entry.payload,
+            EntryPayload::Message(Message::ToolResult(_) | Message::ToolResultWithImages { .. })
+        );
+        // 只调用工具、没有正文的回复由后面的工具条目代表。
+        let silent = matches!(
+            &entry.payload,
+            EntryPayload::Message(Message::Assistant(message))
+                if message.text().trim().is_empty() && message.error_message.is_none()
+                    && message.tool_calls().next().is_some()
+        );
+        match self {
+            Self::Default => !settings && !silent,
+            Self::NoTools => !settings && !silent && !tool,
+            Self::UserOnly => user_text(entry).is_some(),
+            Self::All => true,
+        }
+    }
+}
+
 pub(crate) struct TreePicker {
     pub(crate) entries: Vec<Entry>,
-    pub(crate) mode: TreePickerMode,
-    pub(crate) filter: String,
+    pub(crate) mode: TreeMode,
+    pub(crate) filter: TreeFilter,
+    pub(crate) search: String,
     pub(crate) selected: usize,
-    pub(crate) current_leaf_id: Option<String>,
+    pub(crate) current_leaf: Option<String>,
 }
 
 impl TreePicker {
-    #[cfg(test)]
-    pub(crate) fn new(entries: Vec<Entry>, mode: TreePickerMode) -> Self {
-        let active_leaf = entries.last().map(|entry| entry.id.clone());
-        Self::new_at_leaf(entries, mode, active_leaf)
-    }
-
-    pub(crate) fn new_at_leaf(
-        entries: Vec<Entry>,
-        mode: TreePickerMode,
-        current_leaf_id: Option<String>,
-    ) -> Self {
+    pub(crate) fn new(entries: Vec<Entry>, mode: TreeMode, current_leaf: Option<String>) -> Self {
         let mut picker = Self {
             entries,
             mode,
-            filter: String::new(),
+            filter: TreeFilter::default(),
+            search: String::new(),
             selected: 0,
-            current_leaf_id,
+            current_leaf,
         };
-        let visible = picker.visible();
-        let by_id: std::collections::HashMap<_, _> = picker
-            .entries
-            .iter()
-            .map(|entry| (entry.id.as_str(), entry))
-            .collect();
-        let mut current = picker.current_leaf_id.as_deref();
-        let mut seen = std::collections::HashSet::new();
-        let mut selected = None;
-        while let Some(id) = current {
-            if !seen.insert(id) {
-                break;
-            }
-            if let Some(index) = visible.iter().position(|entry| entry.id == id) {
-                selected = Some(index);
-                break;
-            }
-            current = by_id.get(id).and_then(|entry| entry.parent_id.as_deref());
-        }
-        picker.selected = selected.unwrap_or_else(|| visible.len().saturating_sub(1));
+        picker.select_current();
         picker
     }
 
+    /// 选中当前位置；它被过滤掉时选最近的祖先。
+    fn select_current(&mut self) {
+        let parents: HashMap<&str, Option<&str>> = self
+            .entries
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry.parent_id.as_deref()))
+            .collect();
+        let visible: HashMap<&str, usize> = self
+            .visible()
+            .into_iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.id.as_str(), index))
+            .collect();
+        let mut current = self.current_leaf.as_deref();
+        let mut seen = HashSet::new();
+        let selected = loop {
+            match current {
+                Some(id) if seen.insert(id) => match visible.get(id) {
+                    Some(index) => break *index,
+                    None => current = parents.get(id).copied().flatten(),
+                },
+                _ => break visible.len().saturating_sub(1),
+            }
+        };
+        self.selected = selected;
+    }
+
     pub(crate) fn visible(&self) -> Vec<&Entry> {
+        let search = self.search.to_lowercase();
+        let words: Vec<&str> = search.split_whitespace().collect();
         self.entries
             .iter()
+            .filter(|entry| match self.mode {
+                TreeMode::Navigate => self.filter.accepts(entry),
+                TreeMode::Fork => user_text(entry).is_some_and(|text| !text.is_empty()),
+            })
             .filter(|entry| {
-                let text = entry_text(entry);
-                let is_forkable_user = matches!(
-                    &entry.payload,
-                    EntryPayload::Message(ahx_core::Message::User(message))
-                        if !message.content.is_empty()
-                );
-                (self.mode != TreePickerMode::Fork || is_forkable_user)
-                    && (self.filter.is_empty()
-                        || text.to_lowercase().contains(&self.filter.to_lowercase()))
+                let text = entry_text(entry).to_lowercase();
+                words.iter().all(|word| text.contains(word))
             })
             .collect()
     }
 
-    pub(crate) fn append_filter(&mut self, text: &str) {
-        self.filter.extend(text.chars().filter(|c| !c.is_control()));
+    pub(crate) fn search_for(&mut self, text: &str) {
+        self.search.extend(text.chars().filter(|c| !c.is_control()));
         self.selected = self.visible().len().saturating_sub(1);
     }
 
-    pub(crate) fn move_selection(&mut self, delta: isize) {
-        let len = self.visible().len();
-        if len > 0 {
-            self.selected = (self.selected as isize + delta).clamp(0, len as isize - 1) as usize;
-        }
+    fn set_filter(&mut self, filter: TreeFilter) {
+        // 再按一次回到默认。
+        self.filter = if self.filter == filter {
+            TreeFilter::Default
+        } else {
+            filter
+        };
+        self.select_current();
+    }
+
+    fn cycle_filter(&mut self, step: isize) {
+        let count = TreeFilter::ORDER.len().cast_signed();
+        let index = TreeFilter::ORDER
+            .iter()
+            .position(|filter| *filter == self.filter)
+            .unwrap_or(0)
+            .cast_signed();
+        self.filter = TreeFilter::ORDER[(index + step).rem_euclid(count).cast_unsigned()];
+        self.select_current();
     }
 }
 
 impl App {
-    pub(crate) async fn open_tree_picker(&mut self, mode: TreePickerMode) {
-        if self.busy || self.compacting || self.bash_running() {
-            self.notify("请求进行中");
+    pub(crate) async fn open_tree(&mut self, mode: TreeMode) {
+        if self.busy {
+            self.transcript.status("请求进行中，结束后再打开");
             return;
         }
-        let (entries, current_leaf_id) = {
+        let (entries, leaf) = {
             let agent = self.agent.lock().await;
             (
                 agent.entries().to_vec(),
                 agent.active_leaf_id().map(str::to_owned),
             )
         };
-        let picker = TreePicker::new_at_leaf(entries, mode, current_leaf_id);
+        let picker = TreePicker::new(entries, mode, leaf);
         if picker.visible().is_empty() {
-            self.notify(if mode == TreePickerMode::Fork {
-                "No messages to fork from"
-            } else {
-                "No entries in session"
+            self.transcript.status(match mode {
+                TreeMode::Fork => "No messages to fork from",
+                TreeMode::Navigate => "No entries in session",
             });
             return;
         }
-        self.tree_picker = Some(picker);
-        self.completion = None;
-        self.scroll.offset = None;
+        self.open(Dialog::Tree(picker));
     }
 
-    pub(crate) async fn tree_picker_key(&mut self, key: KeyEvent) {
+    pub(super) async fn tree_picker_key(&mut self, key: KeyEvent) {
+        let Some(Dialog::Tree(picker)) = &mut self.dialog else {
+            return;
+        };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let total = picker.visible().len();
         match key.code {
-            KeyCode::Esc => self.tree_picker = None,
-            KeyCode::Up => {
-                if let Some(picker) = &mut self.tree_picker {
-                    picker.move_selection(-1)
-                }
+            KeyCode::Esc if !picker.search.is_empty() => {
+                picker.search.clear();
+                picker.select_current();
             }
-            KeyCode::Down => {
-                if let Some(picker) = &mut self.tree_picker {
-                    picker.move_selection(1)
-                }
+            _ if cancels(key) => self.dialog = None,
+            KeyCode::Enter => self.select_tree_entry().await,
+            KeyCode::Home => picker.selected = 0,
+            KeyCode::End => picker.selected = total.saturating_sub(1),
+            KeyCode::Left if !ctrl && !alt => {
+                picker.selected = picker.selected.saturating_sub(PAGE);
             }
-            KeyCode::PageUp => {
-                if let Some(picker) = &mut self.tree_picker {
-                    picker.move_selection(-TREE_PAGE_STEP)
-                }
+            KeyCode::Right if !ctrl && !alt => {
+                picker.selected = (picker.selected + PAGE).min(total.saturating_sub(1));
             }
-            KeyCode::PageDown => {
-                if let Some(picker) = &mut self.tree_picker {
-                    picker.move_selection(TREE_PAGE_STEP)
-                }
+            KeyCode::Char('d') if ctrl => picker.set_filter(TreeFilter::Default),
+            KeyCode::Char('t') if ctrl => picker.set_filter(TreeFilter::NoTools),
+            KeyCode::Char('u') if ctrl => picker.set_filter(TreeFilter::UserOnly),
+            KeyCode::Char('a') if ctrl => picker.set_filter(TreeFilter::All),
+            KeyCode::Char('o' | 'O') if ctrl => {
+                let back = key.modifiers.contains(KeyModifiers::SHIFT);
+                picker.cycle_filter(if back { -1 } else { 1 });
             }
-            KeyCode::Home => {
-                if let Some(picker) = &mut self.tree_picker {
-                    picker.selected = 0;
-                }
-            }
-            KeyCode::End => {
-                if let Some(picker) = &mut self.tree_picker {
-                    picker.selected = picker.visible().len().saturating_sub(1);
+            KeyCode::Char('x') if ctrl => {
+                let text = picker
+                    .visible()
+                    .get(picker.selected)
+                    .map(|entry| entry_text(entry));
+                if let Some(text) = text {
+                    self.copy(&text).await;
                 }
             }
             KeyCode::Backspace => {
-                if let Some(picker) = &mut self.tree_picker {
-                    picker.filter.pop();
-                    picker.selected = picker.visible().len().saturating_sub(1);
+                picker.search.pop();
+                picker.selected = picker.visible().len().saturating_sub(1);
+            }
+            KeyCode::Char(c) if !ctrl && !alt => picker.search_for(c.encode_utf8(&mut [0; 4])),
+            _ => {
+                if let Some(selected) = moved(picker.selected, total, key, PAGE) {
+                    picker.selected = selected;
                 }
             }
-            KeyCode::Enter => self.select_tree_entry().await,
-            KeyCode::Char(character)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
-                if let Some(picker) = &mut self.tree_picker {
-                    picker.append_filter(&character.to_string());
-                }
-            }
-            _ => {}
         }
     }
 
     async fn select_tree_entry(&mut self) {
-        let Some(picker) = self.tree_picker.take() else {
+        let Some(Dialog::Tree(picker)) = self.dialog.take() else {
             return;
         };
         let Some(entry) = picker
@@ -182,142 +247,114 @@ impl App {
             return;
         };
         match picker.mode {
-            TreePickerMode::Navigate => self.navigate_tree(entry).await,
-            TreePickerMode::Fork => self.fork_from_entry(entry).await,
+            TreeMode::Navigate => self.navigate_tree(entry).await,
+            TreeMode::Fork => self.fork_from_entry(entry).await,
         }
     }
 
+    /// 选中用户消息时回到它之前，原文放进输入框重新编辑。
     async fn navigate_tree(&mut self, target: Entry) {
-        let (leaf_id, editor_text) = match &target.payload {
-            EntryPayload::Message(ahx_core::Message::User(user)) => {
-                (target.parent_id.clone(), Some(user.content.clone()))
-            }
-            _ => (Some(target.id.clone()), None),
+        let (leaf, text) = match user_text(&target) {
+            Some(text) => (target.parent_id.clone(), Some(text.to_owned())),
+            None => (Some(target.id.clone()), None),
         };
-        let current_leaf = self.agent.lock().await.active_leaf_id().map(str::to_owned);
-        if current_leaf.as_deref() == Some(target.id.as_str())
-            && leaf_id.as_deref() == Some(target.id.as_str())
-        {
-            self.notify("Already at this point");
+        let current = self.agent.lock().await.active_leaf_id().map(str::to_owned);
+        if text.is_none() && current.as_deref() == Some(target.id.as_str()) {
+            self.transcript.status("Already at this point");
             return;
         }
         let entries = self.agent.lock().await.entries().to_vec();
-        self.restore_branch_model(&entries, leaf_id.as_deref())
-            .await;
-        let active_entries;
-        {
+        self.restore_branch_model(&entries, leaf.as_deref()).await;
+        let moved = {
             let mut agent = self.agent.lock().await;
-            if let Err(error) = agent.navigate_to(leaf_id.as_deref()) {
-                drop(agent);
-                self.notify(error);
-                return;
-            }
+            let moved = agent.navigate_to(leaf.as_deref());
             self.context_usage = agent.context_usage();
             self.thinking_level = agent.thinking_level();
-            active_entries = agent.active_entries();
+            moved.map(|()| agent.active_entries())
+        };
+        match moved {
+            Ok(entries) => self.show_entries(&entries),
+            Err(error) => {
+                self.transcript.push(Item::error(error));
+                return;
+            }
         }
-        self.rebuild_session_lines(&active_entries);
-        if let Some(text) = editor_text.filter(|_| self.input.is_empty()) {
-            self.input.clear();
-            self.input.insert_str(text);
+        if let Some(text) = text.filter(|_| self.editor.is_empty()) {
+            self.editor.set_text(&text);
         }
-        self.notify("Navigated to selected point");
+        self.transcript.status("Navigated to selected point");
     }
 
     async fn fork_from_entry(&mut self, selected: Entry) {
-        let EntryPayload::Message(ahx_core::Message::User(user)) = selected.payload else {
+        let Some(text) = user_text(&selected).map(str::to_owned) else {
             return;
         };
-        let source_path = self.session_path.clone();
-        let all_entries = self.agent.lock().await.entries().to_vec();
-        let branch = ahx_core::branch_entries(&all_entries, selected.parent_id.as_deref());
-        let branch_is_empty = branch.is_empty();
-        let model_state = self.current_model.map(|index| {
-            let model = &self.catalog.entries()[index];
-            (model.provider.clone(), model.model.clone())
-        });
-        if self.session_enabled {
+        let source = self.session_path.clone();
+        let entries = self.agent.lock().await.entries().to_vec();
+        let branch = ahx_core::branch_entries(&entries, selected.parent_id.as_deref());
+        let (id, forked, writer) = if self.session_enabled {
             let Some(store) = self.session_store.clone() else {
-                self.notify("会话存储不可用");
+                self.transcript.push(Item::error("会话存储不可用"));
                 return;
             };
-            match store.fork_branch(source_path.as_deref(), &branch) {
+            match store.fork_branch(source.as_deref(), &branch) {
                 Ok((loaded, writer)) => {
-                    let session_path = writer.path().to_path_buf();
-                    let entries = loaded.entries;
-                    let active_entries;
-                    {
-                        let mut agent = self.agent.lock().await;
-                        agent.clear_entry_sink();
-                        agent.replace_session(loaded.id, entries);
-                        agent.set_entry_sink(move |entry| writer.append(entry));
-                        if branch_is_empty {
-                            agent.begin_session();
-                            if let Some((provider, model_id)) = &model_state {
-                                agent.record_model_change(provider, model_id);
-                            }
-                            agent.record_thinking_level();
-                        }
-                        self.context_usage = agent.context_usage();
-                        self.thinking_level = agent.thinking_level();
-                        active_entries = agent.active_entries();
-                    }
-                    self.session_path = Some(session_path);
                     self.session_name = loaded.name;
-                    self.restore_branch_model(
-                        &active_entries,
-                        active_entries.last().map(|entry| entry.id.as_str()),
-                    )
-                    .await;
-                    self.rebuild_session_lines(&active_entries);
+                    (loaded.id, loaded.entries, Some(writer))
                 }
                 Err(error) => {
-                    self.notify(format!("无法分叉会话：{error:#}"));
+                    self.transcript
+                        .push(Item::error(format!("无法分叉会话：{error:#}")));
                     return;
                 }
             }
         } else {
-            let forked = rechain(branch);
-            let active_entries;
-            {
-                let mut agent = self.agent.lock().await;
-                agent.replace_session(uuid::Uuid::now_v7(), forked);
-                if branch_is_empty {
-                    agent.begin_session();
-                    if let Some((provider, model_id)) = &model_state {
-                        agent.record_model_change(provider, model_id);
-                    }
-                    agent.record_thinking_level();
-                }
-                self.context_usage = agent.context_usage();
-                active_entries = agent.active_entries();
-            }
-            self.session_path = None;
             self.session_name = None;
-            self.restore_branch_model(
-                &active_entries,
-                active_entries.last().map(|entry| entry.id.as_str()),
-            )
-            .await;
-            self.rebuild_session_lines(&active_entries);
-        }
-        self.input.clear();
-        self.input.insert_str(user.content);
-        self.notify("Forked to new session");
+            (uuid::Uuid::now_v7(), rechain(branch.clone()), None)
+        };
+        self.session_path = writer.as_ref().map(|writer| writer.path().to_path_buf());
+
+        let current_model = self.current_model.map(|index| {
+            let model = &self.catalog.entries()[index];
+            (model.provider.clone(), model.model.clone())
+        });
+        let active = {
+            let mut agent = self.agent.lock().await;
+            agent.clear_entry_sink();
+            agent.replace_session(id, forked);
+            if let Some(writer) = writer {
+                agent.set_entry_sink(move |entry| writer.append(entry));
+            }
+            // 从第一条消息分叉时没有历史，新会话要重新记下开头的设置。
+            if branch.is_empty() {
+                agent.begin_session();
+                if let Some((provider, model)) = &current_model {
+                    agent.record_model_change(provider, model);
+                }
+                agent.record_thinking_level();
+            }
+            self.context_usage = agent.context_usage();
+            self.thinking_level = agent.thinking_level();
+            agent.active_entries()
+        };
+        let leaf = active.last().map(|entry| entry.id.clone());
+        self.restore_branch_model(&active, leaf.as_deref()).await;
+        self.show_entries(&active);
+        self.total_usage().await;
+        self.editor.set_text(&text);
+        self.transcript.status("Forked to new session");
     }
 
-    async fn restore_branch_model(&mut self, entries: &[Entry], leaf_id: Option<&str>) {
-        let branch = ahx_core::branch_entries(entries, leaf_id);
-        let selected = branch.iter().rev().find_map(|entry| match &entry.payload {
+    /// 换回这条分支最后使用的模型。
+    async fn restore_branch_model(&mut self, entries: &[Entry], leaf: Option<&str>) {
+        let branch = ahx_core::branch_entries(entries, leaf);
+        let index = branch.iter().rev().find_map(|entry| match &entry.payload {
             EntryPayload::ModelChange { provider, model_id } => {
-                Some((provider.as_str(), model_id.as_str()))
+                Some(self.catalog.position(provider, model_id))
             }
             _ => None,
         });
-        let Some((provider, model_id)) = selected else {
-            return;
-        };
-        let Some(index) = self.catalog.position(provider, model_id) else {
+        let Some(index) = index.flatten() else {
             return;
         };
         let Ok(switch) = self.catalog.connect(index) else {
@@ -329,6 +366,7 @@ impl App {
         self.context_usage = agent.context_usage();
         self.current_model = Some(index);
         self.thinking_level = agent.thinking_level();
+        self.thinking_levels = agent.thinking_settings().supported_levels();
     }
 }
 
@@ -341,37 +379,38 @@ fn rechain(mut entries: Vec<Entry>) -> Vec<Entry> {
     entries
 }
 
+/// 用户消息的文字；别的条目返回 None。
+fn user_text(entry: &Entry) -> Option<&str> {
+    match &entry.payload {
+        EntryPayload::Message(
+            Message::User(UserMessage { content }) | Message::UserWithImages { content, .. },
+        ) => Some(content),
+        _ => None,
+    }
+}
+
+/// 条目的正文，用于搜索和复制。
 pub(crate) fn entry_text(entry: &Entry) -> String {
     match &entry.payload {
-        EntryPayload::Message(ahx_core::Message::User(message)) => message.content.clone(),
-        EntryPayload::Message(ahx_core::Message::UserWithImages { content, images }) => {
-            format!(
-                "{}{}",
-                content,
-                if images.is_empty() { "" } else { " [image]" }
-            )
-        }
-        EntryPayload::Message(ahx_core::Message::Assistant(message)) => message.text(),
-        EntryPayload::Message(ahx_core::Message::ToolResult(message)) => message.content.clone(),
-        EntryPayload::Message(ahx_core::Message::ToolResultWithImages { result, images }) => {
-            format!(
-                "{}{}",
-                result.content,
-                if images.is_empty() { "" } else { " [image]" }
-            )
-        }
-        EntryPayload::Message(ahx_core::Message::BashExecution(message)) => message.command.clone(),
-        EntryPayload::Message(ahx_core::Message::System(_)) => "System prompt".into(),
-        EntryPayload::Message(ahx_core::Message::Custom(custom)) => custom.content.clone(),
-        EntryPayload::Message(ahx_core::Message::CompactionSummary { summary, .. }) => {
-            summary.clone()
-        }
-        EntryPayload::ModelChange { provider, model_id } => format!("Model: {provider}/{model_id}"),
-        EntryPayload::ThinkingLevelChange { level } => format!("Thinking: {level}"),
-        EntryPayload::SessionInfo { name } => name.clone().unwrap_or_else(|| "Session info".into()),
-        EntryPayload::Compaction(entry) => entry.summary.clone(),
-        EntryPayload::ContextOmission { target_id } => format!("Omitted: {target_id}"),
+        EntryPayload::Message(message) => match message {
+            Message::User(UserMessage { content }) | Message::UserWithImages { content, .. } => {
+                content.clone()
+            }
+            Message::Assistant(message) => message.text(),
+            Message::ToolResult(result) | Message::ToolResultWithImages { result, .. } => {
+                result.content.clone()
+            }
+            Message::BashExecution(message) => message.command.clone(),
+            Message::System(_) => String::new(),
+            Message::Custom(custom) => custom.content.clone(),
+            Message::CompactionSummary { summary, .. } => summary.clone(),
+        },
+        EntryPayload::Compaction(compaction) => compaction.summary.clone(),
         EntryPayload::CompactionFailure { error_message, .. } => error_message.clone(),
+        EntryPayload::ModelChange { provider, model_id } => format!("{provider}/{model_id}"),
+        EntryPayload::ThinkingLevelChange { level } => level.to_string(),
+        EntryPayload::SessionInfo { name } => name.clone().unwrap_or_default(),
+        EntryPayload::ContextOmission { target_id } => target_id.clone(),
         EntryPayload::TurnStatus {
             outcome, ended_at, ..
         } => format!("{outcome} · {ended_at}"),

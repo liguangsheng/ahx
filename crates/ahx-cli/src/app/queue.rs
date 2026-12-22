@@ -1,21 +1,21 @@
+//! 忙时发送的消息先排队：引导消息插进当前这一轮，后续消息等这一轮结束。
+
 use super::*;
 
 impl App {
-    pub(crate) fn queue_input(&mut self, follow_up: bool) {
-        let prompt = self.input.lines().join("\n");
-        if prompt.trim().is_empty() {
+    /// Alt-Enter：等这一轮结束再发。
+    pub(super) fn queue_follow_up(&mut self) {
+        let prompt = self.editor.take();
+        if prompt.is_empty() {
             return;
         }
-        self.record_input_history(&prompt);
-        self.input = editor();
+        self.editor.remember(&prompt);
         self.completion = None;
-        self.queued_messages = if follow_up {
-            self.agent_queue.follow_up(prompt)
-        } else {
-            self.agent_queue.steer(prompt)
-        };
+        self.queued_messages = self.agent_queue.follow_up(prompt);
+        self.transcript.scroll_to_end();
     }
 
+    /// 把排队的消息放回输入框，返回条数。
     pub(crate) fn restore_queued_messages(&mut self) -> usize {
         let pending = self.agent_queue.clear();
         let count = pending.steering.len() + pending.follow_up.len();
@@ -25,13 +25,11 @@ impl App {
         }
         let mut messages = pending.steering;
         messages.extend(pending.follow_up);
-        let current = self.input.lines().join("\n");
+        let current = self.editor.expanded();
         if !current.trim().is_empty() {
             messages.push(current);
         }
-        self.input = editor();
-        self.input.insert_str(messages.join("\n\n"));
-        self.reset_input_history_navigation();
+        self.editor.set_text(&messages.join("\n\n"));
         self.completion = None;
         count
     }
@@ -40,18 +38,14 @@ impl App {
         if self.busy || self.turn_task.is_some() || !self.agent_queue.has_items() {
             return false;
         }
-        let cancellation = CancellationToken::new();
-        self.cancel_token = Some(cancellation.clone());
-        self.busy = true;
-        self.outcome = Outcome::Done;
-        self.turn_started = Some(self.motion.now);
+        let cancellation = self.begin_work();
         let agent = Arc::clone(&self.agent);
         let events = self.event_tx.clone();
         let thinking_level = self.thinking_level;
         self.turn_task = Some(tokio::spawn(async move {
             let mut agent = agent.lock().await;
             agent.set_thinking_level(thinking_level);
-            let started = std::time::Instant::now();
+            let started = Instant::now();
             if let Some(result) = agent
                 .run_queued(cancellation, |event| {
                     let _ = events.send(event);

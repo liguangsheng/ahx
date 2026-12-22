@@ -144,7 +144,7 @@ ahx --model hosted-reasoner --thinking high
 ahx --api-key-env PROJECT_LLM_KEY
 ```
 
-provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示名，`api` 是协议类型，`baseUrl` 与 Pi 使用相同名称，模型的 `id` 对应 `model`；模型放在所属 provider 的 `models` 对象中，`api` 和 `baseUrl` 既可以写在 provider 上，也可以写在单个模型上。`defaultModel` 指默认 provider 下的模型别名。价格等元数据 ahx 尚未使用；`contextWindow` 与 thinking 配置见下文。密钥使用 `apiKeyEnv` 引用环境变量：Pi 里写成 `"$NAME"` 的 `apiKey` 对应 `apiKeyEnv: "NAME"`，不要把明文密钥抄进配置文件。旧配置中顶层 `models` 仍可读取，但建议迁移到 `providers.<provider>.models`；旧模型的 `provider` 字段迁移时不再需要。
+provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示名，`api` 是协议类型，`baseUrl` 与 Pi 使用相同名称，模型的 `id` 对应 `model`；模型放在所属 provider 的 `models` 对象中，`api` 和 `baseUrl` 既可以写在 provider 上，也可以写在单个模型上。`defaultModel` 指默认 provider 下的模型别名。`contextWindow`、价格与 thinking 配置见下文。密钥使用 `apiKeyEnv` 引用环境变量：Pi 里写成 `"$NAME"` 的 `apiKey` 对应 `apiKeyEnv: "NAME"`，不要把明文密钥抄进配置文件。旧配置中顶层 `models` 仍可读取，但建议迁移到 `providers.<provider>.models`；旧模型的 `provider` 字段迁移时不再需要。
 
 同一个别名出现在多个 provider 时，选择器用 `provider/别名` 区分；同一个模型 ID 出现在多个 provider 时，也可直接用 `provider/模型ID` 查找。`api` 决定使用的 adapter；目前支持 `openai-completions`、`anthropic-messages`、`openai-responses` 和 `google-generative-ai`。未支持的协议会在启动前报错，不会把请求发到错误端点；`/model` 中暂未支持的模型会标为不可用。
 
@@ -198,7 +198,18 @@ provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示
 }
 ```
 
-空闲顶栏显示上下文占用，例如 `12k/128k (9.4%)`；数字缩写与百分比格式对齐 Pi，超过 70% 用琥珀色，超过 90% 用红色。占用从日志末尾查找最近一条有效 assistant 用量：优先 `total_tokens`，为 0 时用输入加输出；之后的日志消息按字符数除以 4 向上估算。没有有效用量时估算全部日志；错误和中断回复不提供用量，但其内容仍参与估算。启动时和 `/new` 后显示零占用。切换模型会更新窗口并保留占用。图片估算按每张 1200 token 计；当前不做自动缩放或生成费用估算。
+`cost` 是模型的价格，格式同 Pi，单位是每百万 token 多少美元；配置后页脚和 `/session` 显示本会话累计的费用，没有配置的模型不计：
+
+```json
+"hosted-coder": {
+  "model": "vendor/coder-model",
+  "cost": { "input": 5, "output": 25, "cacheRead": 0.5, "cacheWrite": 6.25 }
+}
+```
+
+分档计价的模型再加 `tiers`，例如 `"tiers": [{ "inputTokensAbove": 272000, "input": 10, "output": 50, "cacheRead": 1, "cacheWrite": 12.5 }]`：输入（含缓存）超过门槛时，整个请求按这一档计价。
+
+页脚显示上下文占用，例如 `12k/128k (9.4%)`，超过 70% 变成警告色，超过 90% 变成错误色。占用从日志末尾查找最近一条有效 assistant 用量：优先 `total_tokens`，为 0 时用输入加输出；之后的日志消息按字符数除以 4 向上估算。没有有效用量时估算全部日志；错误和中断回复不提供用量，但其内容仍参与估算。启动时和 `/new` 后显示零占用。切换模型会更新窗口并保留占用。图片估算按每张 1200 token 计，不做自动缩放。
 
 `openai` 格式在启用 reasoning effort 时发送映射值作为 `reasoning_effort`；`off` 仅在映射了值时发送，例如 `"none"`。`zai` 格式发送 `thinking = {type = "enabled", clear_thinking = false}` 或 `{type = "disabled"}`，并在支持时一并发送 `reasoning_effort`。不支持 reasoning 的模型不会发送推理参数。历史 assistant 的 thinking 块不会回放给 completions；若兼容项要求且推理已启用，回放消息会补空 `reasoning_content`。
 
@@ -253,7 +264,7 @@ provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示
 - 不输出 Pi 的 `<docs>` 段：那是指向 Pi 安装包文档的路径，ahx 没有等价文件。`bash` 的“可以查看 `PI_*` 环境变量”准则按 Pi 原样保留，但 ahx 目前不注入这些变量。
 - 同名提示词文件不合并：已信任的项目文件存在时取代全局同名文件；文件为空则使用内置 preamble，不回落到全局文件。
 - `--system-prompt <TEXT|PATH>` 优先于所有 `SYSTEM.md`；`--append-system-prompt <TEXT|PATH>` 可多次给出，取代 `APPEND_SYSTEM.md`。参数指向已存在的文件时读文件，否则按字面文本处理。旧参数 `--system` 仍可用。
-- 启动页显示实际生效的来源，例如 `SYSTEM.md · 项目`。
+- 启动时的 `[Context]` 一栏列出实际生效的文件，例如 `~/.ahx/AGENTS.md, .ahx/SYSTEM.md`。
 - OpenAI 的指令角色按 Pi 的规则选择：推理模型的 Responses 默认使用 `developer`；Chat Completions 在 `openai` provider 或官方端点默认使用 `developer`，其他兼容端点默认使用 `system`。provider / model 的 `compat.supportsDeveloperRole` 可显式覆盖，模型级优先；非推理模型始终使用 `system`。选择 `--thinking off` 不会改变模型本身的角色规则。
 - Pi 1.10 对照样本可用 `node scripts/pi_developer_fixtures.mjs <Pi 的 node_modules 目录>` 重新生成；完整 tools / skills / model 组合用 `node scripts/pi_skills_fixtures.mjs <Pi 的 node_modules 目录>`。测试本身不依赖本机安装 Pi。
 
@@ -277,62 +288,91 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 2. 否则查 `~/.ahx/trust.json`，当前目录或最近祖先目录的决定生效；
 3. 否则按 `defaultProjectTrust`（`ask` / `always` / `never`，默认 `ask`）。
 
-`ask` 时启动会弹出全屏对话框：信任此目录、信任上级目录、仅本次信任、不信任、仅本次不信任。`Esc` 等同仅本次不信任。只有存在本次会用到的项目文件时才询问；未信任时跳过项目文件并提示。工作区就是 home 时，`.ahx` 即全局目录，不需要信任。`trust.json` 与 Pi 同格式，权限 0600。
+`ask` 时启动会先问：信任此目录、信任上级目录、仅本次信任、不信任、仅本次不信任。`Esc` 等同仅本次不信任。只有存在本次会用到的项目文件时才询问；未信任时跳过项目文件并提示。工作区就是 home 时，`.ahx` 即全局目录，不需要信任。`trust.json` 与 Pi 同格式，权限 0600。
 
 ## 全屏工作台
 
-界面使用 `ratatui` + `ratatui-textarea`，深色风格，不依赖 Nerd Font。顶部不设标题栏；会话流占主要区域，输入框固定在底部，补全菜单出现在输入框下方。
+界面照 Pi 的全屏模式：配色、对话流的排版、按键和选择器都与 Pi 1.11.0 一致，页脚用 `pi-powerline-footer` 的样式。比 Pi 多两处：输入框上边线写着已经多久；每轮结束时加一行结果，例如 `● Done · ended 2026-12-22 14:03:05 +08:00 · 4.5s · 42k tokens · 4 rounds`，它只用于显示，不进入请求。
 
-- **会话流**：用户与助手消息都按 Markdown 渲染，不显示重复的 `YOU` / `AHX` 前缀；消息与工具块之间留一行间隔。左侧色条区分用户、助手、thinking、工具和错误。thinking 默认可见并以斜体显示，`Ctrl-T` 隐藏时保留 `Thinking...` 占位。工具调用显示名称、关键参数、状态和耗时；结果按工具类型提供紧凑预览（read 和 todo 默认折叠结果、write 展示最多 10 行内容、bash 显示末尾 5 行、grep/find/ls 显示前 15/20 行、edit 显示 diff 预览），`Ctrl-O` 展开或收起调用参数与完整结果。工具进度随事件更新。
-- **输入框与状态**：输入框上边框左侧显示运行 spinner 和耗时（留两个空格；小于一分钟精确到 0.1 秒，之后按 d/h/m/s）；下方状态栏左对齐显示工作区路径、上下文窗口用量、模型和 thinking 档位，以及插件的标签；插件面板显示在输入框上方，最多占三分之一屏；每轮结束后在会话流中追加一条状态记录，包含结局、本地结束时间、持续时间、token 用量和轮数。状态记录只用于界面展示，不进入模型请求上下文。`↑` / `↓` 浏览输入历史并恢复草稿。以 `!` 开头的输入直接在当前 shell 执行，`!!` 执行但不进上下文；执行期间按 Esc 取消。忙时 Enter 排队为 steering，Tab 或 Alt+Enter 排队为 follow-up，空闲时 Tab 用于补全。队列显示在输入框上方，Alt+Up 取回排队文本；Esc 取消当前运行并把未送达文本放回输入框。忙时 `!` 命令仍等本轮结束后再写入日志。
+- **对话流**：用户消息和工具块有整行底色，工具块按“执行中、成功、失败”换色。`read`、`grep` 等工具默认只显示几行，`Ctrl-O` 全部展开，用鼠标点一下只展开那一块。`edit` 的 diff 标出一行里改动的词。
+- **输入框**：上边线左侧显示正在做什么、已经多久，右端是会话名。边线颜色随 thinking 档位变化，以 `!` 开头时换成另一种颜色。插件的面板（例如任务计划）和排队的消息显示在输入框上方。
+- **页脚**：模型、thinking 档位、路径、git 分支和改动数、上下文占用、缓存、费用、插件的标签。上下文占用后面的 `AC` 表示会自动压缩；费用只在模型配置了价格时显示。
+- **滚动**：向上滚动后，新内容不会把视图拉回底部；按 `Ctrl-End` 或点“Jump to latest message”回到最新。
 
-启动页显示 logo、工作区路径和生效的提示词来源。输入 `/` 弹出命令补全菜单，`F1` 打开快捷键表；插件列表用 `/plugins` 查看。
+退出后会打印回到这个会话的命令。
 
-动效包括启动淡入、新消息入场、流式回复的色条呼吸，以及输入框边框和运行状态的呼吸/转圈。动画按时间驱动，约 30 FPS；空闲时不持续重绘。
+### 命令
 
-```sh
-# 关闭装饰动效，保留状态更新
-cargo run --release -- --no-motion
-# 也可设置 AHX_NO_MOTION=true；运行时输入 /motion 切换
-```
+| 命令 | 作用 |
+| --- | --- |
+| `/model [词]`、`/thinking [档位]` | 切换模型、thinking 档位，见下文 |
+| `/tree`、`/fork` | 浏览会话树并跳到某一处；从某条用户消息分叉出新会话 |
+| `/new`、`/resume`、`/name <名字>`、`/session` | 新建、续接、命名会话，查看会话信息 |
+| `/compact [指令]` | 压缩上下文 |
+| `/copy` | 复制最后一条回复 |
+| `/hotkeys` | 列出全部快捷键，同 `F1` |
+| `/plugins`、`/motion`、`/quit` | 查看插件、开关动画、退出 |
+
+`!命令` 直接执行一条 shell 命令，命令和输出会进入之后的请求；`!!命令` 只显示，不进入请求。
+
+### 快捷键
 
 | 操作 | 快捷键 |
 | --- | --- |
-| 发送 / 引导消息 | `Enter` |
-| 换行 | `Shift+Enter` / `Ctrl-J` |
-| 浏览输入历史 | `↑` / `↓`（输入框首尾） |
-| 排队后续消息 | `Alt+Enter`；忙时也可按 `Tab` |
-| 取回所有排队消息 | `Alt+Up` |
-| 取消当前请求 | `Esc` |
-| 空编辑器打开会话树 | `Esc` `Esc`（500 ms 内） |
-| 帮助 | `F1`；空闲时也可按 `Esc` |
-| 滚动历史 | `PageUp` / `PageDown` / 鼠标滚轮 |
-| 回到最新消息 | `Ctrl-End` |
-| 显示 / 隐藏 thinking 块（隐藏时保留占位） | `Ctrl-T` |
-| 展开 / 收起工具详情 | `Ctrl-O` |
-| 切换 thinking 档位 | `Shift+Tab`；或 `/thinking` |
-| 选择模型（同 `/model`） | `Ctrl-L` |
-| 切到下一个 / 上一个模型 | `Ctrl-P` / `Shift+Ctrl-P`（或 `Alt-P`） |
-| 退出并恢复终端 | `Ctrl-C` |
+| 发送；忙时插进当前这一轮 | `Enter` |
+| 忙时等这一轮结束再发 | `Alt-Enter` |
+| 取回排队的消息 | `Alt-Up` |
+| 换行 | `Shift-Enter` / `Ctrl-J` |
+| 取消当前请求或 `!` 命令 | `Esc` |
+| 打开会话树（输入框为空时） | `Esc` `Esc` |
+| 清空输入框；再按一次退出 | `Ctrl-C` |
+| 退出（输入框为空时） | `Ctrl-D` |
+| 浏览输入历史 | `↑` / `↓` |
+| 补全命令、`@文件` 或路径 | `Tab` |
+| 用外部编辑器写消息 | `Ctrl-G` |
+| 复制最后一条回复 | `Ctrl-X` |
+| 粘贴文字；剪贴板里是图片时粘贴它的路径 | `Ctrl-V` |
+| 展开 / 收起工具输出 | `Ctrl-O` |
+| 显示 / 隐藏 thinking | `Ctrl-T` |
+| 切换 thinking 档位 | `Shift-Tab` |
+| 选择模型；下一个 / 上一个模型 | `Ctrl-L`；`Ctrl-P` / `Shift-Ctrl-P`（或 `Alt-P`） |
+| 滚动 | `PageUp` / `PageDown` / 滚轮 |
+| 上一条 / 下一条用户消息 | `Ctrl-Up` / `Ctrl-Down` |
+| 开头 / 最新消息 | `Ctrl-Home` / `Ctrl-End` |
+| 挂起到后台 | `Ctrl-Z` |
 
-模型快捷键与 Pi 相同。ahx 启动时开启 kitty 键盘协议，`Shift+Enter`、`Shift+Ctrl-P` 靠它与 `Enter`、`Ctrl-P` 区分；不支持该协议的终端用 `Ctrl-J` 换行、`Alt-P` 切到上一个模型。忙时 Tab 和 `Alt+Enter` 都排队为 follow-up，空闲时 `Alt+Enter` 立即发送；空闲时 Tab 用于补全。
+编辑用的快捷键（按词移动、删除、撤销等）见 `/hotkeys`。`Shift-Enter`、`Shift-Ctrl-P` 靠 kitty 键盘协议与 `Enter`、`Ctrl-P` 区分；不支持该协议的终端用 `Ctrl-J` 和 `Alt-P`。
 
-忙碌时仍可编辑下一条草稿；粘贴多行文本不会直接执行命令。向上滚动后，流式输出不会强制把视图拉回底部。
+鼠标拖选后松开就会复制，双击选词，三击选行；按住 `Shift` 可以用终端自己的选择。复制用 `wl-copy`、`xclip`、`xsel` 或 `pbcopy`；远程会话和没有桌面的环境由终端写剪贴板（OSC 52），在 tmux 里要打开 `set-clipboard`。
 
-`/new` 开启新会话；`/resume` 选择会话；`/tree` 浏览并切换会话分支（`↑↓` 逐条移动，`PgUp/PgDn` 翻页，`Home/End` 跳到首尾）；`/fork` 从消息分叉会话；`/session` 查看会话信息；`/compact [指令]` 压缩上下文；`/plugins` 查看扩展；`/help` 查看快捷键；`/quit` 退出。按 Esc 会请求协作式取消并等待本轮结束：模型请求会立即停止等待，已收到的回复片段作为“中断”assistant 消息保存在日志中，但不会发给后续模型；工具执行期间已完成的结果保留，未完成调用记为错误结果。已经开始的阻塞式文件操作无法中途打断；已发生的文件写入不会撤销。
+会话树里直接输入即可搜索；`Ctrl-D` / `Ctrl-T` / `Ctrl-U` / `Ctrl-A` 依次是默认、不含工具、只看用户消息、全部，`Ctrl-X` 复制选中的条目。会话选择器里 `Tab` 在当前目录和所有目录之间切换。
+
+### 界面设置
+
+写在 `settings.json` 顶层，键名同 Pi：
+
+| 键 | 含义 |
+| --- | --- |
+| `theme` | `system`（默认，由终端自己的配色推出整套颜色）、`dark`、`light`，或 `~/.ahx/themes/<名字>.json`，格式同 Pi 的主题文件；写成 `浅色主题/深色主题` 时按终端背景选一个 |
+| `hideThinkingBlock` | `true` 时 thinking 只显示一行 `Thinking...` |
+| `externalEditor` | `Ctrl-G` 用的编辑器，例如 `"code --wait"`；省略时依次取 `VISUAL`、`EDITOR`、`nano` |
+
+`--no-motion`、`AHX_NO_MOTION=true` 或设置里的 `noMotion` 关闭动画，运行时用 `/motion` 切换。
+
+界面的对照样本由 Pi 自己的界面代码生成：`node scripts/pi_ui_fixtures.mjs <Pi 的 node_modules 目录>`；测试本身不依赖本机安装 Pi。
 
 ### 切换模型
 
 `/model` 的行为与 Pi 相同：
 
-- `/model`：打开选择器。当前模型（✓）和 `defaultModel`（标“默认”）排在最前；其余可用模型在前，协议尚无 adapter 的标“不可用”排在后面。
-- 输入 `/model ` 后的词时，输入框上方实时列出模糊匹配的模型（最多 5 行）。`↑↓` 选择，`Tab` 或 `Enter` 把 `provider/模型ID` 补进输入框，再按 `Enter` 切换；`Esc` 关闭菜单，`Tab` 重新打开。输入 `/` 时同样列出命令，`Enter` 补全并执行。这套按键与 Pi 一致。
+- `/model`：打开选择器。当前模型（✓）和 `defaultModel`（标 `default`）排在最前；协议尚无 adapter 的颜色暗一些，排在最后，选中时显示原因。
+- 输入 `/model ` 后的词时，输入框下方实时列出模糊匹配的模型（最多 5 行）。`↑↓` 选择，`Tab` 或 `Enter` 把 `provider/模型ID` 补进输入框，再按 `Enter` 切换；`Esc` 关闭菜单，`Tab` 重新打开。输入 `/` 时同样列出命令，`Enter` 补全并执行。这套按键与 Pi 一致。
 - 不补全、直接提交 `/model <词>`：精确命中别名、`provider/模型ID` 或唯一的模型 ID 时直接切换；否则以该词为筛选词打开选择器。
-- `Ctrl-L` 等同 `/model`。`Ctrl-P` / `Shift+Ctrl-P` 按目录顺序在可用模型间切到下一个 / 上一个，到头循环；当前模型不在目录里时从第一个（或最后一个）开始。连续切换之间没有新消息时，会话里只保留一张 `MODEL` 卡片。
+- `Ctrl-L` 等同 `/model`。`Ctrl-P` / `Shift+Ctrl-P` 按目录顺序在可用模型间切到下一个 / 上一个，到头循环；当前模型不在目录里时从第一个（或最后一个）开始。
 - 筛选是模糊匹配（`nucleo-matcher`）：按空格或 `/` 拆词，每个词的字符都要在 `provider/模型ID`、显示名和别名里依次出现。结果按匹配度排序，不可用的沉底；输入 `default` 的前缀时默认模型置顶。例如 `/model glm 54`、`/model compat/flash`。
-- 选择器里直接输入继续筛选。`↑↓` 或 `Ctrl-P` / `Ctrl-N` 移动，到头循环；`PgUp` / `PgDn` 翻页；`Enter` 切换，`Ctrl-U` 清空，`Esc` 关闭。底部一行显示选中模型的名称、provider 和协议；不可用时显示原因。
+- 选择器里直接输入继续筛选。`↑↓` 或 `Ctrl-P` / `Ctrl-N` 移动，到头循环；`PgUp` / `PgDn` 翻页；`Enter` 切换，`Ctrl-U` 清空，`Esc` 关闭。
 
-切换保留已提交的会话历史，下一轮请求起使用新模型；请求进行中不能切换。端点只取 `settings.json` 中该模型的配置：`--provider`、`--base-url`、`--api-key`、`--api-key-env` 及对应环境变量只作用于启动模型，避免把密钥发往别的 provider。`--temperature`、`--max-tool-rounds`、`--timeout-seconds` 是会话级调优，切换后仍优先于 settings。不可用的模型只列出，不能切换；配置了 `apiKeyEnv` 而环境变量不存在时，切换后会提示。
+切换保留已提交的会话历史，下一轮请求起使用新模型；请求进行中不能切换模型，thinking 档位可以改，下一轮生效。端点只取 `settings.json` 中该模型的配置：`--provider`、`--base-url`、`--api-key`、`--api-key-env` 及对应环境变量只作用于启动模型，避免把密钥发往别的 provider。`--temperature`、`--max-tool-rounds`、`--timeout-seconds` 是会话级调优，切换后仍优先于 settings。不可用的模型只列出，不能切换；配置了 `apiKeyEnv` 而环境变量不存在时，切换后会提示。
 
 
 ### 任务计划
@@ -395,6 +435,7 @@ ahx --mode json "检查工具调用" > events.jsonl
 ```text
 crates/ahx-core       Model/Tool/Plugin trait、消息、会话与工具循环
 crates/ahx-host       配置、模型目录、提示词、信任、工具选择与 Agent 组装
+crates/ahx-diff       逐行和逐词比较，供 edit 工具和界面使用
 crates/ahx-openai     OpenAI Chat Completions 兼容适配器，支持 JSON/SSE
 crates/ahx-cli        命令行入口与 fullscreen ratatui 前端
 plugins/ahx-workspace 工作区文件插件
@@ -406,7 +447,7 @@ plugins/ahx-todo       todo 工具：分阶段的任务计划
 
 `read` 的参数和输出与 Pi 对齐：`offset` 从 1 起，`limit` 按行选择；默认最多 2000 行或 50KB，超限时只返回完整行并在文本末尾给出续读 offset，截断信息放在 `details.truncation`。PNG、JPEG、GIF 和 WebP 图片会作为 base64 图片附件传给支持视觉的模型；其他图片格式返回明确错误。
 
-`edit` 同 Pi：`edits` 里每段 `oldText` 在原文中恰好出现一次且互不重叠，精确匹配失败时按 Pi 的规则宽松匹配；保留 BOM 与未触碰行的换行风格，成功文本为 `Successfully replaced N block(s) in <path>.`，`details` 带 `diff`、`patch` 与 `firstChangedLine`，`Ctrl-O` 展开卡片时按行上色。
+`edit` 同 Pi：`edits` 里每段 `oldText` 在原文中恰好出现一次且互不重叠，精确匹配失败时按 Pi 的规则宽松匹配；保留 BOM 与未触碰行的换行风格，成功文本为 `Successfully replaced N block(s) in <path>.`，`details` 带 `diff`、`patch` 与 `firstChangedLine`，界面据此显示改动。
 
 `write` 同 Pi：自动建父目录，存在则覆盖，成功文本为 `Successfully wrote to <path>`，不限制内容大小，错误带系统调用与绝对路径。
 

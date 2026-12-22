@@ -1,43 +1,61 @@
+mod commands;
 mod complete;
+#[cfg(test)]
+mod complete_tests;
+mod dialog;
 mod events;
 mod keys;
 mod model;
+#[cfg(test)]
+mod model_tests;
+mod mouse;
+#[cfg(test)]
+mod mouse_tests;
 mod queue;
 #[cfg(test)]
 mod queue_tests;
+#[cfg(test)]
+mod session_tests;
 mod sessions;
+mod shell;
 #[cfg(test)]
 mod tests;
 pub(crate) mod tree;
 #[cfg(test)]
 mod tree_tests;
 
-use crate::motion::Motion;
+pub(crate) use complete::Completion;
+pub(crate) use dialog::{Dialog, ModelPicker, PAGE, ThinkingPicker, window};
+pub(crate) use sessions::SessionPicker;
+
+use crate::{
+    editor::Editor,
+    git::GitWatch,
+    listing::Listing,
+    motion::Motion,
+    selection::Selection,
+    theme::{Display, Theme},
+    transcript::{Header, Item, Position, Transcript},
+};
 use ahx_host::{
     Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage,
     ImageContent, Message, ModelCatalog, PluginView, Plugins, QueueSnapshot, SessionStore,
-    SessionSummary, StopReason, ThinkingLevel, TurnEndReason,
+    ThinkingLevel, TurnEndReason, Usage,
 };
-use ratatui_textarea::{TextArea, WrapMode};
-use std::{collections::VecDeque, path::PathBuf, sync::Arc, time::Duration};
+use ratatui::{layout::Rect, text::Line};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::{
     sync::{Mutex, mpsc},
     task::JoinHandle,
 };
 
-/// 上一轮的结局，用于生成会话流状态消息。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Outcome {
-    #[default]
-    Done,
-    Cancelled,
-    Failed,
-}
-
-// 流式回复被打断时的内部标记；界面只用它给色条上色，不显示文字。
-pub(crate) const CANCELLED: &str = "cancelled";
-pub(crate) const FAILED: &str = "failed";
-const INPUT_HISTORY_LIMIT: usize = 100;
+/// 滚动后滚动条再显示多久；“已复制”也显示这么久。
+const TRANSIENT: Duration = Duration::from_secs(1);
 
 #[derive(Debug)]
 pub(crate) struct InitialPrompt {
@@ -45,141 +63,54 @@ pub(crate) struct InitialPrompt {
     pub(crate) images: Vec<ImageContent>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LineKind {
-    User,
-    Assistant,
-    Tool,
-    Bash,
-    System,
-    Compaction,
-    Thinking,
-    Error,
-    TurnStatus,
+/// 正在做什么，显示在输入框上边线。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Activity {
+    Working,
+    /// 压缩上下文，附带说明。
+    Compacting(String),
+    /// 请求失败，等一会儿重试。
+    Retrying {
+        attempt: usize,
+        max_attempts: usize,
+        seconds: u64,
+    },
 }
 
-enum BashEvent {
-    Chunk(String),
-    Done(Result<ahx_shell::BashRun, String>),
+struct Retry {
+    attempt: usize,
+    max_attempts: usize,
+    until: Instant,
 }
 
-/// `!` / `!!` 命令卡片的状态。
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct BashInfo {
-    pub(crate) exit_code: Option<i32>,
-    pub(crate) cancelled: bool,
-    pub(crate) truncated: bool,
-    pub(crate) failed: bool,
-    pub(crate) duration_ms: u128,
+/// 本会话累计的用量，显示在页脚。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Spending {
+    pub(crate) input: u64,
+    pub(crate) output: u64,
+    pub(crate) cache_read: u64,
+    pub(crate) cache_write: u64,
+    /// 美元；模型没有配置价格时不计。
+    pub(crate) cost: f64,
 }
 
-pub(crate) struct RenderCache {
-    pub(crate) width: u16,
-    pub(crate) expanded: bool,
-    pub(crate) text: ratatui::text::Text<'static>,
-    pub(crate) height: usize,
+/// 上一帧里各部分的位置，用来判断鼠标点在哪里。
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Regions {
+    pub(crate) chat: Rect,
+    pub(crate) editor: Rect,
+    pub(crate) menu: Rect,
+    pub(crate) jump: Rect,
+    pub(crate) scrollbar: Rect,
 }
 
-pub(crate) struct UiLine {
-    pub(crate) kind: LineKind,
-    pub(crate) label: String,
-    pub(crate) text: String,
-    pub(crate) arrived: Duration,
-    pub(crate) tool_id: Option<String>,
-    /// 工具调用原始参数；与结果分开保存，展开时同时展示调用和输出。
-    pub(crate) call_arguments: Option<serde_json::Value>,
-    /// 工具结果的结构化数据；expand 时用它显示带颜色的 diff。
-    pub(crate) details: Option<serde_json::Value>,
-    pub(crate) bash: Option<BashInfo>,
-    pub(crate) rendered: Option<RenderCache>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ToolStatus {
-    Running,
-    Done,
-    Failed,
-    Cancelled,
-}
-
-pub(crate) struct ToolState {
-    pub(crate) id: String,
-    pub(crate) status: ToolStatus,
-    pub(crate) duration_ms: u128,
-    pub(crate) latest_progress: Option<String>,
-    pub(crate) read_start_line: Option<usize>,
-    pub(crate) write_bytes: Option<usize>,
-}
-
-#[derive(Default)]
-pub(crate) struct Scroll {
-    pub(crate) offset: Option<usize>,
-    pub(crate) max: usize,
-    pub(crate) viewport: usize,
-}
-
-impl Scroll {
-    pub(crate) fn update(&mut self, total: usize, viewport: usize) {
-        self.viewport = viewport;
-        self.max = total.saturating_sub(viewport);
-        if let Some(offset) = self.offset {
-            self.offset = Some(offset.min(self.max));
-        }
-    }
-
-    pub(crate) fn position(&self) -> usize {
-        self.offset.unwrap_or(self.max)
-    }
-
-    pub(crate) fn up(&mut self, amount: usize) {
-        self.offset = Some(self.position().saturating_sub(amount));
-    }
-
-    pub(crate) fn down(&mut self, amount: usize) {
-        let next = self.position().saturating_add(amount).min(self.max);
-        self.offset = (next < self.max).then_some(next);
-    }
-}
-
-/// 补全菜单一次显示的行数，同 Pi 的 autocompleteMaxVisible；翻页也按这个步长。
-pub(crate) const COMPLETION_ROWS: usize = 5;
-
-/// 输入框下方的补全菜单，同 Pi：输入 /命令 或 /model 参数时实时模糊筛选。
-pub(crate) struct Completion {
-    pub(crate) items: Vec<Suggestion>,
-    pub(crate) selected: usize,
-    /// 采纳后光标前的文本变成 keep + value，例如 "/model " + "compat/glm-5.4"。
-    keep: String,
-    /// 命令名菜单：Enter 补全后直接执行；参数菜单只补全。
-    pub(crate) command: bool,
-}
-
-pub(crate) struct Suggestion {
-    /// 写进输入框的文本。
-    pub(crate) value: String,
-    pub(crate) label: String,
-    pub(crate) detail: String,
-    pub(crate) current: bool,
-    pub(crate) usable: bool,
-}
-
-/// /model 打开的选择器。matches 是目录下标，已按显示顺序排好。
-pub(crate) struct Picker {
-    pub(crate) query: String,
-    pub(crate) matches: Vec<usize>,
-    pub(crate) selected: usize,
-}
-
-pub(crate) struct ThinkingPicker {
-    pub(crate) levels: Vec<ThinkingLevel>,
-    pub(crate) selected: usize,
-}
-
-pub(crate) struct SessionPicker {
-    pub(crate) sessions: Vec<SessionSummary>,
-    pub(crate) filter: String,
-    pub(crate) selected: usize,
-    pub(crate) startup: bool,
+/// 退出全屏去做的事，由主循环执行。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Detour {
+    /// 挂起到后台，`fg` 回来。
+    Suspend,
+    /// 用外部编辑器改输入框里的文字。
+    Editor(String),
 }
 
 pub(crate) struct App {
@@ -189,72 +120,89 @@ pub(crate) struct App {
     turn_task: Option<JoinHandle<()>>,
     pending_prompts: VecDeque<InitialPrompt>,
     cancel_token: Option<CancellationToken>,
-    pub(crate) lines: Vec<UiLine>,
-    pub(crate) tool_states: Vec<ToolState>,
-    pub(crate) input: TextArea<'static>,
-    pub(crate) input_history: Vec<String>,
-    pub(crate) input_history_index: Option<usize>,
-    pub(crate) input_history_draft: Option<String>,
-    pub(crate) busy: bool,
-    pub(crate) outcome: Outcome,
+
+    pub(crate) theme: Theme,
+    pub(crate) motion: Motion,
+    pub(crate) transcript: Transcript,
+    pub(crate) header: Header,
+    pub(crate) editor: Editor,
+    pub(crate) completion: Option<Completion>,
+    pub(crate) dialog: Option<Dialog>,
+    pub(crate) selection: Option<Selection>,
+    /// 按住左键拖动的是什么。
+    drag: Option<mouse::Drag>,
+    last_click: Option<mouse::Click>,
+    wheel: mouse::Wheel,
+    pub(crate) regions: Regions,
+    /// 上一帧对话区里的行，从上到下。
+    pub(crate) visible: Vec<Position>,
+    /// 上一帧对话区下面各行的文字，供鼠标选择。
+    pub(crate) dock: Vec<Line<'static>>,
+    /// 输入位置，画完后把终端光标放过去，输入法的候选框跟着它走。
+    pub(crate) cursor: Option<(u16, u16)>,
+    /// 右上角短暂显示的一句话。
+    pub(crate) flash: Option<(String, Duration)>,
+    scrolled_at: Option<Duration>,
+    /// 指针停在对话区右边缘。
+    hovering: bool,
+    pub(crate) detour: Option<Detour>,
     pub(crate) should_quit: bool,
-    pub(crate) show_help: bool,
+    /// 上一次按 Ctrl-C 和 Esc 的时间，用来识别连按两次。
+    last_interrupt: Option<Instant>,
+    last_escape: Option<Instant>,
+
     pub(crate) expand_tools: bool,
-    pub(crate) show_thinking: bool,
+    pub(crate) hide_thinking: bool,
+    external_editor: Option<String>,
     pub(crate) thinking_level: ThinkingLevel,
-    pub(crate) thinking_picker: Option<ThinkingPicker>,
-    pub(crate) scroll: Scroll,
+    /// 当前模型支持的档位。
+    thinking_levels: Vec<ThinkingLevel>,
     pub(crate) model: String,
+    /// /model 可选的模型；当前模型不在目录里时 current_model 为 None。
+    pub(crate) catalog: ModelCatalog,
+    pub(crate) current_model: Option<usize>,
     pub(crate) workspace: PathBuf,
+    pub(crate) home: Option<PathBuf>,
+    pub(crate) git: GitWatch,
+    listing: Listing,
+    /// 正在等文件清单，扫描完要补上 `@` 菜单。
+    awaiting_files: bool,
+    pub(crate) auto_compact: bool,
+    pub(crate) context_usage: ContextUsage,
+    pub(crate) spending: Spending,
     pub(crate) plugins: Vec<String>,
     plugin_source: Plugins,
     /// 各插件的状态栏标签和面板，每次 tick 刷新。
     pub(crate) plugin_views: Vec<PluginView>,
-    /// 实际生效的提示词来源，例如 "SYSTEM.md · 项目"；空表示内置。
-    pub(crate) prompt_sources: Vec<String>,
-    /// /model 可选的模型；当前模型不在目录里时 current_model 为 None。
-    pub(crate) catalog: ModelCatalog,
-    pub(crate) current_model: Option<usize>,
-    pub(crate) picker: Option<Picker>,
-    pub(crate) completion: Option<Completion>,
-    pub(crate) motion: Motion,
-    pub(crate) help_opened: Duration,
-    /// 上一次空编辑器 Esc，用于 Pi 风格的双击 Esc 快捷键。
-    last_escape_at: Option<std::time::Instant>,
-    pub(crate) turn_started: Option<Duration>,
-    pub(crate) context_usage: ContextUsage,
-    pub(crate) toast: Option<(String, Duration)>,
+
+    pub(crate) busy: bool,
+    run_active: bool,
+    turn_started: Option<Duration>,
+    compacting: Option<String>,
+    retrying: Option<Retry>,
+    /// 当前这条回复已经流式显示过内容，收到完整消息时不再重复。
+    streamed: bool,
+    agent_queue: AgentQueue,
+    pub(crate) queued_messages: QueueSnapshot,
+
     pub(crate) shell_path: Option<PathBuf>,
     pub(crate) shell_command_prefix: Option<String>,
+    shell: Option<shell::Running>,
+    pending_bash: Vec<BashExecutionMessage>,
+
     pub(crate) session_store: Option<SessionStore>,
     pub(crate) session_path: Option<PathBuf>,
     pub(crate) session_name: Option<String>,
     pub(crate) session_name_override: Option<String>,
     pub(crate) session_enabled: bool,
     pub(crate) resume_on_start: bool,
-    pub(crate) session_picker: Option<SessionPicker>,
-    pub(crate) tree_picker: Option<tree::TreePicker>,
-    pub(crate) compacting: bool,
-    pub(super) run_active: bool,
-    pub(crate) agent_queue: AgentQueue,
-    pub(crate) queued_messages: QueueSnapshot,
-    pub(crate) bash_line: Option<usize>,
-    bash_task: Option<JoinHandle<()>>,
-    bash_cancel: Option<CancellationToken>,
-    bash_events: Option<mpsc::UnboundedReceiver<BashEvent>>,
-    bash_started: Option<std::time::Instant>,
-    bash_command: Option<String>,
-    bash_excluded: bool,
-    pending_bash: Vec<BashExecutionMessage>,
-    streaming_line: Option<usize>,
-    streaming_thinking_line: Option<usize>,
-    streaming_started: bool,
 }
 
 impl App {
     pub(crate) fn new(agent: Agent, workspace: PathBuf, reduced_motion: bool) -> Self {
         let model = agent.model_name().to_owned();
         let thinking_level = agent.thinking_level();
+        let thinking_levels = agent.thinking_settings().supported_levels();
         let context_usage = agent.context_usage();
         let plugins = agent
             .tools()
@@ -274,58 +222,61 @@ impl App {
             turn_task: None,
             pending_prompts: VecDeque::new(),
             cancel_token: None,
-            lines: Vec::new(),
-            tool_states: Vec::new(),
-            input: editor(),
-            input_history: Vec::new(),
-            input_history_index: None,
-            input_history_draft: None,
-            busy: false,
-            outcome: Outcome::Done,
+            theme: Theme::system(&Display::default()),
+            motion: Motion::new(reduced_motion),
+            transcript: Transcript::default(),
+            header: Header::default(),
+            editor: Editor::default(),
+            completion: None,
+            dialog: None,
+            selection: None,
+            drag: None,
+            last_click: None,
+            wheel: mouse::Wheel::default(),
+            regions: Regions::default(),
+            visible: Vec::new(),
+            dock: Vec::new(),
+            cursor: None,
+            flash: None,
+            scrolled_at: None,
+            hovering: false,
+            detour: None,
             should_quit: false,
-            show_help: false,
+            last_interrupt: None,
+            last_escape: None,
             expand_tools: false,
-            show_thinking: true,
+            hide_thinking: false,
+            external_editor: None,
             thinking_level,
-            thinking_picker: None,
-            scroll: Scroll::default(),
+            thinking_levels,
             model,
-            workspace,
-            plugins,
-            prompt_sources: Vec::new(),
             catalog: ModelCatalog::default(),
             current_model: None,
-            picker: None,
-            completion: None,
-            motion: Motion::new(reduced_motion),
-            help_opened: Duration::ZERO,
-            last_escape_at: None,
-            turn_started: None,
+            git: GitWatch::new(workspace.clone()),
+            listing: Listing::new(workspace.clone()),
+            awaiting_files: false,
+            workspace,
+            home: dirs::home_dir(),
+            auto_compact: true,
             context_usage,
-            toast: None,
+            spending: Spending::default(),
+            plugins,
+            busy: false,
+            run_active: false,
+            turn_started: None,
+            compacting: None,
+            retrying: None,
+            streamed: false,
             shell_path: None,
             shell_command_prefix: None,
+            shell: None,
+            pending_bash: Vec::new(),
             session_store: None,
             session_path: None,
             session_name: None,
             session_name_override: None,
             session_enabled: true,
             resume_on_start: false,
-            session_picker: None,
-            tree_picker: None,
-            compacting: false,
-            run_active: false,
-            bash_line: None,
-            bash_task: None,
-            bash_cancel: None,
-            bash_events: None,
-            bash_started: None,
-            bash_command: None,
-            bash_excluded: false,
-            pending_bash: Vec::new(),
-            streaming_line: None,
-            streaming_thinking_line: None,
-            streaming_started: false,
         }
     }
 
@@ -333,8 +284,13 @@ impl App {
         self.pending_prompts.extend(prompts);
     }
 
+    pub(crate) fn set_external_editor(&mut self, command: Option<String>) {
+        self.external_editor = command;
+    }
+
     pub(crate) fn start_next_initial_prompt(&mut self) -> bool {
-        if self.busy || self.turn_task.is_some() || self.session_picker.is_some() {
+        if self.busy || self.turn_task.is_some() || matches!(self.dialog, Some(Dialog::Sessions(_)))
+        {
             return false;
         }
         if self.start_queued_turn() {
@@ -343,19 +299,62 @@ impl App {
         let Some(prompt) = self.pending_prompts.pop_front() else {
             return false;
         };
-        self.start_turn_with_images(prompt.content, prompt.images);
+        self.start_turn(prompt.content, prompt.images);
         true
+    }
+
+    /// 终端标题：会话名（有的话）和目录名。
+    pub(crate) fn title(&self) -> String {
+        let directory = self.workspace.file_name().unwrap_or_default();
+        let directory = directory.to_string_lossy();
+        match &self.session_name {
+            Some(name) => format!("ahx - {name} - {directory}"),
+            None => format!("ahx - {directory}"),
+        }
+    }
+
+    /// 正在做什么；空闲时为 None。`!` 命令的进度显示在它自己的块里。
+    pub(crate) fn activity(&self) -> Option<Activity> {
+        if let Some(reason) = &self.compacting {
+            return Some(Activity::Compacting(reason.clone()));
+        }
+        if let Some(retry) = &self.retrying {
+            let left = retry.until.saturating_duration_since(Instant::now());
+            if !left.is_zero() {
+                return Some(Activity::Retrying {
+                    attempt: retry.attempt,
+                    max_attempts: retry.max_attempts,
+                    seconds: left.as_secs() + u64::from(left.subsec_nanos() > 0),
+                });
+            }
+        }
+        self.busy.then_some(Activity::Working)
+    }
+
+    pub(crate) fn elapsed(&self) -> Duration {
+        self.turn_started.map_or(Duration::ZERO, |started| {
+            self.motion.now.saturating_sub(started)
+        })
+    }
+
+    /// 需要持续重画：有东西在转，或者有短暂显示的内容还没消失。
+    pub(crate) fn animating(&self) -> bool {
+        self.busy
+            || self.shell.is_some()
+            || self.flash.is_some()
+            || self.just_scrolled()
+            || matches!(self.drag, Some(mouse::Drag::Select { .. }))
     }
 
     pub(crate) fn tick(&mut self) {
         self.queued_messages = self.agent_queue.snapshot();
         self.motion.tick();
         if self
-            .toast
+            .flash
             .as_ref()
             .is_some_and(|(_, until)| self.motion.now >= *until)
         {
-            self.toast = None;
+            self.flash = None;
         }
     }
 
@@ -367,64 +366,39 @@ impl App {
         changed
     }
 
-    pub(crate) fn animating(&self) -> bool {
-        !self.motion.reduced
-            && (self.busy
-                || self.bash_task.is_some()
-                || self.motion.now < Duration::from_millis(650)
-                || self.lines.last().is_some_and(|m| {
-                    self.motion.now.saturating_sub(m.arrived) < Duration::from_millis(400)
-                })
-                || (self.show_help
-                    && self.motion.now.saturating_sub(self.help_opened)
-                        < Duration::from_millis(180)))
+    /// 收取后台任务的结果：git 状态和文件清单。返回是否需要重画。
+    pub(crate) async fn poll_background(&mut self) -> bool {
+        let mut changed = self.git.poll().await;
+        if self.listing.poll().await && self.awaiting_files && self.dialog.is_none() {
+            // 第一次输入 `@` 时清单还没好，到了再打开菜单。
+            self.refresh_completion();
+            changed = true;
+        }
+        changed
     }
 
-    pub(crate) fn is_streaming(&self, index: usize) -> bool {
-        self.streaming_line == Some(index)
+    fn show_flash(&mut self, text: impl Into<String>) {
+        self.flash = Some((text.into(), self.motion.now + TRANSIENT));
     }
 
-    pub(crate) fn elapsed(&self) -> Duration {
-        self.turn_started.map_or(Duration::ZERO, |started| {
-            self.motion.now.saturating_sub(started)
-        })
+    /// 刚滚动过，过一会儿就收起滚动条。
+    fn just_scrolled(&self) -> bool {
+        self.scrolled_at
+            .is_some_and(|at| self.motion.now.saturating_sub(at) < TRANSIENT)
     }
 
-    pub(crate) fn notify(&mut self, message: impl Into<String>) {
-        self.toast = Some((message.into(), self.motion.now + Duration::from_secs(3)));
+    pub(crate) fn scrollbar_visible(&self) -> bool {
+        self.just_scrolled() || self.scrollbar_active()
     }
 
-    pub(crate) fn push_turn_status_line(
-        &mut self,
-        outcome: String,
-        ended_at: String,
-        duration_ms: u64,
-        total_tokens: u64,
-        rounds: usize,
-    ) -> usize {
-        let index = self.push(LineKind::TurnStatus, outcome, ended_at);
-        self.lines[index].details = Some(serde_json::json!({
-            "durationMs": duration_ms,
-            "totalTokens": total_tokens,
-            "rounds": rounds,
-        }));
-        index
+    /// 指针在滚动条上，或者正拖着它。
+    pub(crate) fn scrollbar_active(&self) -> bool {
+        self.hovering || matches!(self.drag, Some(mouse::Drag::Scrollbar { .. }))
     }
 
-    fn push(&mut self, kind: LineKind, label: impl Into<String>, text: String) -> usize {
-        let index = self.lines.len();
-        self.lines.push(UiLine {
-            kind,
-            label: label.into(),
-            text,
-            arrived: self.motion.now,
-            tool_id: None,
-            call_arguments: None,
-            details: None,
-            bash: None,
-            rendered: None,
-        });
-        index
+    fn scroll(&mut self, rows: isize) {
+        self.transcript.scroll_by(rows);
+        self.scrolled_at = Some(self.motion.now);
     }
 
     pub(crate) fn drain_events(&mut self) {
@@ -437,55 +411,42 @@ impl App {
     }
 
     pub(crate) async fn reap_task(&mut self) -> bool {
-        if self
-            .turn_task
-            .as_ref()
-            .is_some_and(|task| task.is_finished())
-        {
-            let result = self.turn_task.take().expect("finished task").await;
-            self.drain_events();
-            if let Err(error) = result {
-                let duration = self.elapsed();
-                self.finish();
-                self.outcome = Outcome::Failed;
-                self.push(LineKind::Error, "ERROR", format!("请求任务异常：{error}"));
-                let entry = self.agent.lock().await.record_turn_status(
-                    "Failed".into(),
-                    events::local_timestamp(),
-                    duration.as_millis() as u64,
-                    0,
-                    0,
-                );
-                self.apply_event(AgentEvent::EntryAppended { entry });
-            } else if self.busy && self.agent_queue.has_items() {
-                self.finish();
-                self.start_queued_turn();
-            } else if self.busy {
-                self.finish();
-            }
-            self.flush_pending_bash().await;
-            return true;
+        let Some(task) = self.turn_task.take_if(|task| task.is_finished()) else {
+            return false;
+        };
+        let result = task.await;
+        self.drain_events();
+        if let Err(error) = result {
+            let duration = self.elapsed();
+            self.finish();
+            self.transcript
+                .push(Item::error(format!("请求任务异常：{error}")));
+            let entry = self.agent.lock().await.record_turn_status(
+                "Failed".into(),
+                events::local_timestamp(),
+                duration.as_millis() as u64,
+                0,
+                0,
+            );
+            self.apply_event(AgentEvent::EntryAppended { entry });
+        } else if self.busy {
+            self.finish();
+            self.start_queued_turn();
         }
-        false
+        self.flush_pending_bash().await;
+        true
     }
 
     pub(crate) async fn shutdown(&mut self) {
         if let Some(cancellation) = &self.cancel_token {
             cancellation.cancel();
         }
-        self.cancel_bash();
+        self.cancel_shell();
         if let Some(task) = self.turn_task.take() {
             let _ = task.await;
         }
-        if let Some(task) = self.bash_task.take() {
-            let _ = task.await;
+        if let Some(shell) = self.shell.take() {
+            shell.finish().await;
         }
     }
-}
-
-fn editor() -> TextArea<'static> {
-    let mut input = TextArea::default();
-    input.set_wrap_mode(WrapMode::WordOrGlyph);
-    input.set_max_histories(100);
-    input
 }

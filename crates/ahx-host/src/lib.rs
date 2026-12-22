@@ -1,5 +1,6 @@
 mod config;
 mod fuzzy;
+pub use config::InterfaceSettings;
 pub use fuzzy::scores as fuzzy_scores;
 mod json;
 mod models;
@@ -28,7 +29,7 @@ pub use ahx_core::{
 };
 pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_header};
 pub use models::{ConnectedModel, Entry as ModelEntry, Switch as ModelSwitch};
-pub use prompt::{PromptOrigin as PromptSourceKind, PromptSource};
+pub use prompt::PromptSource;
 pub use trust::TrustChoice;
 
 #[derive(Clone, Debug, Default)]
@@ -106,8 +107,15 @@ pub struct PreparedHost {
     pub catalog: ModelCatalog,
     pub current_model: Option<usize>,
     pub thinking_warning: Option<String>,
+    /// 载入的技能名。
+    pub skills: Vec<String>,
     pub skill_warnings: Vec<String>,
     pub no_motion: bool,
+    /// 上下文快满时会自动压缩。
+    pub auto_compact: bool,
+    pub interface: InterfaceSettings,
+    /// 自定义主题所在目录，不一定存在。
+    pub themes_dir: PathBuf,
     pub prompt_sources: Vec<PromptSource>,
     pub skipped_prompt_files: Vec<PathBuf>,
     /// `!` / `!!` 直接执行命令时使用同一套 shell 设置。
@@ -449,8 +457,16 @@ pub async fn prepare(
         catalog,
         current_model,
         thinking_warning,
+        skills: loaded_skills
+            .skills
+            .iter()
+            .map(|skill| skill.name.clone())
+            .collect(),
         skill_warnings: loaded_skills.warnings,
         no_motion: config.no_motion,
+        auto_compact: config.compaction.enabled,
+        interface: config.interface,
+        themes_dir: home.join("themes"),
         prompt_sources: prompt.sources,
         skipped_prompt_files,
         shell_path: config.shell_path.clone(),

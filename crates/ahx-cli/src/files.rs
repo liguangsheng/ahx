@@ -1,6 +1,10 @@
 use ahx_host::ImageContent;
 use anyhow::{Context, Result, bail};
-use std::{fs, path::Path};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+};
 
 use crate::app::InitialPrompt;
 
@@ -97,7 +101,7 @@ pub(crate) fn prepare_initial_prompts(
     Ok(prompts)
 }
 
-fn resolve_file_path(path: &str, cwd: &Path) -> std::path::PathBuf {
+fn resolve_file_path(path: &str, cwd: &Path) -> PathBuf {
     let path = path.strip_prefix("file://").unwrap_or(path);
     if path == "~" {
         return dirs::home_dir().unwrap_or_default();
@@ -113,11 +117,71 @@ fn resolve_file_path(path: &str, cwd: &Path) -> std::path::PathBuf {
     }
 }
 
+/// 存成临时文件，退出后也留着：会话里还记着它的路径。
+pub(crate) fn keep_image(bytes: &[u8], extension: &str) -> Result<PathBuf> {
+    let mut file = tempfile::Builder::new()
+        .prefix("ahx-clipboard-")
+        .suffix(&format!(".{extension}"))
+        .tempfile()?;
+    file.write_all(bytes)?;
+    Ok(file.keep()?.1)
+}
+
+/// 用外部编辑器改一段文字，返回改完的内容。
+/// 命令按空白拆开，例如 `code --wait` 会执行 `code --wait <临时文件>`。
+pub(crate) async fn edit(command: &str, text: &str) -> Result<String> {
+    let draft = tempfile::Builder::new()
+        .prefix("ahx-")
+        .suffix(".md")
+        .tempfile()?;
+    fs::write(draft.path(), text)?;
+    let mut words = command.split_whitespace();
+    let status = tokio::process::Command::new(words.next().unwrap_or_default())
+        .args(words)
+        .arg(draft.path())
+        .status()
+        .await
+        .map_err(|_| anyhow::anyhow!("Failed to launch external editor: {command}"))?;
+    if !status.success() {
+        let reason = status
+            .code()
+            .map_or_else(|| status.to_string(), |code| format!("code {code}"));
+        bail!("External editor exited with {reason}; prompt unchanged");
+    }
+
+    let edited = fs::read_to_string(draft.path())?;
+    let edited = edited.strip_prefix('\u{feff}').unwrap_or(&edited);
+    Ok(edited.strip_suffix('\n').unwrap_or(edited).to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use tempfile::tempdir;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_external_editor_changes_the_prompt() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempdir().unwrap();
+        let editor = root.path().join("editor");
+        let script = "#!/bin/sh\nprintf '%s\\n' \"$1 $(cat \"$2\")\" > \"$2\"\n";
+        fs::write(&editor, script).unwrap();
+        fs::set_permissions(&editor, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let command = format!("{} --wait", editor.display());
+        assert_eq!(
+            edit(&command, "两行\n草稿").await.unwrap(),
+            "--wait 两行\n草稿"
+        );
+
+        let failed = edit("false", "草稿").await.unwrap_err();
+        assert!(failed.to_string().contains("exited with code 1"));
+        let missing = edit("/no/such/editor", "草稿").await.unwrap_err();
+        assert!(missing.to_string().contains("Failed to launch"));
+    }
 
     #[test]
     fn file_arguments_mix_text_images_stdin_and_multiple_messages() {

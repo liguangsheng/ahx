@@ -1,293 +1,216 @@
+//! 收发消息：流式内容、工具、重试、中断，以及不属于别处的按键。
+
 use super::*;
-use crate::test_support;
-use ahx_host::{
-    AgentEvent, AssistantMessage, ContentBlock, Message, SessionStore, StopReason,
-    ToolResultMessage, TurnEndReason, Usage,
+use crate::test_support::{
+    self, assistant, chain, chord, ctrl, last_notice, outline, press, reply, submit, text, thought,
+    tool_result, type_text, user,
 };
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use ahx_host::{AgentEvent, AssistantMessage, ContentBlock, StopReason};
+use crossterm::event::{Event, KeyCode, KeyModifiers};
 use serde_json::json;
 
-fn key(code: KeyCode, modifiers: KeyModifiers) -> Event {
-    Event::Key(KeyEvent::new(code, modifiers))
+fn call(id: &str) -> AgentEvent {
+    AgentEvent::ToolCallStarted {
+        call_id: id.into(),
+        name: "read".into(),
+        arguments: json!({"path": "README.md"}),
+    }
 }
 
-#[test]
-fn scroll_tracks_the_real_viewport_without_jumping_on_append() {
-    let mut scroll = Scroll::default();
-    scroll.update(100, 20);
-    assert_eq!(scroll.position(), 80);
-    scroll.up(8);
-    assert_eq!(scroll.position(), 72);
-    scroll.update(150, 20);
-    assert_eq!(scroll.position(), 72);
-    scroll.down(100);
-    assert_eq!(scroll.position(), 130);
-    assert!(scroll.offset.is_none());
+fn added(message: Message) -> AgentEvent {
+    AgentEvent::MessageAdded { message }
 }
 
-#[tokio::test]
-async fn up_down_navigate_input_history_and_restore_the_draft() {
-    let mut app = test_support::app();
-    app.input_history = vec!["first prompt".into(), "second prompt".into()];
-    app.input.insert_str("unfinished draft");
-
-    app.handle_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
-    assert_eq!(app.input.lines().join("\n"), "second prompt");
-    app.handle_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
-    assert_eq!(app.input.lines().join("\n"), "first prompt");
-    app.handle_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
-    assert_eq!(app.input.lines().join("\n"), "first prompt");
-
-    app.handle_event(key(KeyCode::Down, KeyModifiers::NONE))
-        .await;
-    assert_eq!(app.input.lines().join("\n"), "second prompt");
-    app.handle_event(key(KeyCode::Down, KeyModifiers::NONE))
-        .await;
-    assert_eq!(app.input.lines().join("\n"), "unfinished draft");
-    app.handle_event(key(KeyCode::Down, KeyModifiers::NONE))
-        .await;
-    assert_eq!(app.input.lines().join("\n"), "unfinished draft");
-}
-
-#[test]
-fn scroll_clamps_when_content_shrinks() {
-    let mut scroll = Scroll::default();
-    scroll.update(100, 20);
-    scroll.up(10);
-    scroll.update(22, 20);
-    assert_eq!(scroll.position(), 2);
-}
-
-#[test]
-fn streaming_preserves_manual_scroll_and_commits_one_message() {
-    let mut app = test_support::app();
-    app.scroll.offset = Some(12);
-    app.apply_event(AgentEvent::TextDelta("你".into()));
-    app.apply_event(AgentEvent::TextDelta("好".into()));
-    assert_eq!(app.lines.len(), 1);
-    assert!(app.is_streaming(0));
-    assert_eq!(app.scroll.offset, Some(12));
-    app.apply_event(AgentEvent::MessageAdded {
-        message: Message::Assistant(AssistantMessage {
-            api: None,
-            provider: None,
-            model: None,
-
-            content: vec![ContentBlock::Text {
-                text: "你好".into(),
-                text_signature: None,
-            }],
-            usage: Default::default(),
-            stop_reason: StopReason::Stop,
-            error_message: None,
-        }),
-    });
-    assert!(!app.is_streaming(0));
-    assert_eq!(app.lines.len(), 1);
-    assert_eq!(app.lines[0].text, "你好");
-}
-
-#[test]
-fn thinking_stream_starts_a_new_card_after_bash() {
-    let mut app = test_support::app();
-    app.apply_event(AgentEvent::AssistantStarted);
-    app.apply_event(AgentEvent::ModelThinking { round: 1 });
-    app.apply_event(AgentEvent::ThinkingDelta("before ".into()));
-    app.apply_event(AgentEvent::ThinkingDelta("bash".into()));
-    let arguments = json!({"command": "printf result"});
-    app.apply_event(AgentEvent::MessageAdded {
-        message: Message::Assistant(AssistantMessage {
-            api: None,
-            provider: None,
-            model: None,
-            content: vec![
-                ContentBlock::Thinking {
-                    thinking: "before bash".into(),
-                    thinking_signature: None,
-                    redacted: false,
-                },
-                ContentBlock::ToolCall(ahx_core::ToolCall {
-                    id: "bash-1".into(),
-                    name: "bash".into(),
-                    arguments: arguments.clone(),
-                    thought_signature: None,
-                }),
-            ],
-            usage: Usage::default(),
-            stop_reason: StopReason::ToolUse,
-            error_message: None,
-        }),
-    });
-    app.apply_event(AgentEvent::ToolCallStarted {
-        call_id: "bash-1".into(),
-        name: "bash".into(),
-        arguments,
-    });
-    app.apply_event(AgentEvent::MessageAdded {
-        message: Message::ToolResult(ToolResultMessage {
-            tool_call_id: "bash-1".into(),
-            tool_name: "bash".into(),
-            content: "result".into(),
-            details: None,
-            is_error: false,
-        }),
-    });
-    app.apply_event(AgentEvent::ToolCallFinished {
-        call_id: "bash-1".into(),
-        duration_ms: 1,
-        cancelled: false,
-    });
-    app.apply_event(AgentEvent::AssistantStarted);
-    app.apply_event(AgentEvent::ModelThinking { round: 2 });
-    app.apply_event(AgentEvent::ThinkingDelta("after ".into()));
-    app.apply_event(AgentEvent::ThinkingDelta("bash".into()));
-    app.apply_event(AgentEvent::TextDelta("done".into()));
-
-    let text: Vec<_> = app.lines.iter().map(|line| line.text.as_str()).collect();
-    assert_eq!(text, ["before bash", "result", "after bash", "done"]);
-    assert!(app.lines[0].kind == LineKind::Thinking);
-    assert_eq!(app.lines[1].tool_id.as_deref(), Some("bash-1"));
-    assert!(app.lines[2].kind == LineKind::Thinking);
-    assert!(app.lines[3].kind == LineKind::Assistant);
-}
-
-#[test]
-fn thinking_stream_closes_when_assistant_message_is_committed() {
-    for stop_reason in [StopReason::Stop, StopReason::Error, StopReason::Aborted] {
-        let mut app = test_support::app();
-        app.apply_event(AgentEvent::AssistantStarted);
-        app.apply_event(AgentEvent::ThinkingDelta("first thought".into()));
-        app.apply_event(AgentEvent::MessageAdded {
-            message: Message::Assistant(AssistantMessage {
-                api: None,
-                provider: None,
-                model: None,
-                content: vec![ContentBlock::Thinking {
-                    thinking: "first thought".into(),
-                    thinking_signature: None,
-                    redacted: false,
-                }],
-                usage: Usage::default(),
-                stop_reason,
-                error_message: None,
-            }),
-        });
-
-        app.apply_event(AgentEvent::ThinkingDelta("second thought".into()));
-
-        assert_eq!(app.lines[0].text, "first thought", "{stop_reason:?}");
-        assert_eq!(
-            app.lines.last().unwrap().text,
-            "second thought",
-            "{stop_reason:?}"
-        );
+fn finished(reason: TurnEndReason) -> AgentEvent {
+    AgentEvent::TurnFinished {
+        reason,
+        usage: Usage::default(),
+        rounds: 1,
     }
 }
 
 #[test]
-fn interrupted_stream_card_is_reconstructed_from_the_assistant_message() {
+fn a_streamed_reply_is_one_item_and_the_final_message_does_not_repeat_it() {
     let mut app = test_support::app();
-    app.apply_event(AgentEvent::TextDelta("partial".into()));
-    app.apply_event(AgentEvent::MessageAdded {
-        message: Message::Assistant(AssistantMessage {
-            api: None,
-            provider: None,
-            model: None,
+    app.apply_event(AgentEvent::TextDelta("你".into()));
+    app.apply_event(AgentEvent::TextDelta("好".into()));
+    assert_eq!(outline(&app), ["reply: 你好"]);
+    app.apply_event(added(reply("你好")));
+    assert_eq!(outline(&app), ["reply: 你好"]);
 
-            content: vec![ContentBlock::Text {
-                text: "partial".into(),
-                text_signature: None,
-            }],
-            usage: Default::default(),
-            stop_reason: StopReason::Aborted,
-            error_message: None,
-        }),
-    });
-    app.apply_event(AgentEvent::TurnFinished {
-        reason: TurnEndReason::Interrupted,
-        usage: Usage::default(),
-        rounds: 1,
-    });
-
-    assert_eq!(app.lines.len(), 1);
-    assert_eq!(app.lines[0].label, CANCELLED);
-    assert_eq!(app.lines[0].text, "partial\n\nOperation aborted");
-    assert_eq!(app.outcome, Outcome::Cancelled);
+    // 没有流式输出的消息按内容显示。
+    app.apply_event(added(reply("第二条")));
+    assert_eq!(outline(&app), ["reply: 你好", "reply: 第二条"]);
 }
 
 #[test]
-fn retry_status_is_visible_and_cleared_after_retry_finishes() {
+fn thinking_after_a_tool_starts_a_new_item() {
     let mut app = test_support::app();
+    app.apply_event(AgentEvent::ThinkingDelta("before ".into()));
+    app.apply_event(AgentEvent::ThinkingDelta("tool".into()));
+    app.apply_event(added(Message::Assistant(assistant(
+        vec![thought("before tool")],
+        StopReason::ToolUse,
+    ))));
+    app.apply_event(call("one"));
+    app.apply_event(added(tool_result("one", "read", "result", false)));
+    app.apply_event(AgentEvent::ThinkingDelta("after".into()));
+    app.apply_event(AgentEvent::TextDelta("done".into()));
+    assert_eq!(
+        outline(&app),
+        [
+            "thinking: before tool",
+            "read Done: result",
+            "thinking: after",
+            "reply: done",
+        ]
+    );
+}
+
+#[test]
+fn deltas_after_a_committed_message_belong_to_the_next_one() {
+    for reason in [StopReason::Stop, StopReason::Error, StopReason::Aborted] {
+        let mut app = test_support::app();
+        app.apply_event(AgentEvent::ThinkingDelta("first".into()));
+        app.apply_event(added(Message::Assistant(assistant(
+            vec![thought("first")],
+            reason,
+        ))));
+        app.apply_event(AgentEvent::ThinkingDelta("second".into()));
+        let lines = outline(&app);
+        assert_eq!(lines[0], "thinking: first", "{reason:?}");
+        assert_eq!(lines.last().unwrap(), "thinking: second", "{reason:?}");
+    }
+}
+
+/// 实时看到的和续接会话后看到的要一样。
+#[tokio::test]
+async fn errors_and_interruptions_look_the_same_live_and_restored() {
+    let error = "model API error: upstream failed";
+    for (reason, message, notice) in [
+        (
+            StopReason::Error,
+            Some(error),
+            "✗ Error: model API error: upstream failed",
+        ),
+        (StopReason::Error, None, "✗ Error: Unknown error"),
+        (StopReason::Aborted, None, "✗ Operation aborted"),
+        (
+            StopReason::Length,
+            None,
+            "✗ Response was truncated before completion.",
+        ),
+    ] {
+        for content in [
+            vec![],
+            vec![thought("unfinished")],
+            vec![text("partial")],
+            vec![thought("why"), text("partial")],
+            vec![text("first"), thought("why"), text("last")],
+        ] {
+            let mut live = test_support::app();
+            for block in &content {
+                live.apply_event(match block {
+                    ContentBlock::Text { text, .. } => AgentEvent::TextDelta(text.clone()),
+                    ContentBlock::Thinking { thinking, .. } => {
+                        AgentEvent::ThinkingDelta(thinking.clone())
+                    }
+                    ContentBlock::ToolCall(_) => unreachable!(),
+                });
+            }
+            let message = Message::Assistant(AssistantMessage {
+                error_message: message.map(str::to_owned),
+                ..assistant(content, reason)
+            });
+            live.apply_event(added(message.clone()));
+            assert_eq!(outline(&live).last().unwrap(), notice);
+
+            let mut restored = test_support::app();
+            restored.show_entries(&chain([message]));
+            assert_eq!(outline(&restored), outline(&live), "{reason:?}");
+        }
+    }
+}
+
+#[test]
+fn repeated_failures_during_retries_are_shown_once() {
+    let mut app = test_support::app();
+    for _ in 0..3 {
+        app.apply_event(added(Message::Assistant(AssistantMessage {
+            error_message: Some("HTTP 503".into()),
+            ..assistant(vec![], StopReason::Error)
+        })));
+    }
+    assert_eq!(outline(&app), ["✗ Error: HTTP 503"]);
+}
+
+#[test]
+fn the_retry_countdown_replaces_working_until_the_next_attempt() {
+    let mut app = test_support::app();
+    assert_eq!(app.activity(), None);
+    app.busy = true;
     app.apply_event(AgentEvent::RetryStarted {
         attempt: 1,
         max_attempts: 3,
-        delay_ms: 25,
-        error_message: "temporary failure".into(),
+        delay_ms: 1_500,
+        error_message: "temporary".into(),
     });
-    assert!(app.toast.as_ref().unwrap().0.contains("重试 1/3"));
+    assert_eq!(
+        app.activity(),
+        Some(Activity::Retrying {
+            attempt: 1,
+            max_attempts: 3,
+            seconds: 2,
+        })
+    );
+    // 等待结束后正在重新请求，不再倒计时。
+    app.retrying.as_mut().unwrap().until = Instant::now();
+    assert_eq!(app.activity(), Some(Activity::Working));
     app.apply_event(AgentEvent::RetryFinished {
         success: true,
         attempt: 1,
         final_error: None,
     });
-    assert!(app.toast.is_none());
-}
-#[test]
-fn turn_end_reason_uses_the_existing_system_card() {
-    let mut app = test_support::app();
-    app.apply_event(AgentEvent::TurnFinished {
-        reason: TurnEndReason::Length,
-        usage: Usage::default(),
-        rounds: 1,
-    });
-
-    assert_eq!(app.lines.len(), 1);
-    assert!(matches!(app.lines[0].kind, LineKind::System));
-    assert_eq!(app.lines[0].text, "回复达到长度上限；可以继续发送消息。");
+    assert!(app.retrying.is_none());
 }
 
 #[test]
-fn tool_status_uses_call_id_not_tool_name() {
+fn tool_results_are_matched_by_call_id() {
     let mut app = test_support::app();
-    for id in ["one", "two"] {
-        app.apply_event(AgentEvent::ToolCallStarted {
-            call_id: id.into(),
-            name: "read".into(),
-            arguments: json!({"path":"README.md"}),
-        });
-    }
-    let file_text = "{\"content\":\"this is the complete file\"}\nquoted: \"text\"\\path";
-    let result = Message::ToolResult(ToolResultMessage {
-        tool_call_id: "one".into(),
-        tool_name: "read".into(),
-        content: file_text.into(),
-        details: Some(json!({"path":"README.md"})),
-        is_error: false,
-    });
-    app.apply_event(AgentEvent::MessageAdded { message: result });
-    app.apply_event(AgentEvent::ToolCallFinished {
-        call_id: "one".into(),
-        duration_ms: 10,
-        cancelled: false,
-    });
-    assert!(app.tool_states[0].status == ToolStatus::Done);
-    app.apply_event(AgentEvent::MessageAdded {
-        message: Message::ToolResult(ToolResultMessage {
-            tool_call_id: "two".into(),
-            tool_name: "read".into(),
-            content: "Tool execution cancelled.".into(),
+    app.apply_event(call("one"));
+    app.apply_event(call("two"));
+    app.apply_event(AgentEvent::ToolCallUpdated {
+        call_id: "two".into(),
+        partial_result: ahx_core::ToolOutput {
+            content: "half".into(),
+            images: Vec::new(),
             details: None,
-            is_error: true,
-        }),
+        },
     });
+    app.apply_event(added(tool_result("one", "read", "file", false)));
+    assert_eq!(outline(&app), ["read Done: file", "read Running: half"]);
+    app.apply_event(added(tool_result("two", "read", "cancelled", true)));
     app.apply_event(AgentEvent::ToolCallFinished {
         call_id: "two".into(),
         duration_ms: 0,
         cancelled: true,
     });
-    assert!(app.tool_states[1].status == ToolStatus::Cancelled);
-    assert_eq!(app.lines[0].text, file_text);
-    assert_eq!(app.lines.len(), 2);
+    assert_eq!(outline(&app), ["read Done: file", "read Failed: cancelled"]);
+}
+
+#[test]
+fn an_interrupted_turn_leaves_no_tool_running() {
+    let mut app = test_support::app();
+    app.apply_event(call("one"));
+    app.apply_event(finished(TurnEndReason::Interrupted));
+    assert_eq!(outline(&app), ["read Failed: Operation aborted"]);
+}
+
+#[test]
+fn the_tool_round_limit_is_explained() {
+    let mut app = test_support::app();
+    app.apply_event(finished(TurnEndReason::ToolRoundLimit));
+    assert!(last_notice(&app).starts_with("Warning: 达到工具轮数上限"));
 }
 
 #[tokio::test]
@@ -295,486 +218,114 @@ async fn paste_and_multiline_input_never_submit() {
     let mut app = test_support::app();
     app.handle_event(Event::Paste("你好\n/quit\x1b".into()))
         .await;
-    assert_eq!(app.input.lines().join("\n"), "你好\n/quit");
-    assert!(!app.should_quit);
-    assert!(!app.busy);
-    app.handle_event(key(KeyCode::Enter, KeyModifiers::SHIFT))
-        .await;
-    assert_eq!(app.input.lines().len(), 3);
+    chord(&mut app, KeyModifiers::SHIFT, KeyCode::Enter).await;
+    ctrl(&mut app, 'j').await;
+    assert_eq!(app.editor.text(), "你好\n/quit\n\n");
+    assert!(!app.should_quit && !app.busy);
 }
 
 #[tokio::test]
-async fn escape_cancels_but_keeps_draft_and_session_usable() {
+async fn escape_cancels_but_keeps_the_draft_and_the_session_usable() {
     let mut app = test_support::app();
-    app.input.insert_str("first request");
-    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
-        .await;
-    assert!(app.busy);
-    app.input.insert_str("next draft");
-    app.handle_event(key(KeyCode::Esc, KeyModifiers::NONE))
-        .await;
-    assert!(!app.busy);
-    assert!(!app.should_quit);
-    assert_eq!(app.outcome, Outcome::Cancelled);
-    assert_eq!(app.input.lines()[0], "next draft");
-    let history = app.agent.lock().await.history().to_vec();
-    assert_eq!(history.len(), 2);
-    assert!(matches!(&history[0], Message::User(user) if user.content == "first request"));
-    assert!(matches!(&history[1], Message::Assistant(message)
-        if message.stop_reason == StopReason::Aborted));
-    for _ in 0..2 {
-        app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
-            .await;
+    for round in 1..=3 {
+        submit(&mut app, "request").await;
         assert!(app.busy);
-        app.input.insert_str("draft");
-        app.handle_event(key(KeyCode::Esc, KeyModifiers::NONE))
-            .await;
-        assert!(!app.busy);
-        assert_eq!(app.outcome, Outcome::Cancelled);
+        type_text(&mut app, "draft").await;
+        press(&mut app, KeyCode::Esc).await;
+        assert!(!app.busy && !app.should_quit);
+        assert_eq!(app.editor.text(), "draft");
+        assert_eq!(
+            outline(&app)[(round - 1) * 3..],
+            ["user: request", "✗ Operation aborted", "turn: Cancelled"]
+        );
     }
     app.shutdown().await;
-    let history = app.agent.lock().await.history().to_vec();
-    assert_eq!(history.len(), 6);
-    assert!(
-        history
-            .iter()
-            .filter(|message| matches!(message,
-        Message::Assistant(assistant) if assistant.stop_reason == StopReason::Aborted))
-            .count()
-            == 3
-    );
+    assert_eq!(app.agent.lock().await.history().len(), 6);
 }
 
 #[tokio::test]
-async fn shortcuts_and_motion_command_update_the_view() {
+async fn ctrl_c_clears_the_draft_first_and_quits_on_the_second_press() {
     let mut app = test_support::app();
-    app.handle_event(key(KeyCode::Char('t'), KeyModifiers::CONTROL))
-        .await;
-    assert!(!app.show_thinking);
-    app.handle_event(key(KeyCode::Char('o'), KeyModifiers::CONTROL))
-        .await;
+    type_text(&mut app, "draft").await;
+    ctrl(&mut app, 'd').await;
+    assert!(!app.should_quit, "有草稿时 Ctrl-D 是向后删除");
+    ctrl(&mut app, 'c').await;
+    assert!(app.editor.is_empty() && !app.should_quit);
+    ctrl(&mut app, 'c').await;
+    assert!(app.should_quit);
+
+    let mut app = test_support::app();
+    ctrl(&mut app, 'd').await;
+    assert!(app.should_quit);
+}
+
+#[tokio::test]
+async fn display_shortcuts_report_what_changed() {
+    let mut app = test_support::app();
+    ctrl(&mut app, 't').await;
+    assert!(app.hide_thinking);
+    assert_eq!(last_notice(&app), "Thinking blocks: hidden");
+    ctrl(&mut app, 'o').await;
     assert!(app.expand_tools);
-    app.handle_event(key(KeyCode::F(1), KeyModifiers::NONE))
-        .await;
-    assert!(app.show_help);
-    app.handle_event(key(KeyCode::Esc, KeyModifiers::NONE))
-        .await;
-    app.input.insert_str("/motion");
-    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
-        .await;
+    submit(&mut app, "/motion").await;
     assert!(!app.motion.reduced);
+    // 连续的操作结果互相替换，不刷屏。
+    assert_eq!(outline(&app), ["· 动画已开启"]);
+
+    press(&mut app, KeyCode::F(1)).await;
+    submit(&mut app, "/help").await;
+    assert_eq!(outline(&app).len(), 3);
+    assert!(outline(&app)[1].starts_with("reply: "));
 }
 
-async fn submit(app: &mut App, text: &str) {
-    app.input.insert_str(text);
-    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
-        .await;
-}
-
-async fn model_app() -> App {
+#[tokio::test]
+async fn leaving_the_screen_is_left_to_the_main_loop() {
     let mut app = test_support::app();
-    app.catalog = test_support::catalog().await;
-    app
+    ctrl(&mut app, 'z').await;
+    assert_eq!(app.detour.take(), Some(Detour::Suspend));
+    app.set_external_editor(Some("code --wait".into()));
+    ctrl(&mut app, 'g').await;
+    assert_eq!(app.detour, Some(Detour::Editor("code --wait".into())));
 }
 
 #[tokio::test]
-async fn thinking_picker_shows_supported_levels_and_model_switch_clamps_selection() {
+async fn there_is_nothing_to_copy_before_the_first_reply() {
     let mut app = test_support::app();
-    app.catalog = test_support::catalog_from_settings(
-        r#"{
-    "providers": {
-        "compat": {
-            "api": "openai-completions",
-            "baseUrl": "http://compat.invalid/v1"
-        }
-    },
-    "models": {
-        "reasoner": {
-            "provider": "compat",
-            "model": "reasoner",
-            "contextWindow": 4096,
-            "reasoning": true,
-            "thinkingLevelMap": {
-                "minimal": false,
-                "xhigh": "extended"
-            }
-        },
-        "plain": {
-            "provider": "compat",
-            "model": "plain",
-            "contextWindow": 2048
-        }
-    }
-}"#,
-    )
-    .await;
-    let reasoner = app.catalog.exact("reasoner").unwrap();
-    assert!(app.switch_model(reasoner).await);
-    assert_eq!(app.context_usage.context_window, 4096);
-    app.thinking_command("");
-    let picker = app.thinking_picker.as_ref().unwrap();
-    assert_eq!(
-        picker.levels,
-        [
-            ThinkingLevel::Off,
-            ThinkingLevel::Low,
-            ThinkingLevel::Medium,
-            ThinkingLevel::High,
-            ThinkingLevel::XHigh,
-        ]
-    );
-    assert_eq!(picker.selected, 0);
-    app.handle_event(key(KeyCode::Down, KeyModifiers::NONE))
-        .await;
-    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
-        .await;
-    assert_eq!(app.thinking_level, ThinkingLevel::Low);
-
-    app.set_thinking_level(ThinkingLevel::High);
-    app.context_usage.used_tokens = 37;
-    let plain = app.catalog.exact("plain").unwrap();
-    assert!(app.switch_model(plain).await);
-    assert_eq!(app.thinking_level, ThinkingLevel::Off);
-    assert_eq!(app.context_usage.used_tokens, 37);
-    assert_eq!(app.context_usage.context_window, 2048);
-
-    app.session_store = Some(SessionStore::new(
-        tempfile::tempdir().unwrap().path(),
-        "/workspace/ahx",
-        None,
-    ));
-    app.session_enabled = false;
-    app.input.insert_str("/new");
-    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
-        .await;
-    assert!(app.lines.is_empty());
-    assert_eq!(
-        app.context_usage.used_tokens,
-        app.agent.lock().await.context_usage().used_tokens
-    );
-    assert_eq!(app.context_usage.context_window, 2048);
+    submit(&mut app, "/copy").await;
+    assert_eq!(last_notice(&app), "Error: No agent messages to copy yet.");
+    app.transcript.push(Item::Reply("\n第一条".into()));
+    app.show_hotkeys();
+    submit(&mut app, "/copy").await;
+    assert_eq!(crate::clipboard::copied(), "第一条");
+    assert_eq!(last_notice(&app), "Copied last agent message to clipboard");
 }
 
 #[tokio::test]
-async fn unsupported_thinking_command_and_shift_tab_report_status() {
+async fn ctrl_v_pastes_text_or_the_path_of_a_saved_image() {
+    use crate::clipboard::{Content, hold};
+
     let mut app = test_support::app();
-    app.thinking_command("");
-    assert!(app.thinking_picker.is_none());
-    assert!(app.toast.as_ref().unwrap().0.contains("不支持 thinking"));
-    app.handle_event(key(KeyCode::BackTab, KeyModifiers::SHIFT))
-        .await;
-    assert!(app.toast.as_ref().unwrap().0.contains("不支持 thinking"));
-}
-
-fn alias(app: &App, index: usize) -> &str {
-    &app.catalog.entries()[index].alias
-}
-
-#[tokio::test]
-async fn exact_model_reference_switches_without_picker() {
-    let mut app = model_app().await;
-    submit(&mut app, "/model compat/glm-5.4").await;
-    assert!(app.picker.is_none());
-    assert_eq!(app.model, "GLM-5.4");
-    assert_eq!(alias(&app, app.current_model.unwrap()), "glm");
-    assert_eq!(app.agent.lock().await.model_name(), "GLM-5.4");
-    let notice = app.lines.last().unwrap();
-    assert!(notice.kind == LineKind::System && notice.text.contains("compat"));
-    assert!(
-        app.toast
-            .as_ref()
-            .unwrap()
-            .0
-            .contains("AHX_TEST_KEY_THAT_IS_NEVER_SET")
-    );
-    // 命令不应当作消息发给模型。
-    assert!(!app.busy);
+    ctrl(&mut app, 'v').await;
+    assert!(app.editor.is_empty());
+    hold(Content::Text("看图".into()));
+    ctrl(&mut app, 'v').await;
+    hold(Content::Image(b"PNG".to_vec(), "png"));
+    ctrl(&mut app, 'v').await;
+    let text = app.editor.text();
+    let path = text.strip_prefix("看图 ").expect("路径和前面的字隔开");
+    assert!(path.ends_with(".png"), "{path}");
+    assert_eq!(std::fs::read(path).unwrap(), b"PNG");
+    std::fs::remove_file(path).unwrap();
 }
 
 #[tokio::test]
-async fn fuzzy_term_opens_filtered_picker_and_enter_switches() {
-    let mut app = model_app().await;
-    submit(&mut app, "/model fla").await;
-    let picker = app.picker.as_ref().expect("picker");
-    assert_eq!(picker.query, "fla");
-    assert_eq!(picker.matches.len(), 1);
-
-    // 继续输入会重新筛选；退格后恢复。
-    app.handle_event(key(KeyCode::Char('z'), KeyModifiers::NONE))
-        .await;
-    assert!(app.picker.as_ref().unwrap().matches.is_empty());
-    app.handle_event(key(KeyCode::Backspace, KeyModifiers::NONE))
-        .await;
-    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
-        .await;
-    assert!(app.picker.is_none());
-    assert_eq!(app.model, "GLM 5.3 Flash");
-}
-
-#[tokio::test]
-async fn picker_arrows_wrap_and_switch_supported_anthropic_model() {
-    let mut app = model_app().await;
-    submit(&mut app, "/model").await;
-    // 空查询：默认模型 glm 排第一。
-    let first = app.picker.as_ref().unwrap().matches[0];
-    assert_eq!(alias(&app, first), "glm");
-
-    // 方向键在两端循环；翻页停在两端。
-    app.handle_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
-    let picker = app.picker.as_ref().unwrap();
-    assert_eq!(picker.selected, picker.matches.len() - 1);
-    app.handle_event(key(KeyCode::Down, KeyModifiers::NONE))
-        .await;
-    assert_eq!(app.picker.as_ref().unwrap().selected, 0);
-    for _ in 0..2 {
-        app.handle_event(key(KeyCode::PageDown, KeyModifiers::NONE))
-            .await;
-    }
-    let picker = app.picker.as_ref().unwrap();
-    assert_eq!(picker.selected, picker.matches.len() - 1);
-    assert_eq!(alias(&app, picker.matches[picker.selected]), "opus");
-
-    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
-        .await;
-    assert!(app.picker.is_none(), "支持的 Anthropic adapter 可以切换");
-    assert_eq!(app.model, "Claude Opus 5.5");
-    assert_eq!(app.agent.lock().await.model_name(), "Claude Opus 5.5");
-}
-
-#[tokio::test]
-async fn clearing_the_query_keeps_the_selection() {
-    let mut app = model_app().await;
-    submit(&mut app, "/model").await;
-    app.handle_event(key(KeyCode::Char('g'), KeyModifiers::NONE))
-        .await;
-    assert_eq!(app.picker.as_ref().unwrap().selected, 0);
-    app.handle_event(key(KeyCode::Down, KeyModifiers::NONE))
-        .await;
-    app.handle_event(key(KeyCode::Backspace, KeyModifiers::NONE))
-        .await;
-    let picker = app.picker.as_ref().unwrap();
-    assert!(picker.query.is_empty());
-    assert_eq!((picker.selected, picker.matches.len()), (1, 3));
-}
-
-#[tokio::test]
-async fn model_command_without_catalog_explains_where_to_configure() {
+async fn compaction_keeps_the_input_history() {
     let mut app = test_support::app();
-    submit(&mut app, "/model glm").await;
-    assert!(app.toast.as_ref().unwrap().0.contains("models"));
-
-    app.toast = None;
-    app.handle_event(key(KeyCode::Char('l'), KeyModifiers::CONTROL))
-        .await;
-    assert!(app.picker.is_none());
-    assert!(app.toast.as_ref().unwrap().0.contains("models"));
-}
-
-#[tokio::test]
-async fn ctrl_l_opens_the_model_picker_like_pi() {
-    let mut app = model_app().await;
-    app.handle_event(key(KeyCode::Char('l'), KeyModifiers::CONTROL))
-        .await;
-    let picker = app.picker.as_ref().expect("picker");
-    assert!(picker.query.is_empty());
-    assert_eq!(picker.matches.len(), 3);
-}
-
-#[tokio::test]
-async fn initial_session_metadata_is_hidden_but_later_changes_remain_visible() {
-    let mut app = test_support::app();
-    let entries = {
-        let mut agent = app.agent.lock().await;
-        agent.begin_session();
-        agent.record_model_change("initial", "model");
-        agent.record_thinking_level();
-        agent.record_model_change("later", "model");
-        agent.record_thinking_level();
-        agent.entries().to_vec()
-    };
-
-    app.rebuild_session_lines(&entries);
-
-    assert_eq!(app.lines.len(), 2);
-    assert_eq!(app.lines[0].label, "MODEL");
-    assert_eq!(app.lines[0].text, "later/model");
-    assert_eq!(app.lines[1].label, "THINKING");
-}
-
-#[tokio::test]
-async fn ctrl_p_cycles_usable_models_and_keeps_one_marker() {
-    let mut app = model_app().await;
-    let ctrl = KeyModifiers::CONTROL;
-    let first = app.catalog.cycle(None, true).unwrap();
-    let second = app.catalog.cycle(Some(first), true).unwrap();
-    let third = app.catalog.cycle(Some(second), true).unwrap();
-    let previous = app.catalog.cycle(Some(first), false).unwrap();
-    let expected = [first, second, third, second, first];
-    let names: Vec<_> = expected
-        .iter()
-        .map(|&index| app.catalog.entries()[index].name.clone())
-        .collect();
-    let previous_name = app.catalog.entries()[previous].name.clone();
-    let inputs = [
-        (KeyCode::Char('p'), ctrl),
-        (KeyCode::Char('p'), ctrl),
-        (KeyCode::Char('p'), ctrl),
-        (KeyCode::Char('p'), ctrl | KeyModifiers::SHIFT),
-        (KeyCode::Char('P'), ctrl),
-    ];
-    let mut press = async |code, modifiers| {
-        app.handle_event(key(code, modifiers)).await;
-        app.model.clone()
-    };
-    for ((code, modifiers), expected) in inputs.into_iter().zip(names) {
-        assert_eq!(press(code, modifiers).await, expected);
-    }
-    assert_eq!(
-        press(KeyCode::Char('p'), KeyModifiers::ALT).await,
-        previous_name
-    );
-
-    let markers: Vec<_> = app
-        .lines
-        .iter()
-        .filter(|line| line.label == "MODEL")
-        .collect();
-    assert_eq!(markers.len(), 1, "连续切换只更新同一张卡片");
-    assert_eq!(markers[0].text, "Claude Opus 5.5 · messages");
-    assert!(
-        app.input.lines().concat().is_empty(),
-        "快捷键不应写进输入框"
-    );
-    assert!(app.picker.is_none());
-}
-
-async fn type_text(app: &mut App, text: &str) {
-    for c in text.chars() {
-        app.handle_event(key(KeyCode::Char(c), KeyModifiers::NONE))
-            .await;
-    }
-}
-
-fn labels(app: &App) -> Vec<String> {
-    app.completion
-        .iter()
-        .flat_map(|completion| &completion.items)
-        .map(|item| item.label.clone())
-        .collect()
-}
-
-#[tokio::test]
-async fn typing_a_model_argument_filters_live_and_tab_completes() {
-    let mut app = model_app().await;
-    type_text(&mut app, "/model 5").await;
-    // 三个模型都命中 "5"，Anthropic 模型现在可运行。
-    let mut all = labels(&app);
-    assert_eq!(all.len(), 3);
-    all.sort();
-    assert_eq!(all, ["claude-opus-5-5", "glm-5.3-flash", "glm-5.4"]);
-
-    type_text(&mut app, "4").await;
-    assert_eq!(labels(&app), ["glm-5.4"]);
-    assert!(!app.completion.as_ref().unwrap().command);
-    app.handle_event(key(KeyCode::Tab, KeyModifiers::NONE))
-        .await;
-    assert!(app.completion.is_none());
-    assert_eq!(app.input.lines(), ["/model compat/glm-5.4"]);
-
-    // 补全结果是精确引用，再按 Enter 直接切换。
-    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
-        .await;
-    assert_eq!(app.model, "GLM-5.4");
-    assert!(app.picker.is_none());
-}
-
-#[tokio::test]
-async fn enter_in_the_argument_menu_completes_without_running() {
-    let mut app = model_app().await;
-    type_text(&mut app, "/model fla").await;
-    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
-        .await;
-    assert_eq!(app.input.lines(), ["/model compat/glm-5.3-flash"]);
-    assert_eq!(app.model, "test-model");
-    assert!(!app.busy);
-
-    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
-        .await;
-    assert_eq!(app.model, "GLM 5.3 Flash");
-}
-
-#[tokio::test]
-async fn enter_in_the_command_menu_completes_and_runs() {
-    let mut app = model_app().await;
-    type_text(&mut app, "/mo").await;
-    assert!(app.completion.as_ref().unwrap().command);
-    let both = labels(&app);
-    assert!(both.contains(&"/model".into()) && both.contains(&"/motion".into()));
-
-    type_text(&mut app, "d").await;
-    assert_eq!(labels(&app), ["/model"]);
-    app.handle_event(key(KeyCode::Enter, KeyModifiers::NONE))
-        .await;
-    // 补全成 "/model " 后立即执行：无参数，打开选择器。
-    assert!(app.picker.is_some());
-    assert!(app.input.is_empty());
-    assert!(app.completion.is_none());
-}
-
-#[tokio::test]
-async fn menu_navigation_and_closing_follow_pi() {
-    let mut app = model_app().await;
-    type_text(&mut app, "/model ").await;
-    let last = labels(&app).len() - 1;
-    app.handle_event(key(KeyCode::Up, KeyModifiers::NONE)).await;
-    assert_eq!(app.completion.as_ref().unwrap().selected, last);
-    app.handle_event(key(KeyCode::Down, KeyModifiers::NONE))
-        .await;
-    assert_eq!(app.completion.as_ref().unwrap().selected, 0);
-
-    // Esc 只关菜单，不打开帮助；Tab 重新打开且不插入制表符。
-    app.handle_event(key(KeyCode::Esc, KeyModifiers::NONE))
-        .await;
-    assert!(app.completion.is_none() && !app.show_help);
-    app.handle_event(key(KeyCode::Tab, KeyModifiers::NONE))
-        .await;
-    assert!(app.completion.is_some());
-    assert_eq!(app.input.lines(), ["/model "]);
-
-    // 粘贴和换行都关闭菜单；继续输入会重新打开。
-    app.handle_event(Event::Paste("g".into())).await;
-    assert!(app.completion.is_none());
-    type_text(&mut app, "l").await;
-    assert!(app.completion.is_some());
-    app.handle_event(key(KeyCode::Char('j'), KeyModifiers::CONTROL))
-        .await;
-    assert!(app.completion.is_none());
-
-    for text in ["/foo bar", "hello /model", "/zzz"] {
-        let mut app = model_app().await;
-        type_text(&mut app, text).await;
-        assert!(app.completion.is_none(), "{text}");
-    }
-}
-
-#[tokio::test]
-async fn cycling_with_a_single_usable_model_says_so() {
-    let mut app = test_support::app();
-    app.catalog = test_support::catalog_from_settings("{\n    \"models\": {\n        \"only\": {\n            \"model\": \"only-id\"\n        }\n    }\n}").await;
-    app.handle_event(key(KeyCode::Char('p'), KeyModifiers::CONTROL))
-        .await;
-    assert_eq!(app.model, "only");
-    app.handle_event(key(KeyCode::Char('p'), KeyModifiers::CONTROL))
-        .await;
-    assert_eq!(app.toast.as_ref().unwrap().0, "只有一个可用模型");
-}
-
-#[tokio::test]
-async fn model_switch_is_refused_while_a_turn_runs() {
-    let mut app = model_app().await;
-    submit(&mut app, "hello").await;
-    assert!(app.busy);
-    assert!(!app.switch_model(0).await);
-    assert_eq!(app.model, "test-model");
-    app.shutdown().await;
+    app.show_entries(&chain([user("旧消息")]));
+    submit(&mut app, "/motion").await;
+    app.rebuild_transcript(&chain([user("压缩后")]));
+    press(&mut app, KeyCode::Up).await;
+    assert_eq!(app.editor.text(), "/motion");
+    press(&mut app, KeyCode::Up).await;
+    assert_eq!(app.editor.text(), "旧消息");
 }

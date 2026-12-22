@@ -1,0 +1,142 @@
+[
+ {
+  "text": "the quick brown fox jumps over the lazy dog",
+  "width": 10,
+  "rows": [
+   "the quick ",
+   "brown fox ",
+   "jumps ",
+   "over the ",
+   "lazy dog"
+  ]
+ },
+ {
+  "text": "exactly ten",
+  "width": 11,
+  "rows": [
+   "exactly ten"
+  ]
+ },
+ {
+  "text": "one  two   three    four",
+  "width": 6,
+  "rows": [
+   "one  ",
+   "two   ",
+   "three ",
+   "   ",
+   "four"
+  ]
+ },
+ {
+  "text": "    indented code stays indented",
+  "width": 12,
+  "rows": [
+   "    ",
+   "indented ",
+   "code stays ",
+   "indented"
+  ]
+ },
+ {
+  "text": "averyveryverylongword and more",
+  "width": 8,
+  "rows": [
+   "averyver",
+   "yverylon",
+   "gword ",
+   "and more"
+  ]
+ },
+ {
+  "text": "short averyveryverylongword",
+  "width": 8,
+  "rows": [
+   "short ",
+   "averyver",
+   "yverylon",
+   "gword"
+  ]
+ },
+ {
+  "text": "中文按字断行，标点也算一个字。",
+  "width": 7,
+  "rows": [
+   "中文按",
+   "字断行",
+   "，标点",
+   "也算一",
+   "个字。"
+  ]
+ },
+ {
+  "text": "混排 English 和中文 words 一起",
+  "width": 10,
+  "rows": [
+   "混排 ",
+   "English 和",
+   "中文 ",
+   "words 一起"
+  ]
+ },
+ {
+  "text": "中文后面跟着verylongenglishword",
+  "width": 9,
+  "rows": [
+   "中文后面",
+   "跟着",
+   "verylonge",
+   "nglishwor",
+   "d"
+  ]
+ },
+ {
+  "text": "a中b文c",
+  "width": 2,
+  "rows": [
+   "a",
+   "中",
+   "b",
+   "文",
+   "c"
+  ]
+ },
+ {
+  "text": "trailing spaces      ",
+  "width": 10,
+  "rows": [
+   "trailing ",
+   "spaces    ",
+   "  "
+  ]
+ },
+ {
+  "text": "emoji 👨‍👩‍👧 family 🎉🎉🎉",
+  "width": 8,
+  "rows": [
+   "emoji ",
+   "👨‍👩‍👧 ",
+   "family ",
+   "🎉🎉🎉"
+  ]
+ },
+ {
+  "text": "https://example.com/a/very/long/path?x=1",
+  "width": 16,
+  "rows": [
+   "https://example.",
+   "com/a/very/long/",
+   "path?x=1"
+  ]
+ },
+ {
+  "text": "日本語とかなカナ。한국어 텍스트",
+  "width": 9,
+  "rows": [
+   "日本語と",
+   "かなカナ",
+   "。한국어 ",
+   "텍스트"
+  ]
+ }
+]

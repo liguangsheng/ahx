@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """使用本地模拟模型和真实 PTY 检查全屏交互；不访问外部模型。"""
 import argparse
+import base64
 import codecs
 import fcntl
 import http.server
@@ -8,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import select
 import signal
 import struct
@@ -467,6 +469,23 @@ class Model(http.server.BaseHTTPRequestHandler):
             pass
 
 
+PALETTE = ("21352f", "e07a5f", "9cc47e", "d8ae62", "6a9fd4", "c792b4", "5fbfa0", "b5ad98",
+           "5e776f", "ee9c84", "b9da9d", "eacb8c", "94bde8", "ddb2ce", "88d7be", "f3ecdc")
+
+
+def answer(master, data):
+    """像真实终端一样回答颜色和设备属性查询，否则程序要等到超时才开始画。"""
+    colors = {b"10": "e6dcc4", b"11": "101c1b"}
+    colors.update({b"4;%d" % index: color for index, color in enumerate(PALETTE)})
+    for target, attributes in re.findall(rb"\x1b\]([\d;]+);\?\x07|(\x1b\[c)", data):
+        if attributes:
+            os.write(master, b"\x1b[?62c")
+        else:
+            color = colors[target]
+            red, green, blue = (color[index:index + 2] * 2 for index in (0, 2, 4))
+            os.write(master, b"\x1b]%s;rgb:%s\x07" % (target, f"{red}/{green}/{blue}".encode()))
+
+
 def resize(fd, width, height, screen=None):
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
     if screen is not None:
@@ -535,7 +554,9 @@ def todo_panel_follows_the_session(command, env):
         while not ready(screen.text):
             assert time.monotonic() < deadline and process.poll() is None, f"等待 {label} 超时\n{screen.text}"
             if select.select([master], [], [], 0.05)[0]:
-                screen.feed(os.read(master, 65536))
+                chunk = os.read(master, 65536)
+                answer(master, chunk)
+                screen.feed(chunk)
 
     plan = ["1. Build · 0/2", "∼ Writing the state module", "● Write state", "○ Write tool", "2. Docs · 0/1"]
     try:
@@ -543,17 +564,17 @@ def todo_panel_follows_the_session(command, env):
         rows = screen.text.splitlines()
         first = next(index for index, row in enumerate(rows) if plan[0] in row)
         assert all(line in rows[first + offset] for offset, line in enumerate(plan)), rows
-        assert "╭" in rows[first + len(plan)], "面板应紧接在输入框上方"
+        assert rows[first + len(plan)].startswith(" ──"), "面板应紧接在输入框上方"
 
         os.write(master, b"/compact\r")
-        wait("压缩", lambda text: "[compaction] Compacted from" in text)
+        wait("压缩", lambda text: "[compaction]" in text and "Compacted from" in text)
         os.write(master, b"after todo compaction\r")
         wait("压缩后的回复", lambda text: "TODO_RESTORED" in text)
         assert "Todo plan after compaction" not in screen.text, "补发的计划不应显示在会话流里"
 
         os.write(master, b"/new\r")
-        wait("新会话没有计划", lambda text: "Build" not in text and "已新建会话" in text)
-        os.write(master, b"\x03")
+        wait("新会话没有计划", lambda text: "Build" not in text and "New session started" in text)
+        os.write(master, b"\x04")
         assert process.wait(timeout=5) == 0
     finally:
         if process.poll() is None:
@@ -570,7 +591,7 @@ def closing_terminal_ends_commands(command, env, workspace):
     while not (pid_file.exists() and pid_file.read_text().endswith("\n")):
         assert time.monotonic() < deadline and process.poll() is None, "命令没有启动"
         if select.select([master], [], [], 0.05)[0]:
-            os.read(master, 65536)
+            answer(master, os.read(master, 65536))
     command_pid = int(pid_file.read_text())
     os.close(master)
     process.wait(timeout=8)
@@ -622,6 +643,7 @@ def main():
         if not chunk:
             return False
         output.extend(chunk)
+        answer(master, chunk)
         screen.feed(chunk)
         return True
 
@@ -719,9 +741,15 @@ def main():
                     "beta": {"name": "Beta Mock", "provider": "mock", "model": "beta-model-id", "contextWindow": 2048},
                 },
                 "compaction": {"enabled": True, "reserveTokens": 0, "keepRecentTokens": 1},
+                "externalEditor": f"{ahx_home}/editor --wait",
             }, ensure_ascii=False))
+            editor = Path(ahx_home, "editor")
+            editor.write_text("#!/bin/sh\nprintf 'EDITED %s' \"$(cat \"$2\")\" > \"$2\"\n")
+            editor.chmod(0o755)
             # 不读用户的 ~/.ahx/settings.json 和 AHX_* 变量：结果只取决于脚本参数。
-            env = {k: v for k, v in os.environ.items() if not k.startswith("AHX_")}
+            # 去掉桌面变量后复制走 OSC 52，不会改动真正的剪贴板。
+            desktop = ("DISPLAY", "WAYLAND_DISPLAY", "TMUX")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("AHX_") and k not in desktop}
             env.update(TERM="xterm-256color", COLORTERM="truecolor", HOME=ahx_home, AHX_HOME=ahx_home)
             startup_errors(binary, env, workspace)
             launch = [
@@ -733,20 +761,17 @@ def main():
                                        stderr=slave, env=env, preexec_fn=setup_terminal)
             os.close(slave)
             slave = -1
-            expect("信任此目录")
-            send(b"\r")  # 默认选中「信任此目录」
-            expect("smoke-model")  # 顶栏
-            expect("APPEND_SYSTEM.md")  # 启动页的提示词来源
+            expect("Project trust")
+            send(b"\r")  # 默认选中 Trust
+            expect("smoke-model")  # 页脚
+            expect(".ahx/APPEND_SYSTEM.md")  # 启动头里的提示词来源
             read_until(lambda _: len(server.requests) >= 2, "命令行首条消息完成")
             expect("UI smoke")
             assert server.requests[0]["messages"][-1] == {"role": "user", "content": "launch prompt"}
             last_used[0] = len(server.requests) + 2
             expect(context_meter())  # 初始回复用量
             send(b"\x1bOP")
-            expect("快捷键")
-            start = screen.mark()
-            send(b"\x1b")
-            expect("ahx-ui-")  # 关闭帮助后启动页的工作区路径已在屏幕模型中出现
+            expect("Restore queued messages")
             turn("\x1b[200~smoke request\n中文粘贴\x1b[201~\r".encode())
             expect("UI smoke")
             assert server.requests[0]["stream"]
@@ -781,12 +806,12 @@ def main():
             order = [prompt.find(s) for s in ("PROJECT-SYSTEM-MARKER", "PROJECT-APPEND-MARKER", "<skills>", "<model>", "<cwd>")]
             assert -1 not in order and order == sorted(order), prompt
 
-            # `!` 直接执行命令：卡片显示退出码，命令与输出进入下一轮上下文。
+            # `!` 直接执行命令：命令与输出进入下一轮上下文。
             before = len(server.requests)
             start = screen.mark()
             send(b"!echo SMOKE_BASH_MARKER\r")
-            expect("SMOKE_BASH_MARKER", start)
-            expect("exit 0", start)
+            expect("$ echo SMOKE_BASH_MARKER", start)
+            read_until(lambda current: "\n SMOKE_BASH_MARKER" in current.text, "命令输出")
             assert len(server.requests) == before, "! 命令不应触发模型请求"
             turn(b"after bang\r")
             first = server.requests[before]
@@ -806,7 +831,7 @@ def main():
             ), "!! 命令不应进入上下文"
 
             send(b"/motion\r")
-            expect("动效已开启")
+            expect("动画已开启")
             server.slow_started.clear()
             start = screen.mark()
             before = len(server.requests)
@@ -817,7 +842,7 @@ def main():
             read_until(lambda current: current.distinct_drawn(spins, start) >= 2, "模型等待动画")
             cancellation_started = time.monotonic()
             send(b"\x1b")
-            expect("取消", start)
+            expect("● Cancelled", start)
             assert time.monotonic() - cancellation_started < 1.0, "协作式取消未在一秒内结束"
             models = turn(b"after slow cancel\r")
             assert models == ["smoke-model"] * len(models), models
@@ -869,7 +894,7 @@ def main():
             before_abort = len(server.requests)
             send(b"draft")
             send(b"\x1b")
-            read_until(lambda current: "已取消" in current.text and
+            read_until(lambda current: "● Cancelled" in current.text and
                        "RESTORE_STEER" in current.text and
                        "RESTORE_FOLLOW" in current.text and
                        "Steering: RESTORE_STEER" not in current.text,
@@ -888,7 +913,7 @@ def main():
             start = screen.mark()
             send(b"\r")
             active_model[0] = "beta-model-id"
-            expect("Beta Mock · mock", start)  # 会话里的切换卡片
+            expect("Switched to Beta Mock", start)
             expect(context_meter(), start)  # 窗口切换，用量保留
             assert server.requests[-1]["model"] == "smoke-model"
             models = turn(b"after switch\r")
@@ -931,7 +956,7 @@ def main():
             send(b"\x7f" * len("after switch"))
             start = screen.mark()
             send(b"/fork\r")
-            expect("Fork from message", start)
+            expect("Fork from Message", start)
             send(b"after switch")
             expect("Type to search: after switch", start)
             send(b"\r")
@@ -944,11 +969,31 @@ def main():
 
             start = screen.mark()
             send(b"/new\r")
-            expect("已新建会话", start)
+            expect("New session started", start)
+
+            # `@` 补全文件后不留 `@`；Ctrl-G 把草稿交给外部编辑器再读回来。
+            start = screen.mark()
+            send(b"@main")
+            expect("src/main.rs", start)
+            send(b"\t")
+            read_until(lambda current: " > src/main.rs" in current.text, "文件补全")
+            send(b"\x07")
+            read_until(lambda current: " > EDITED src/main.rs" in current.text, "外部编辑器改过的草稿")
+
+            # 拖选文字后松开就复制：取启动头里 `AGENTS.md` 这一段。
+            line = next(row for row in screen.text.splitlines() if "AGENTS.md" in row)
+            row = screen.text.splitlines().index(line) + 1
+            column = line.index("AGENTS.md") + 1
+            for button, offset, final in ((0, 0, "M"), (32, 8, "M"), (0, 8, "m")):
+                send(f"\x1b[<{button};{column + offset};{row}{final}".encode())
+            copied = b"\x1b]52;c;" + base64.b64encode(b"AGENTS.md") + b"\x07"
+            read_raw_until(lambda data: copied in data, "选中的文字写进剪贴板")
+            expect("Copied!")
+            send(b"\x03")
 
             start = screen.mark()
             send(b"\x0c")  # Ctrl-L 打开模型选择器
-            expect("2/2", start)
+            expect("alpha-model-id (Alpha Mock) [mock]", start)
             send(b"\x1b")
             resize(master, 60, 18, screen)
             os.killpg(process.pid, signal.SIGWINCH)
@@ -956,13 +1001,14 @@ def main():
             resize(master, 140, 42, screen)
             os.killpg(process.pid, signal.SIGWINCH)
             time.sleep(0.12)
-            send(b"\x03")
-            read_raw_until(lambda data: b"\x1b[?1049l" in data, "退出全屏")
+            send(b"\x04")
+            read_raw_until(lambda data: data.count(b"\x1b[?1049l") == 2, "退出全屏")
             assert process.wait(timeout=5) == 0
             assert b"\x1b[?1049h" in output
             assert b"\x1b[?2004h" in output and b"\x1b[?2004l" in output
             assert b"\x1b[?1000l" in output
             assert b"\x1b[>1u" in output and b"\x1b[<1u" in output
+            assert f"\x1b]0;ahx - {Path(workspace).name}\x07".encode() in output, "终端标题"
             trust_file = Path(ahx_home, "trust.json")
             assert json.loads(trust_file.read_text()) == {os.path.realpath(workspace): True}
             assert trust_file.stat().st_mode & 0o777 == 0o600
@@ -1008,7 +1054,7 @@ def main():
             assert {message["excludeFromContext"] for message in bash_entries} == {False, True}, bash_entries
             todo_panel_follows_the_session(launch + ["--no-session"], env)
             closing_terminal_ends_commands(launch + ["--no-session"], env, workspace)
-            print("PASS: 信任对话框、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、关闭终端时结束命令")
+            print("PASS: 信任对话框、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、关闭终端时结束命令")
     finally:
         if process and process.poll() is None:
             process.kill()

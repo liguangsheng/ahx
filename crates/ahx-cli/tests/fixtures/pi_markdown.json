@@ -1,0 +1,8242 @@
+[
+ {
+  "name": "inline",
+  "text": "普通 **粗体** *斜体* ***粗斜*** ~~删除~~ `code` 结尾。\n\n**结论：**后文不空格，**“引号”**也行；a**b**c 和 snake_case_name 不变。\n\n**bold `code` bold** and *it `code` it*\n\nnot ~single~ but ~~double~~, 2 * 3 * 4, 5 < 6 && 7 > 3",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "普通 ",
+     ""
+    ],
+    [
+     "粗体",
+     "|b"
+    ],
+    [
+     " ",
+     ""
+    ],
+    [
+     "斜体",
+     "|i"
+    ],
+    [
+     " ",
+     ""
+    ],
+    [
+     "粗斜",
+     "|bi"
+    ],
+    [
+     " ",
+     ""
+    ],
+    [
+     "删除",
+     "|s"
+    ],
+    [
+     " ",
+     ""
+    ],
+    [
+     "code",
+     "mdCode"
+    ],
+    [
+     " 结尾。",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "结论：",
+     "|b"
+    ],
+    [
+     "后文不空格，",
+     ""
+    ],
+    [
+     "“引号”",
+     "|b"
+    ],
+    [
+     "也行；a",
+     ""
+    ],
+    [
+     "b",
+     "|b"
+    ],
+    [
+     "c 和 snake_case_name 不变。",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "bold ",
+     "|b"
+    ],
+    [
+     "code",
+     "mdCode|b"
+    ],
+    [
+     " bold",
+     "|b"
+    ],
+    [
+     " and ",
+     ""
+    ],
+    [
+     "it ",
+     "|i"
+    ],
+    [
+     "code",
+     "mdCode|i"
+    ],
+    [
+     " it",
+     "|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "not ~single~ but ",
+     ""
+    ],
+    [
+     "double",
+     "|s"
+    ],
+    [
+     ", 2 * 3 * 4, 5 < 6 && 7 > 3",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "inline",
+  "text": "普通 **粗体** *斜体* ***粗斜*** ~~删除~~ `code` 结尾。\n\n**结论：**后文不空格，**“引号”**也行；a**b**c 和 snake_case_name 不变。\n\n**bold `code` bold** and *it `code` it*\n\nnot ~single~ but ~~double~~, 2 * 3 * 4, 5 < 6 && 7 > 3",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "普通 ",
+     ""
+    ],
+    [
+     "粗体",
+     "|b"
+    ],
+    [
+     " ",
+     ""
+    ],
+    [
+     "斜体",
+     "|i"
+    ],
+    [
+     " ",
+     ""
+    ],
+    [
+     "粗斜",
+     "|bi"
+    ],
+    [
+     " ",
+     ""
+    ],
+    [
+     "删除",
+     "|s"
+    ]
+   ],
+   [
+    [
+     "code",
+     "mdCode"
+    ],
+    [
+     " 结尾。",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "结论：",
+     "|b"
+    ],
+    [
+     "后文不空格，",
+     ""
+    ],
+    [
+     "“引号”",
+     "|b"
+    ],
+    [
+     "也行",
+     ""
+    ]
+   ],
+   [
+    [
+     "；a",
+     ""
+    ],
+    [
+     "b",
+     "|b"
+    ],
+    [
+     "c 和 snake_case_name 不",
+     ""
+    ]
+   ],
+   [
+    [
+     "变。",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "bold ",
+     "|b"
+    ],
+    [
+     "code",
+     "mdCode|b"
+    ],
+    [
+     " bold",
+     "|b"
+    ],
+    [
+     " and ",
+     ""
+    ],
+    [
+     "it ",
+     "|i"
+    ],
+    [
+     "code",
+     "mdCode|i"
+    ]
+   ],
+   [
+    [
+     "it",
+     "|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "not ~single~ but ",
+     ""
+    ],
+    [
+     "double",
+     "|s"
+    ],
+    [
+     ", 2 *",
+     ""
+    ]
+   ],
+   [
+    [
+     "3 * 4, 5 < 6 && 7 > 3",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "inline",
+  "text": "普通 **粗体** *斜体* ***粗斜*** ~~删除~~ `code` 结尾。\n\n**结论：**后文不空格，**“引号”**也行；a**b**c 和 snake_case_name 不变。\n\n**bold `code` bold** and *it `code` it*\n\nnot ~single~ but ~~double~~, 2 * 3 * 4, 5 < 6 && 7 > 3",
+  "style": "user",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "普通 ",
+     "userMessageText"
+    ],
+    [
+     "粗体",
+     "userMessageText|b"
+    ],
+    [
+     " ",
+     "userMessageText"
+    ],
+    [
+     "斜体",
+     "userMessageText|i"
+    ],
+    [
+     " ",
+     "userMessageText"
+    ],
+    [
+     "粗斜",
+     "userMessageText|bi"
+    ],
+    [
+     " ",
+     "userMessageText"
+    ],
+    [
+     "删除",
+     "userMessageText|s"
+    ],
+    [
+     " ",
+     "userMessageText"
+    ],
+    [
+     "code",
+     "mdCode"
+    ],
+    [
+     " 结尾。",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "结论：",
+     "userMessageText|b"
+    ],
+    [
+     "后文不空格，",
+     "userMessageText"
+    ],
+    [
+     "“引号”",
+     "userMessageText|b"
+    ],
+    [
+     "也行；a",
+     "userMessageText"
+    ],
+    [
+     "b",
+     "userMessageText|b"
+    ],
+    [
+     "c 和",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "snake_case_name 不变。",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "bold ",
+     "userMessageText|b"
+    ],
+    [
+     "code",
+     "mdCode|b"
+    ],
+    [
+     " bold",
+     "userMessageText|b"
+    ],
+    [
+     " and ",
+     "userMessageText"
+    ],
+    [
+     "it ",
+     "userMessageText|i"
+    ],
+    [
+     "code",
+     "mdCode|i"
+    ],
+    [
+     " it",
+     "userMessageText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "not ~single~ but ",
+     "userMessageText"
+    ],
+    [
+     "double",
+     "userMessageText|s"
+    ],
+    [
+     ", 2 * 3 * 4, 5 < 6 && 7 > 3",
+     "userMessageText"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "inline",
+  "text": "普通 **粗体** *斜体* ***粗斜*** ~~删除~~ `code` 结尾。\n\n**结论：**后文不空格，**“引号”**也行；a**b**c 和 snake_case_name 不变。\n\n**bold `code` bold** and *it `code` it*\n\nnot ~single~ but ~~double~~, 2 * 3 * 4, 5 < 6 && 7 > 3",
+  "style": "thinking",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "普通 ",
+     "thinkingText|i"
+    ],
+    [
+     "粗体",
+     "thinkingText|bi"
+    ],
+    [
+     " 斜体 ",
+     "thinkingText|i"
+    ],
+    [
+     "粗斜",
+     "thinkingText|bi"
+    ],
+    [
+     " ",
+     "thinkingText|i"
+    ],
+    [
+     "删除",
+     "thinkingText|is"
+    ],
+    [
+     " ",
+     "thinkingText|i"
+    ],
+    [
+     "code",
+     "mdCode"
+    ],
+    [
+     " 结尾。",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "结论：",
+     "thinkingText|bi"
+    ],
+    [
+     "后文不空格，",
+     "thinkingText|i"
+    ],
+    [
+     "“引号”",
+     "thinkingText|bi"
+    ],
+    [
+     "也行；a",
+     "thinkingText|i"
+    ],
+    [
+     "b",
+     "thinkingText|bi"
+    ],
+    [
+     "c 和",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "snake_case_name 不变。",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "bold ",
+     "thinkingText|bi"
+    ],
+    [
+     "code",
+     "mdCode|b"
+    ],
+    [
+     " bold",
+     "thinkingText|bi"
+    ],
+    [
+     " and it ",
+     "thinkingText|i"
+    ],
+    [
+     "code",
+     "mdCode|i"
+    ],
+    [
+     " it",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "not ~single~ but ",
+     "thinkingText|i"
+    ],
+    [
+     "double",
+     "thinkingText|is"
+    ],
+    [
+     ", 2 * 3 * 4, 5 < 6 && 7 > 3",
+     "thinkingText|i"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "links",
+  "text": "[文档](https://example.com/docs) 和 [相对](src/main.rs) 与 <https://a.b/c>。\n\n裸链接 https://example.com/x?a=1&b=2，后面是正文；(see https://example.com/y).\n\nwww.example.com and mail me@example.com now\n\n[mail](mailto:me@example.com) ![图片](https://x.y/z.png) [ref][one] **[粗链接](https://a.b)**\n\n[one]: https://ref.example.com",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "文档",
+     "mdLink|u"
+    ],
+    [
+     " (https://example.com/docs)",
+     "mdLinkUrl"
+    ],
+    [
+     " 和 相对",
+     ""
+    ],
+    [
+     " (src/main.rs)",
+     "mdLinkUrl"
+    ],
+    [
+     " 与 ",
+     ""
+    ],
+    [
+     "https://a.b/c",
+     "mdLink|u"
+    ],
+    [
+     "。",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "裸链接 ",
+     ""
+    ],
+    [
+     "https://example.com/x?a=1&b=2",
+     "mdLink|u"
+    ],
+    [
+     "，后面是正文；(see",
+     ""
+    ]
+   ],
+   [
+    [
+     "https://example.com/y",
+     "mdLink|u"
+    ],
+    [
+     ").",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "www.example.com",
+     "mdLink|u"
+    ],
+    [
+     " (http://www.example.com)",
+     "mdLinkUrl"
+    ],
+    [
+     " and mail ",
+     ""
+    ],
+    [
+     "me@example.com",
+     "mdLink|u"
+    ],
+    [
+     " now",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "mail",
+     "mdLink|u"
+    ],
+    [
+     " (mailto:me@example.com)",
+     "mdLinkUrl"
+    ],
+    [
+     " 图片 ",
+     ""
+    ],
+    [
+     "ref",
+     "mdLink|u"
+    ],
+    [
+     " (https://ref.example.com)",
+     "mdLinkUrl"
+    ],
+    [
+     " ",
+     ""
+    ],
+    [
+     "粗链接",
+     "mdLink|bu"
+    ]
+   ],
+   [
+    [
+     "(https://a.b)",
+     "mdLinkUrl|b"
+    ]
+   ],
+   []
+  ]
+ },
+ {
+  "name": "links",
+  "text": "[文档](https://example.com/docs) 和 [相对](src/main.rs) 与 <https://a.b/c>。\n\n裸链接 https://example.com/x?a=1&b=2，后面是正文；(see https://example.com/y).\n\nwww.example.com and mail me@example.com now\n\n[mail](mailto:me@example.com) ![图片](https://x.y/z.png) [ref][one] **[粗链接](https://a.b)**\n\n[one]: https://ref.example.com",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "文档",
+     "mdLink|u"
+    ]
+   ],
+   [
+    [
+     "(https://example.com/docs)",
+     "mdLinkUrl"
+    ]
+   ],
+   [
+    [
+     "和 相对",
+     ""
+    ],
+    [
+     " (src/main.rs)",
+     "mdLinkUrl"
+    ],
+    [
+     " 与",
+     ""
+    ]
+   ],
+   [
+    [
+     "https://a.b/c",
+     "mdLink|u"
+    ],
+    [
+     "。",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "裸链接",
+     ""
+    ]
+   ],
+   [
+    [
+     "https://example.com/x?a=1&b=",
+     "mdLink|u"
+    ]
+   ],
+   [
+    [
+     "2",
+     "mdLink|u"
+    ],
+    [
+     "，后面是正文；(see",
+     ""
+    ]
+   ],
+   [
+    [
+     "https://example.com/y",
+     "mdLink|u"
+    ],
+    [
+     ").",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "www.example.com",
+     "mdLink|u"
+    ]
+   ],
+   [
+    [
+     "(http://www.example.com)",
+     "mdLinkUrl"
+    ],
+    [
+     " and",
+     ""
+    ]
+   ],
+   [
+    [
+     "mail ",
+     ""
+    ],
+    [
+     "me@example.com",
+     "mdLink|u"
+    ],
+    [
+     " now",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "mail",
+     "mdLink|u"
+    ],
+    [
+     " (mailto:me@example.com)",
+     "mdLinkUrl"
+    ]
+   ],
+   [
+    [
+     "图片 ",
+     ""
+    ],
+    [
+     "ref",
+     "mdLink|u"
+    ]
+   ],
+   [
+    [
+     "(https://ref.example.com)",
+     "mdLinkUrl"
+    ],
+    [
+     " ",
+     ""
+    ],
+    [
+     "粗",
+     "mdLink|bu"
+    ]
+   ],
+   [
+    [
+     "链接",
+     "mdLink|bu"
+    ],
+    [
+     " (https://a.b)",
+     "mdLinkUrl|b"
+    ]
+   ],
+   []
+  ]
+ },
+ {
+  "name": "links",
+  "text": "[文档](https://example.com/docs) 和 [相对](src/main.rs) 与 <https://a.b/c>。\n\n裸链接 https://example.com/x?a=1&b=2，后面是正文；(see https://example.com/y).\n\nwww.example.com and mail me@example.com now\n\n[mail](mailto:me@example.com) ![图片](https://x.y/z.png) [ref][one] **[粗链接](https://a.b)**\n\n[one]: https://ref.example.com",
+  "style": "user",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "文档",
+     "userMessageText|u"
+    ],
+    [
+     " (https://example.com/docs)",
+     "mdLinkUrl"
+    ],
+    [
+     " 和 相对",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "(src/main.rs)",
+     "mdLinkUrl"
+    ],
+    [
+     " 与 ",
+     "userMessageText"
+    ],
+    [
+     "https://a.b/c",
+     "userMessageText|u"
+    ],
+    [
+     "。",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "裸链接 ",
+     "userMessageText"
+    ],
+    [
+     "https://example.com/x?a=1&b=2",
+     "userMessageText|u"
+    ],
+    [
+     "，后面是正文",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "；(see ",
+     "userMessageText"
+    ],
+    [
+     "https://example.com/y",
+     "userMessageText|u"
+    ],
+    [
+     ").",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "www.example.com",
+     "userMessageText|u"
+    ],
+    [
+     " (http://www.example.com)",
+     "mdLinkUrl"
+    ],
+    [
+     " and mail",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "me@example.com",
+     "userMessageText|u"
+    ],
+    [
+     " now",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "mail",
+     "userMessageText|u"
+    ],
+    [
+     " (mailto:me@example.com)",
+     "mdLinkUrl"
+    ],
+    [
+     " 图片 ",
+     "userMessageText"
+    ],
+    [
+     "ref",
+     "userMessageText|u"
+    ]
+   ],
+   [
+    [
+     "(https://ref.example.com)",
+     "mdLinkUrl"
+    ],
+    [
+     " ",
+     "userMessageText"
+    ],
+    [
+     "粗链接",
+     "userMessageText|bu"
+    ],
+    [
+     " (https://a.b)",
+     "mdLinkUrl|b"
+    ]
+   ],
+   []
+  ]
+ },
+ {
+  "name": "links",
+  "text": "[文档](https://example.com/docs) 和 [相对](src/main.rs) 与 <https://a.b/c>。\n\n裸链接 https://example.com/x?a=1&b=2，后面是正文；(see https://example.com/y).\n\nwww.example.com and mail me@example.com now\n\n[mail](mailto:me@example.com) ![图片](https://x.y/z.png) [ref][one] **[粗链接](https://a.b)**\n\n[one]: https://ref.example.com",
+  "style": "thinking",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "文档",
+     "thinkingText|iu"
+    ],
+    [
+     " (https://example.com/docs)",
+     "mdLinkUrl"
+    ],
+    [
+     " 和 相对",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "(src/main.rs)",
+     "mdLinkUrl"
+    ],
+    [
+     " 与 ",
+     "thinkingText|i"
+    ],
+    [
+     "https://a.b/c",
+     "thinkingText|iu"
+    ],
+    [
+     "。",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "裸链接 ",
+     "thinkingText|i"
+    ],
+    [
+     "https://example.com/x?a=1&b=2",
+     "thinkingText|iu"
+    ],
+    [
+     "，后面是正文",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "；(see ",
+     "thinkingText|i"
+    ],
+    [
+     "https://example.com/y",
+     "thinkingText|iu"
+    ],
+    [
+     ").",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "www.example.com",
+     "thinkingText|iu"
+    ],
+    [
+     " (http://www.example.com)",
+     "mdLinkUrl"
+    ],
+    [
+     " and mail",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "me@example.com",
+     "thinkingText|iu"
+    ],
+    [
+     " now",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "mail",
+     "thinkingText|iu"
+    ],
+    [
+     " (mailto:me@example.com)",
+     "mdLinkUrl"
+    ],
+    [
+     " 图片 ",
+     "thinkingText|i"
+    ],
+    [
+     "ref",
+     "thinkingText|iu"
+    ]
+   ],
+   [
+    [
+     "(https://ref.example.com)",
+     "mdLinkUrl"
+    ],
+    [
+     " ",
+     "thinkingText|i"
+    ],
+    [
+     "粗链接",
+     "thinkingText|biu"
+    ],
+    [
+     " (https://a.b)",
+     "mdLinkUrl|b"
+    ]
+   ],
+   []
+  ]
+ },
+ {
+  "name": "headings",
+  "text": "# 一级 `code`\n## 二级 **粗**\n### 三级 *斜* 和 [链接](https://a.b) 后文\n#### 四级\n正文紧跟标题\n# 标题紧跟正文\n\nSetext\n===\n\nSecond\n---\n\n尾",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "一级 ",
+     "mdHeading|bu"
+    ],
+    [
+     "code",
+     "mdCode"
+    ]
+   ],
+   [],
+   [
+    [
+     "二级 粗",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "### 三级 ",
+     "mdHeading|b"
+    ],
+    [
+     "斜",
+     "mdHeading|bi"
+    ],
+    [
+     " 和 ",
+     "mdHeading|b"
+    ],
+    [
+     "链接",
+     "mdHeading|bu"
+    ],
+    [
+     " (https://a.b)",
+     "mdLinkUrl"
+    ],
+    [
+     " 后文",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "#### 四级",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "正文紧跟标题",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "标题紧跟正文",
+     "mdHeading|bu"
+    ]
+   ],
+   [],
+   [
+    [
+     "Setext",
+     "mdHeading|bu"
+    ]
+   ],
+   [],
+   [
+    [
+     "Second",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "尾",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "headings",
+  "text": "# 一级 `code`\n## 二级 **粗**\n### 三级 *斜* 和 [链接](https://a.b) 后文\n#### 四级\n正文紧跟标题\n# 标题紧跟正文\n\nSetext\n===\n\nSecond\n---\n\n尾",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "一级 ",
+     "mdHeading|bu"
+    ],
+    [
+     "code",
+     "mdCode"
+    ]
+   ],
+   [],
+   [
+    [
+     "二级 粗",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "### 三级 ",
+     "mdHeading|b"
+    ],
+    [
+     "斜",
+     "mdHeading|bi"
+    ],
+    [
+     " 和 ",
+     "mdHeading|b"
+    ],
+    [
+     "链接",
+     "mdHeading|bu"
+    ]
+   ],
+   [
+    [
+     "(https://a.b)",
+     "mdLinkUrl"
+    ],
+    [
+     " 后文",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "#### 四级",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "正文紧跟标题",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "标题紧跟正文",
+     "mdHeading|bu"
+    ]
+   ],
+   [],
+   [
+    [
+     "Setext",
+     "mdHeading|bu"
+    ]
+   ],
+   [],
+   [
+    [
+     "Second",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "尾",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "headings",
+  "text": "# 一级 `code`\n## 二级 **粗**\n### 三级 *斜* 和 [链接](https://a.b) 后文\n#### 四级\n正文紧跟标题\n# 标题紧跟正文\n\nSetext\n===\n\nSecond\n---\n\n尾",
+  "style": "user",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "一级 ",
+     "mdHeading|bu"
+    ],
+    [
+     "code",
+     "mdCode"
+    ]
+   ],
+   [],
+   [
+    [
+     "二级 粗",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "### 三级 ",
+     "mdHeading|b"
+    ],
+    [
+     "斜",
+     "mdHeading|bi"
+    ],
+    [
+     " 和 ",
+     "mdHeading|b"
+    ],
+    [
+     "链接",
+     "mdHeading|bu"
+    ],
+    [
+     " (https://a.b)",
+     "mdLinkUrl"
+    ],
+    [
+     " 后文",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "#### 四级",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "正文紧跟标题",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "标题紧跟正文",
+     "mdHeading|bu"
+    ]
+   ],
+   [],
+   [
+    [
+     "Setext",
+     "mdHeading|bu"
+    ]
+   ],
+   [],
+   [
+    [
+     "Second",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "尾",
+     "userMessageText"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "headings",
+  "text": "# 一级 `code`\n## 二级 **粗**\n### 三级 *斜* 和 [链接](https://a.b) 后文\n#### 四级\n正文紧跟标题\n# 标题紧跟正文\n\nSetext\n===\n\nSecond\n---\n\n尾",
+  "style": "thinking",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "一级 ",
+     "mdHeading|bu"
+    ],
+    [
+     "code",
+     "mdCode"
+    ]
+   ],
+   [],
+   [
+    [
+     "二级 粗",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "### 三级 ",
+     "mdHeading|b"
+    ],
+    [
+     "斜",
+     "mdHeading|bi"
+    ],
+    [
+     " 和 ",
+     "mdHeading|b"
+    ],
+    [
+     "链接",
+     "mdHeading|bu"
+    ],
+    [
+     " (https://a.b)",
+     "mdLinkUrl"
+    ],
+    [
+     " 后文",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "#### 四级",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "正文紧跟标题",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "标题紧跟正文",
+     "mdHeading|bu"
+    ]
+   ],
+   [],
+   [
+    [
+     "Setext",
+     "mdHeading|bu"
+    ]
+   ],
+   [],
+   [
+    [
+     "Second",
+     "mdHeading|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "尾",
+     "thinkingText|i"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "paragraphs",
+  "text": "第一行\n第二行软换行\n    缩进保留\n\n\n两个空行只算一个  \n硬换行\\\n反斜杠换行\n\n   段首缩进\n\nThe quick brown fox jumps over the lazy dog while 中文和英文混排时按字断行，没有空格也可以。",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "第一行",
+     ""
+    ]
+   ],
+   [
+    [
+     "第二行软换行",
+     ""
+    ]
+   ],
+   [
+    [
+     "    缩进保留",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "两个空行只算一个",
+     ""
+    ]
+   ],
+   [
+    [
+     "硬换行",
+     ""
+    ]
+   ],
+   [
+    [
+     "反斜杠换行",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "   段首缩进",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "The quick brown fox jumps over the lazy dog while 中文和英文混排时按字断",
+     ""
+    ]
+   ],
+   [
+    [
+     "行，没有空格也可以。",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "paragraphs",
+  "text": "第一行\n第二行软换行\n    缩进保留\n\n\n两个空行只算一个  \n硬换行\\\n反斜杠换行\n\n   段首缩进\n\nThe quick brown fox jumps over the lazy dog while 中文和英文混排时按字断行，没有空格也可以。",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "第一行",
+     ""
+    ]
+   ],
+   [
+    [
+     "第二行软换行",
+     ""
+    ]
+   ],
+   [
+    [
+     "    缩进保留",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "两个空行只算一个",
+     ""
+    ]
+   ],
+   [
+    [
+     "硬换行",
+     ""
+    ]
+   ],
+   [
+    [
+     "反斜杠换行",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "   段首缩进",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "The quick brown fox jumps",
+     ""
+    ]
+   ],
+   [
+    [
+     "over the lazy dog while 中文",
+     ""
+    ]
+   ],
+   [
+    [
+     "和英文混排时按字断行，没有空",
+     ""
+    ]
+   ],
+   [
+    [
+     "格也可以。",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "paragraphs",
+  "text": "第一行\n第二行软换行\n    缩进保留\n\n\n两个空行只算一个  \n硬换行\\\n反斜杠换行\n\n   段首缩进\n\nThe quick brown fox jumps over the lazy dog while 中文和英文混排时按字断行，没有空格也可以。",
+  "style": "user",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "第一行",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "第二行软换行",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "    缩进保留",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "两个空行只算一个",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "硬换行",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "反斜杠换行",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "   段首缩进",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "The quick brown fox jumps over the lazy dog while",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "中文和英文混排时按字断行，没有空格也可以。",
+     "userMessageText"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "paragraphs",
+  "text": "第一行\n第二行软换行\n    缩进保留\n\n\n两个空行只算一个  \n硬换行\\\n反斜杠换行\n\n   段首缩进\n\nThe quick brown fox jumps over the lazy dog while 中文和英文混排时按字断行，没有空格也可以。",
+  "style": "thinking",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "第一行",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "第二行软换行",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "    缩进保留",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "两个空行只算一个",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "硬换行",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "反斜杠换行",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "   段首缩进",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "The quick brown fox jumps over the lazy dog while",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "中文和英文混排时按字断行，没有空格也可以。",
+     "thinkingText|i"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "lists",
+  "text": "前文\n- 一\n- 二 `code` **粗**\n  续行\n    - 嵌套一\n    - 嵌套二很长很长很长很长很长很长很长很长很长很长\n        1. 三层\n- 三\n\n3. three\n4. four\n9. nine\n\n* star\n+ plus\n\n- [ ] 待办\n- [x] 完成的任务\n\n1) paren\n2) paren\n## 标题紧跟列表",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "前文",
+     ""
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "一",
+     ""
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "二 ",
+     ""
+    ],
+    [
+     "code",
+     "mdCode"
+    ],
+    [
+     " ",
+     ""
+    ],
+    [
+     "粗",
+     "|b"
+    ]
+   ],
+   [
+    [
+     "  续行",
+     ""
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "嵌套一",
+     ""
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "嵌套二很长很长很长很长很长很长很长很长很长很长",
+     ""
+    ]
+   ],
+   [
+    [
+     "        ",
+     ""
+    ],
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "三层",
+     ""
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "三",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "3. ",
+     "mdListBullet"
+    ],
+    [
+     "three",
+     ""
+    ]
+   ],
+   [
+    [
+     "4. ",
+     "mdListBullet"
+    ],
+    [
+     "four",
+     ""
+    ]
+   ],
+   [
+    [
+     "5. ",
+     "mdListBullet"
+    ],
+    [
+     "nine",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "star",
+     ""
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "plus",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "- [ ] ",
+     "mdListBullet"
+    ],
+    [
+     "待办",
+     ""
+    ]
+   ],
+   [
+    [
+     "- [x] ",
+     "mdListBullet"
+    ],
+    [
+     "完成的任务",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "paren",
+     ""
+    ]
+   ],
+   [
+    [
+     "2. ",
+     "mdListBullet"
+    ],
+    [
+     "paren",
+     ""
+    ]
+   ],
+   [
+    [
+     "标题紧跟列表",
+     "mdHeading|b"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "lists",
+  "text": "前文\n- 一\n- 二 `code` **粗**\n  续行\n    - 嵌套一\n    - 嵌套二很长很长很长很长很长很长很长很长很长很长\n        1. 三层\n- 三\n\n3. three\n4. four\n9. nine\n\n* star\n+ plus\n\n- [ ] 待办\n- [x] 完成的任务\n\n1) paren\n2) paren\n## 标题紧跟列表",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "前文",
+     ""
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "一",
+     ""
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "二 ",
+     ""
+    ],
+    [
+     "code",
+     "mdCode"
+    ],
+    [
+     " ",
+     ""
+    ],
+    [
+     "粗",
+     "|b"
+    ]
+   ],
+   [
+    [
+     "  续行",
+     ""
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "嵌套一",
+     ""
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "嵌套二很长很长很长很长",
+     ""
+    ]
+   ],
+   [
+    [
+     "      很长很长很长很长很长很",
+     ""
+    ]
+   ],
+   [
+    [
+     "      长",
+     ""
+    ]
+   ],
+   [
+    [
+     "        ",
+     ""
+    ],
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "三层",
+     ""
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "三",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "3. ",
+     "mdListBullet"
+    ],
+    [
+     "three",
+     ""
+    ]
+   ],
+   [
+    [
+     "4. ",
+     "mdListBullet"
+    ],
+    [
+     "four",
+     ""
+    ]
+   ],
+   [
+    [
+     "5. ",
+     "mdListBullet"
+    ],
+    [
+     "nine",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "star",
+     ""
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "plus",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "- [ ] ",
+     "mdListBullet"
+    ],
+    [
+     "待办",
+     ""
+    ]
+   ],
+   [
+    [
+     "- [x] ",
+     "mdListBullet"
+    ],
+    [
+     "完成的任务",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "paren",
+     ""
+    ]
+   ],
+   [
+    [
+     "2. ",
+     "mdListBullet"
+    ],
+    [
+     "paren",
+     ""
+    ]
+   ],
+   [
+    [
+     "标题紧跟列表",
+     "mdHeading|b"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "lists",
+  "text": "前文\n- 一\n- 二 `code` **粗**\n  续行\n    - 嵌套一\n    - 嵌套二很长很长很长很长很长很长很长很长很长很长\n        1. 三层\n- 三\n\n3. three\n4. four\n9. nine\n\n* star\n+ plus\n\n- [ ] 待办\n- [x] 完成的任务\n\n1) paren\n2) paren\n## 标题紧跟列表",
+  "style": "user",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "前文",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "一",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "二 ",
+     "userMessageText"
+    ],
+    [
+     "code",
+     "mdCode"
+    ],
+    [
+     " ",
+     "userMessageText"
+    ],
+    [
+     "粗",
+     "userMessageText|b"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "续行",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "嵌套一",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "嵌套二很长很长很长很长很长很长很长很长很长很",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "      ",
+     ""
+    ],
+    [
+     "长",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "        ",
+     ""
+    ],
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "三层",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "三",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "3. ",
+     "mdListBullet"
+    ],
+    [
+     "three",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "4. ",
+     "mdListBullet"
+    ],
+    [
+     "four",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "9. ",
+     "mdListBullet"
+    ],
+    [
+     "nine",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "* ",
+     "mdListBullet"
+    ],
+    [
+     "star",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "+ ",
+     "mdListBullet"
+    ],
+    [
+     "plus",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "- [ ] ",
+     "mdListBullet"
+    ],
+    [
+     "待办",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "- [x] ",
+     "mdListBullet"
+    ],
+    [
+     "完成的任务",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "1) ",
+     "mdListBullet"
+    ],
+    [
+     "paren",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "2) ",
+     "mdListBullet"
+    ],
+    [
+     "paren",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "标题紧跟列表",
+     "mdHeading|b"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "lists",
+  "text": "前文\n- 一\n- 二 `code` **粗**\n  续行\n    - 嵌套一\n    - 嵌套二很长很长很长很长很长很长很长很长很长很长\n        1. 三层\n- 三\n\n3. three\n4. four\n9. nine\n\n* star\n+ plus\n\n- [ ] 待办\n- [x] 完成的任务\n\n1) paren\n2) paren\n## 标题紧跟列表",
+  "style": "thinking",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "前文",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "一",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "二 ",
+     "thinkingText|i"
+    ],
+    [
+     "code",
+     "mdCode"
+    ],
+    [
+     " ",
+     "thinkingText|i"
+    ],
+    [
+     "粗",
+     "thinkingText|bi"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "续行",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "嵌套一",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "嵌套二很长很长很长很长很长很长很长很长很长很",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "      ",
+     ""
+    ],
+    [
+     "长",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "        ",
+     ""
+    ],
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "三层",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "三",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "3. ",
+     "mdListBullet"
+    ],
+    [
+     "three",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "4. ",
+     "mdListBullet"
+    ],
+    [
+     "four",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "5. ",
+     "mdListBullet"
+    ],
+    [
+     "nine",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "star",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "plus",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "- [ ] ",
+     "mdListBullet"
+    ],
+    [
+     "待办",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "- [x] ",
+     "mdListBullet"
+    ],
+    [
+     "完成的任务",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "paren",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "2. ",
+     "mdListBullet"
+    ],
+    [
+     "paren",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "标题紧跟列表",
+     "mdHeading|b"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "loose",
+  "text": "- 松散一\n\n- 松散二\n\n  第二段\n\n  ```rust\n  let x = 1;\n  ```\n\n- 松散三\n\n1. one\n\n   - inner\n   - inner two\n\n2. two\n\n-\n- after empty\n\n结尾",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "松散一",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "松散二",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "  第二段",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```rust",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " x = ",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "松散三",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "one",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "inner",
+     ""
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "inner two",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "2. ",
+     "mdListBullet"
+    ],
+    [
+     "two",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "after empty",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "结尾",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "loose",
+  "text": "- 松散一\n\n- 松散二\n\n  第二段\n\n  ```rust\n  let x = 1;\n  ```\n\n- 松散三\n\n1. one\n\n   - inner\n   - inner two\n\n2. two\n\n-\n- after empty\n\n结尾",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "松散一",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "松散二",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "  第二段",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```rust",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " x = ",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "松散三",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "one",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "inner",
+     ""
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "inner two",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "2. ",
+     "mdListBullet"
+    ],
+    [
+     "two",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "after empty",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "结尾",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "loose",
+  "text": "- 松散一\n\n- 松散二\n\n  第二段\n\n  ```rust\n  let x = 1;\n  ```\n\n- 松散三\n\n1. one\n\n   - inner\n   - inner two\n\n2. two\n\n-\n- after empty\n\n结尾",
+  "style": "user",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "松散一",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "松散二",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "第二段",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```rust",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " x = ",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "松散三",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "one",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "inner",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "inner two",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "2. ",
+     "mdListBullet"
+    ],
+    [
+     "two",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "after empty",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "结尾",
+     "userMessageText"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "loose",
+  "text": "- 松散一\n\n- 松散二\n\n  第二段\n\n  ```rust\n  let x = 1;\n  ```\n\n- 松散三\n\n1. one\n\n   - inner\n   - inner two\n\n2. two\n\n-\n- after empty\n\n结尾",
+  "style": "thinking",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "松散一",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "松散二",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "第二段",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```rust",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " x = ",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "松散三",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "one",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "inner",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "inner two",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "2. ",
+     "mdListBullet"
+    ],
+    [
+     "two",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ]
+   ],
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "after empty",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "结尾",
+     "thinkingText|i"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "code",
+  "text": "文字\n```rust\nfn main() {\n\tlet x = \"a very long string literal that needs wrapping at narrow widths\";\n}\n```\n紧跟的正文\n\n```nosuchlang\nraw *text*\n```\n\n~~~\ntilde\n~~~\n\n    indented code\n      more\n\n```\n```\n\nend",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "文字",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "```rust",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "fn",
+     "syntaxKeyword"
+    ],
+    [
+     " main",
+     "syntaxFunction"
+    ],
+    [
+     "() {",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "   ",
+     "text"
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " x = ",
+     "text"
+    ],
+    [
+     "\"a very long string literal that needs wrapping at narrow",
+     "syntaxString"
+    ]
+   ],
+   [
+    [
+     "widths\"",
+     "syntaxString"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "}",
+     "text"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "紧跟的正文",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "```nosuchlang",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "raw *text*",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "tilde",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "indented code",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "  more",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "end",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "code",
+  "text": "文字\n```rust\nfn main() {\n\tlet x = \"a very long string literal that needs wrapping at narrow widths\";\n}\n```\n紧跟的正文\n\n```nosuchlang\nraw *text*\n```\n\n~~~\ntilde\n~~~\n\n    indented code\n      more\n\n```\n```\n\nend",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "文字",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "```rust",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "fn",
+     "syntaxKeyword"
+    ],
+    [
+     " main",
+     "syntaxFunction"
+    ],
+    [
+     "() {",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "   ",
+     "text"
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " x = ",
+     "text"
+    ],
+    [
+     "\"a very long",
+     "syntaxString"
+    ]
+   ],
+   [
+    [
+     "string literal that needs",
+     "syntaxString"
+    ]
+   ],
+   [
+    [
+     "wrapping at narrow widths\"",
+     "syntaxString"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "}",
+     "text"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "紧跟的正文",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "```nosuchlang",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "raw *text*",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "tilde",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "indented code",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "  more",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "end",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "code",
+  "text": "文字\n```rust\nfn main() {\n\tlet x = \"a very long string literal that needs wrapping at narrow widths\";\n}\n```\n紧跟的正文\n\n```nosuchlang\nraw *text*\n```\n\n~~~\ntilde\n~~~\n\n    indented code\n      more\n\n```\n```\n\nend",
+  "style": "user",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "文字",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "```rust",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "fn",
+     "syntaxKeyword"
+    ],
+    [
+     " main",
+     "syntaxFunction"
+    ],
+    [
+     "() {",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "   ",
+     "text"
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " x = ",
+     "text"
+    ],
+    [
+     "\"a very long string literal that",
+     "syntaxString"
+    ]
+   ],
+   [
+    [
+     "needs wrapping at narrow widths\"",
+     "syntaxString"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "}",
+     "text"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "紧跟的正文",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "```nosuchlang",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "raw *text*",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "tilde",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "indented code",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "  more",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "end",
+     "userMessageText"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "code",
+  "text": "文字\n```rust\nfn main() {\n\tlet x = \"a very long string literal that needs wrapping at narrow widths\";\n}\n```\n紧跟的正文\n\n```nosuchlang\nraw *text*\n```\n\n~~~\ntilde\n~~~\n\n    indented code\n      more\n\n```\n```\n\nend",
+  "style": "thinking",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "文字",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "```rust",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "fn",
+     "syntaxKeyword"
+    ],
+    [
+     " main",
+     "syntaxFunction"
+    ],
+    [
+     "() {",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "   ",
+     "text"
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " x = ",
+     "text"
+    ],
+    [
+     "\"a very long string literal that",
+     "syntaxString"
+    ]
+   ],
+   [
+    [
+     "needs wrapping at narrow widths\"",
+     "syntaxString"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "}",
+     "text"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "紧跟的正文",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "```nosuchlang",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "raw *text*",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "tilde",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "indented code",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "  more",
+     "mdCodeBlock"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "end",
+     "thinkingText|i"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "streaming",
+  "text": "正在写\n\n```rust\nlet a = 1;\nlet b = 2;\n``",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "正在写",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "```rust",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " a = ",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " b = ",
+     "text"
+    ],
+    [
+     "2",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "streaming",
+  "text": "正在写\n\n```rust\nlet a = 1;\nlet b = 2;\n``",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "正在写",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "```rust",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " a = ",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " b = ",
+     "text"
+    ],
+    [
+     "2",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "streaming",
+  "text": "正在写\n\n```rust\nlet a = 1;\nlet b = 2;\n``",
+  "style": "user",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "正在写",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "```rust",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " a = ",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " b = ",
+     "text"
+    ],
+    [
+     "2",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "streaming",
+  "text": "正在写\n\n```rust\nlet a = 1;\nlet b = 2;\n``",
+  "style": "thinking",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "正在写",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "```rust",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " a = ",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "let",
+     "syntaxKeyword"
+    ],
+    [
+     " b = ",
+     "text"
+    ],
+    [
+     "2",
+     "syntaxNumber"
+    ],
+    [
+     ";",
+     "text"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "unclosed",
+  "text": "- item\n\n  ```python\n  x = 1",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "item",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```python",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "x = ",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "unclosed",
+  "text": "- item\n\n  ```python\n  x = 1",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "item",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```python",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "x = ",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "unclosed",
+  "text": "- item\n\n  ```python\n  x = 1",
+  "style": "user",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "item",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```python",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "x = ",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "unclosed",
+  "text": "- item\n\n  ```python\n  x = 1",
+  "style": "thinking",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "item",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```python",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "x = ",
+     "text"
+    ],
+    [
+     "1",
+     "syntaxNumber"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "quotes",
+  "text": "> 引用 **粗** `code` [链接](https://a.b)\n> 第二行\n\n> 外层\n>\n> > 内层\n> > - 列表\n>\n> ```rust\n> let x = 1;\n> ```\n正文懒续行\n\n> 紧跟\n# 标题\n\n> 引用里的长文字会在边线右侧换行，每一行前面都有竖线，直到结束。\n",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "引用 ",
+     "mdQuote|i"
+    ],
+    [
+     "粗",
+     "mdQuote|bi"
+    ],
+    [
+     " ",
+     "mdQuote|i"
+    ],
+    [
+     "code",
+     "mdCode|i"
+    ],
+    [
+     " ",
+     "mdQuote|i"
+    ],
+    [
+     "链接",
+     "mdLink|iu"
+    ],
+    [
+     " (https://a.b)",
+     "mdLinkUrl|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "第二行",
+     "mdQuote|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "外层",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "│ ",
+     "mdQuoteBorder|i"
+    ],
+    [
+     "内层",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "│ ",
+     "mdQuoteBorder|i"
+    ],
+    [
+     "- ",
+     "mdListBullet|i"
+    ],
+    [
+     "列表",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "```rust",
+     "mdCodeBlockBorder|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "  ",
+     "mdQuote|i"
+    ],
+    [
+     "let",
+     "syntaxKeyword|i"
+    ],
+    [
+     " x = ",
+     "text|i"
+    ],
+    [
+     "1",
+     "syntaxNumber|i"
+    ],
+    [
+     ";",
+     "text|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "```",
+     "mdCodeBlockBorder|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "正文懒续行",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "紧跟",
+     "mdQuote|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "标题",
+     "mdHeading|bu"
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "引用里的长文字会在边线右侧换行，每一行前面都有竖线，直到结束。",
+     "mdQuote|i"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "quotes",
+  "text": "> 引用 **粗** `code` [链接](https://a.b)\n> 第二行\n\n> 外层\n>\n> > 内层\n> > - 列表\n>\n> ```rust\n> let x = 1;\n> ```\n正文懒续行\n\n> 紧跟\n# 标题\n\n> 引用里的长文字会在边线右侧换行，每一行前面都有竖线，直到结束。\n",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "引用 ",
+     "mdQuote|i"
+    ],
+    [
+     "粗",
+     "mdQuote|bi"
+    ],
+    [
+     " ",
+     "mdQuote|i"
+    ],
+    [
+     "code",
+     "mdCode|i"
+    ],
+    [
+     " ",
+     "mdQuote|i"
+    ],
+    [
+     "链接",
+     "mdLink|iu"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "(https://a.b)",
+     "mdLinkUrl|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "第二行",
+     "mdQuote|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "外层",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "│ ",
+     "mdQuoteBorder|i"
+    ],
+    [
+     "内层",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "│ ",
+     "mdQuoteBorder|i"
+    ],
+    [
+     "- ",
+     "mdListBullet|i"
+    ],
+    [
+     "列表",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "```rust",
+     "mdCodeBlockBorder|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "  ",
+     "mdQuote|i"
+    ],
+    [
+     "let",
+     "syntaxKeyword|i"
+    ],
+    [
+     " x = ",
+     "text|i"
+    ],
+    [
+     "1",
+     "syntaxNumber|i"
+    ],
+    [
+     ";",
+     "text|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "```",
+     "mdCodeBlockBorder|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "正文懒续行",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "紧跟",
+     "mdQuote|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "标题",
+     "mdHeading|bu"
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "引用里的长文字会在边线右侧",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "换行，每一行前面都有竖线，",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "直到结束。",
+     "mdQuote|i"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "quotes",
+  "text": "> 引用 **粗** `code` [链接](https://a.b)\n> 第二行\n\n> 外层\n>\n> > 内层\n> > - 列表\n>\n> ```rust\n> let x = 1;\n> ```\n正文懒续行\n\n> 紧跟\n# 标题\n\n> 引用里的长文字会在边线右侧换行，每一行前面都有竖线，直到结束。\n",
+  "style": "user",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "引用 ",
+     "mdQuote|i"
+    ],
+    [
+     "粗",
+     "mdQuote|bi"
+    ],
+    [
+     " ",
+     "mdQuote|i"
+    ],
+    [
+     "code",
+     "mdCode|i"
+    ],
+    [
+     " ",
+     "mdQuote|i"
+    ],
+    [
+     "链接",
+     "mdLink|iu"
+    ],
+    [
+     " (https://a.b)",
+     "mdLinkUrl|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "第二行",
+     "mdQuote|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "外层",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "│ ",
+     "mdQuoteBorder|i"
+    ],
+    [
+     "内层",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "│ ",
+     "mdQuoteBorder|i"
+    ],
+    [
+     "- ",
+     "mdListBullet|i"
+    ],
+    [
+     "列表",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "```rust",
+     "mdCodeBlockBorder|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "  ",
+     "mdQuote|i"
+    ],
+    [
+     "let",
+     "syntaxKeyword|i"
+    ],
+    [
+     " x = ",
+     "text|i"
+    ],
+    [
+     "1",
+     "syntaxNumber|i"
+    ],
+    [
+     ";",
+     "text|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "```",
+     "mdCodeBlockBorder|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "正文懒续行",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "紧跟",
+     "mdQuote|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "标题",
+     "mdHeading|bu"
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "引用里的长文字会在边线右侧换行，每一行前面都有竖",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "线，直到结束。",
+     "mdQuote|i"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "quotes",
+  "text": "> 引用 **粗** `code` [链接](https://a.b)\n> 第二行\n\n> 外层\n>\n> > 内层\n> > - 列表\n>\n> ```rust\n> let x = 1;\n> ```\n正文懒续行\n\n> 紧跟\n# 标题\n\n> 引用里的长文字会在边线右侧换行，每一行前面都有竖线，直到结束。\n",
+  "style": "thinking",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "引用 ",
+     "mdQuote|i"
+    ],
+    [
+     "粗",
+     "mdQuote|bi"
+    ],
+    [
+     " ",
+     "mdQuote|i"
+    ],
+    [
+     "code",
+     "mdCode|i"
+    ],
+    [
+     " ",
+     "mdQuote|i"
+    ],
+    [
+     "链接",
+     "mdLink|iu"
+    ],
+    [
+     " (https://a.b)",
+     "mdLinkUrl|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "第二行",
+     "mdQuote|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "外层",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "│ ",
+     "mdQuoteBorder|i"
+    ],
+    [
+     "内层",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "│ ",
+     "mdQuoteBorder|i"
+    ],
+    [
+     "- ",
+     "mdListBullet|i"
+    ],
+    [
+     "列表",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "```rust",
+     "mdCodeBlockBorder|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "  ",
+     "mdQuote|i"
+    ],
+    [
+     "let",
+     "syntaxKeyword|i"
+    ],
+    [
+     " x = ",
+     "text|i"
+    ],
+    [
+     "1",
+     "syntaxNumber|i"
+    ],
+    [
+     ";",
+     "text|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "```",
+     "mdCodeBlockBorder|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "正文懒续行",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "紧跟",
+     "mdQuote|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "标题",
+     "mdHeading|bu"
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "引用里的长文字会在边线右侧换行，每一行前面都有竖",
+     "mdQuote|i"
+    ]
+   ],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "线，直到结束。",
+     "mdQuote|i"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "rules",
+  "text": "上\n\n---\n\n下\n***\n再下\n\n- - -",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "上",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "────────────────────────────────────────────────────────────────────────",
+     "mdHr"
+    ]
+   ],
+   [],
+   [
+    [
+     "下",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "────────────────────────────────────────────────────────────────────────",
+     "mdHr"
+    ]
+   ],
+   [],
+   [
+    [
+     "再下",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "────────────────────────────────────────────────────────────────────────",
+     "mdHr"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "rules",
+  "text": "上\n\n---\n\n下\n***\n再下\n\n- - -",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "上",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "────────────────────────────",
+     "mdHr"
+    ]
+   ],
+   [],
+   [
+    [
+     "下",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "────────────────────────────",
+     "mdHr"
+    ]
+   ],
+   [],
+   [
+    [
+     "再下",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "────────────────────────────",
+     "mdHr"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "rules",
+  "text": "上\n\n---\n\n下\n***\n再下\n\n- - -",
+  "style": "user",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "上",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "──────────────────────────────────────────────────",
+     "mdHr"
+    ]
+   ],
+   [],
+   [
+    [
+     "下",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "──────────────────────────────────────────────────",
+     "mdHr"
+    ]
+   ],
+   [],
+   [
+    [
+     "再下",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "──────────────────────────────────────────────────",
+     "mdHr"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "rules",
+  "text": "上\n\n---\n\n下\n***\n再下\n\n- - -",
+  "style": "thinking",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "上",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "──────────────────────────────────────────────────",
+     "mdHr"
+    ]
+   ],
+   [],
+   [
+    [
+     "下",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "──────────────────────────────────────────────────",
+     "mdHr"
+    ]
+   ],
+   [],
+   [
+    [
+     "再下",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "──────────────────────────────────────────────────",
+     "mdHr"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "table",
+  "text": "| 名称 | 说明 | N |\n| --- | :-: | --: |\n| `a` | **粗体** 和普通 | 1 |\n| 很长的名称在这里 | A description that is long enough to wrap in narrow terminals | 23 |\n| 缺列 |\n\n表格之后",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "┌──────────────────┬──────────────────────────────────────────────┬────┐",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "名称            ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "说明                                        ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "N ",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├──────────────────┼──────────────────────────────────────────────┼────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "a",
+     "mdCode"
+    ],
+    [
+     "                │ ",
+     ""
+    ],
+    [
+     "粗体",
+     "|b"
+    ],
+    [
+     " 和普通                                  │ 1  │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├──────────────────┼──────────────────────────────────────────────┼────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ 很长的名称在这里 │ A description that is long enough to wrap in │ 23 │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│                  │ narrow terminals                             │    │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├──────────────────┼──────────────────────────────────────────────┼────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ 缺列             │                                              │    │",
+     ""
+    ]
+   ],
+   [
+    [
+     "└──────────────────┴──────────────────────────────────────────────┴────┘",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "表格之后",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "table",
+  "text": "| 名称 | 说明 | N |\n| --- | :-: | --: |\n| `a` | **粗体** 和普通 | 1 |\n| 很长的名称在这里 | A description that is long enough to wrap in narrow terminals | 23 |\n| 缺列 |\n\n表格之后",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "┌────────────┬─────────┬───┐",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "名称      ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "说明   ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "N",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├────────────┼─────────┼───┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "a",
+     "mdCode"
+    ],
+    [
+     "          │ ",
+     ""
+    ],
+    [
+     "粗体",
+     "|b"
+    ],
+    [
+     " 和 │ 1 │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│            │ 普通    │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├────────────┼─────────┼───┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ 很长的名称 │ A       │ 2 │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ 在这里     │ descrip │ 3 │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│            │ tion    │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│            │ that is │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│            │ long    │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│            │ enough  │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│            │ to wrap │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│            │ in      │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│            │ narrow  │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│            │ termina │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│            │ ls      │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├────────────┼─────────┼───┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ 缺列       │         │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "└────────────┴─────────┴───┘",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "表格之后",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "table",
+  "text": "| 名称 | 说明 | N |\n| --- | :-: | --: |\n| `a` | **粗体** 和普通 | 1 |\n| 很长的名称在这里 | A description that is long enough to wrap in narrow terminals | 23 |\n| 缺列 |\n\n表格之后",
+  "style": "user",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "┌──────────────────┬────────────────────────┬────┐",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "名称",
+     "userMessageText|b"
+    ],
+    [
+     "            ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "说明",
+     "userMessageText|b"
+    ],
+    [
+     "                  ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "N",
+     "userMessageText|b"
+    ],
+    [
+     " ",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├──────────────────┼────────────────────────┼────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "a",
+     "mdCode"
+    ],
+    [
+     "                │ ",
+     ""
+    ],
+    [
+     "粗体",
+     "userMessageText|b"
+    ],
+    [
+     " 和普通",
+     "userMessageText"
+    ],
+    [
+     "            │ ",
+     ""
+    ],
+    [
+     "1",
+     "userMessageText"
+    ],
+    [
+     "  │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├──────────────────┼────────────────────────┼────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "很长的名称在这里",
+     "userMessageText"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "A description that is",
+     "userMessageText"
+    ],
+    [
+     "  │ ",
+     ""
+    ],
+    [
+     "23",
+     "userMessageText"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│                  │ ",
+     ""
+    ],
+    [
+     "long enough to wrap in",
+     "userMessageText"
+    ],
+    [
+     " │    │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│                  │ ",
+     ""
+    ],
+    [
+     "narrow terminals",
+     "userMessageText"
+    ],
+    [
+     "       │    │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├──────────────────┼────────────────────────┼────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "缺列",
+     "userMessageText"
+    ],
+    [
+     "             │                        │    │",
+     ""
+    ]
+   ],
+   [
+    [
+     "└──────────────────┴────────────────────────┴────┘",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "表格之后",
+     "userMessageText"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "table",
+  "text": "| 名称 | 说明 | N |\n| --- | :-: | --: |\n| `a` | **粗体** 和普通 | 1 |\n| 很长的名称在这里 | A description that is long enough to wrap in narrow terminals | 23 |\n| 缺列 |\n\n表格之后",
+  "style": "thinking",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "┌──────────────────┬────────────────────────┬────┐",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "名称",
+     "thinkingText|bi"
+    ],
+    [
+     "            ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "说明",
+     "thinkingText|bi"
+    ],
+    [
+     "                  ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "N",
+     "thinkingText|bi"
+    ],
+    [
+     " ",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├──────────────────┼────────────────────────┼────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "a",
+     "mdCode"
+    ],
+    [
+     "                │ ",
+     ""
+    ],
+    [
+     "粗体",
+     "thinkingText|bi"
+    ],
+    [
+     " 和普通",
+     "thinkingText|i"
+    ],
+    [
+     "            │ ",
+     ""
+    ],
+    [
+     "1",
+     "thinkingText|i"
+    ],
+    [
+     "  │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├──────────────────┼────────────────────────┼────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "很长的名称在这里",
+     "thinkingText|i"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "A description that is",
+     "thinkingText|i"
+    ],
+    [
+     "  │ ",
+     ""
+    ],
+    [
+     "23",
+     "thinkingText|i"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│                  │ ",
+     ""
+    ],
+    [
+     "long enough to wrap in",
+     "thinkingText|i"
+    ],
+    [
+     " │    │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│                  │ ",
+     ""
+    ],
+    [
+     "narrow terminals",
+     "thinkingText|i"
+    ],
+    [
+     "       │    │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├──────────────────┼────────────────────────┼────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "缺列",
+     "thinkingText|i"
+    ],
+    [
+     "             │                        │    │",
+     ""
+    ]
+   ],
+   [
+    [
+     "└──────────────────┴────────────────────────┴────┘",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "表格之后",
+     "thinkingText|i"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "wide_table",
+  "text": "| File | Purpose | Lines | Status | Owner | Notes |\n|---|---|---|---|---|---|\n| crates/ahx-core/src/session/compaction.rs | 压缩会话 | 1234 | done | core | needs a follow-up to handle very large tool results |\n| a | b | c | d | e | f |\n后文紧跟表格",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "┌───────────────────────────┬─────────┬───────┬───────┬──────┬─────────┐",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "File                     ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "Purpose",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "Lines",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "Statu",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "Owne",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "Notes  ",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "                         ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "       ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "     ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "s    ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "r   ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "       ",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├───────────────────────────┼─────────┼───────┼───────┼──────┼─────────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ crates/ahx-core/src/sessi │ 压缩会  │ 1234  │ done  │ core │ needs a │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ on/compaction.rs          │ 话      │       │       │      │ follow- │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│                           │         │       │       │      │ up to   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│                           │         │       │       │      │ handle  │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│                           │         │       │       │      │ very    │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│                           │         │       │       │      │ large   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│                           │         │       │       │      │ tool    │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│                           │         │       │       │      │ results │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├───────────────────────────┼─────────┼───────┼───────┼──────┼─────────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ a                         │ b       │ c     │ d     │ e    │ f       │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├───────────────────────────┼─────────┼───────┼───────┼──────┼─────────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ 后文紧跟表格              │         │       │       │      │         │",
+     ""
+    ]
+   ],
+   [
+    [
+     "└───────────────────────────┴─────────┴───────┴───────┴──────┴─────────┘",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "wide_table",
+  "text": "| File | Purpose | Lines | Status | Owner | Notes |\n|---|---|---|---|---|---|\n| crates/ahx-core/src/session/compaction.rs | 压缩会话 | 1234 | done | core | needs a follow-up to handle very large tool results |\n| a | b | c | d | e | f |\n后文紧跟表格",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "┌─────┬────┬───┬───┬───┬───┐",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "Fil",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "Pu",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "L",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "S",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "O",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "N",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "e  ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "rp",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "i",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "t",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "w",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "o",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "   ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "os",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "n",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "a",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "n",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "t",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "   ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "e ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "e",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "t",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "e",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "e",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "   ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "  ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "s",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "u",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "r",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "s",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "   ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "  ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     " ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "s",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     " ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     " ",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├─────┼────┼───┼───┼───┼───┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ cra │ 压 │ 1 │ d │ c │ n │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ tes │ 缩 │ 2 │ o │ o │ e │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ /ah │ 会 │ 3 │ n │ r │ e │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ x-c │ 话 │ 4 │ e │ e │ d │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ore │    │   │   │   │ s │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ /sr │    │   │   │   │ a │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ c/s │    │   │   │   │ f │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ess │    │   │   │   │ o │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ion │    │   │   │   │ l │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ /co │    │   │   │   │ l │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ mpa │    │   │   │   │ o │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ cti │    │   │   │   │ w │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ on. │    │   │   │   │ - │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ rs  │    │   │   │   │ u │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ p │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ t │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ o │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ h │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ a │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ n │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ d │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ l │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ e │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ v │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ e │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ r │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ y │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ l │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ a │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ r │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ g │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ e │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ t │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ o │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ o │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ l │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ r │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ e │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ s │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ u │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ l │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ t │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│     │    │   │   │   │ s │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├─────┼────┼───┼───┼───┼───┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ a   │ b  │ c │ d │ e │ f │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├─────┼────┼───┼───┼───┼───┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ 后  │    │   │   │   │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ 文  │    │   │   │   │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ 紧  │    │   │   │   │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ 跟  │    │   │   │   │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ 表  │    │   │   │   │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ 格  │    │   │   │   │   │",
+     ""
+    ]
+   ],
+   [
+    [
+     "└─────┴────┴───┴───┴───┴───┘",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "html",
+  "text": "<details>\n<summary>标题</summary>\n\n内容 <b>粗</b> <br> 换行\n\n</details>\n\n<!-- hidden -->\n\na <!-- c --> b\n\n&amp; &lt;tag&gt; &nbsp;| \\* \\_ \\# \\`",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "<details>",
+     ""
+    ]
+   ],
+   [
+    [
+     "<summary>标题</summary>",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "内容 <b>粗</b> <br> 换行",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "</details>",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "a b",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "&amp; &lt;tag&gt; &nbsp;| * _ # `",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "html",
+  "text": "<details>\n<summary>标题</summary>\n\n内容 <b>粗</b> <br> 换行\n\n</details>\n\n<!-- hidden -->\n\na <!-- c --> b\n\n&amp; &lt;tag&gt; &nbsp;| \\* \\_ \\# \\`",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "<details>",
+     ""
+    ]
+   ],
+   [
+    [
+     "<summary>标题</summary>",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "内容 <b>粗</b> <br> 换行",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "</details>",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "a b",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "&amp; &lt;tag&gt; &nbsp;| *",
+     ""
+    ]
+   ],
+   [
+    [
+     "_ # `",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "html",
+  "text": "<details>\n<summary>标题</summary>\n\n内容 <b>粗</b> <br> 换行\n\n</details>\n\n<!-- hidden -->\n\na <!-- c --> b\n\n&amp; &lt;tag&gt; &nbsp;| \\* \\_ \\# \\`",
+  "style": "user",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "<details>",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "<summary>标题</summary>",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "内容 <b>粗</b> <br> 换行",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "</details>",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "a b",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "&amp; &lt;tag&gt; &nbsp;| \\* \\_ \\# \\`",
+     "userMessageText"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "html",
+  "text": "<details>\n<summary>标题</summary>\n\n内容 <b>粗</b> <br> 换行\n\n</details>\n\n<!-- hidden -->\n\na <!-- c --> b\n\n&amp; &lt;tag&gt; &nbsp;| \\* \\_ \\# \\`",
+  "style": "thinking",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "<details>",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "<summary>标题</summary>",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "内容 <b>粗</b> <br> 换行",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "</details>",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "a b",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "&amp; &lt;tag&gt; &nbsp;| * _ # `",
+     "thinkingText|i"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "answer",
+  "text": "已经改好，`make verify` 通过。\n\n**改了什么**\n\n1. `src/config.rs`：重试次数改用 `unwrap_or`，不再崩溃。\n2. `README.md` 补了说明：\n   - 默认值\n   - 示例\n\n```toml\n[retry]\ncount = 3\n```\n\n| 项 | 之前 | 现在 |\n|---|---|---|\n| 空值 | 崩溃 | 用默认值 |\n\n> 注意：旧配置不用改。\n\n下一步可以跑 `cargo test -p app`。",
+  "style": "assistant",
+  "width": 72,
+  "lines": [
+   [
+    [
+     "已经改好，",
+     ""
+    ],
+    [
+     "make verify",
+     "mdCode"
+    ],
+    [
+     " 通过。",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "改了什么",
+     "|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "src/config.rs",
+     "mdCode"
+    ],
+    [
+     "：重试次数改用 ",
+     ""
+    ],
+    [
+     "unwrap_or",
+     "mdCode"
+    ],
+    [
+     "，不再崩溃。",
+     ""
+    ]
+   ],
+   [
+    [
+     "2. ",
+     "mdListBullet"
+    ],
+    [
+     "README.md",
+     "mdCode"
+    ],
+    [
+     " 补了说明：",
+     ""
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "默认值",
+     ""
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "示例",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "```toml",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "[retry]",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "count",
+     "syntaxVariable"
+    ],
+    [
+     " = ",
+     "text"
+    ],
+    [
+     "3",
+     "syntaxNumber"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "┌──────┬──────┬──────────┐",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "项  ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "之前",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "现在    ",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├──────┼──────┼──────────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ 空值 │ 崩溃 │ 用默认值 │",
+     ""
+    ]
+   ],
+   [
+    [
+     "└──────┴──────┴──────────┘",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "注意：旧配置不用改。",
+     "mdQuote|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "下一步可以跑 ",
+     ""
+    ],
+    [
+     "cargo test -p app",
+     "mdCode"
+    ],
+    [
+     "。",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "answer",
+  "text": "已经改好，`make verify` 通过。\n\n**改了什么**\n\n1. `src/config.rs`：重试次数改用 `unwrap_or`，不再崩溃。\n2. `README.md` 补了说明：\n   - 默认值\n   - 示例\n\n```toml\n[retry]\ncount = 3\n```\n\n| 项 | 之前 | 现在 |\n|---|---|---|\n| 空值 | 崩溃 | 用默认值 |\n\n> 注意：旧配置不用改。\n\n下一步可以跑 `cargo test -p app`。",
+  "style": "assistant",
+  "width": 28,
+  "lines": [
+   [
+    [
+     "已经改好，",
+     ""
+    ],
+    [
+     "make verify",
+     "mdCode"
+    ],
+    [
+     " 通过。",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "改了什么",
+     "|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "src/config.rs",
+     "mdCode"
+    ],
+    [
+     "：重试次数改",
+     ""
+    ]
+   ],
+   [
+    [
+     "   用 ",
+     ""
+    ],
+    [
+     "unwrap_or",
+     "mdCode"
+    ],
+    [
+     "，不再崩溃。",
+     ""
+    ]
+   ],
+   [
+    [
+     "2. ",
+     "mdListBullet"
+    ],
+    [
+     "README.md",
+     "mdCode"
+    ],
+    [
+     " 补了说明：",
+     ""
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "默认值",
+     ""
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "示例",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "```toml",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "[retry]",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "count",
+     "syntaxVariable"
+    ],
+    [
+     " = ",
+     "text"
+    ],
+    [
+     "3",
+     "syntaxNumber"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "┌──────┬──────┬──────────┐",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "项  ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "之前",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "现在    ",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├──────┼──────┼──────────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ 空值 │ 崩溃 │ 用默认值 │",
+     ""
+    ]
+   ],
+   [
+    [
+     "└──────┴──────┴──────────┘",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "注意：旧配置不用改。",
+     "mdQuote|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "下一步可以跑 ",
+     ""
+    ],
+    [
+     "cargo test -p",
+     "mdCode"
+    ]
+   ],
+   [
+    [
+     "app",
+     "mdCode"
+    ],
+    [
+     "。",
+     ""
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "answer",
+  "text": "已经改好，`make verify` 通过。\n\n**改了什么**\n\n1. `src/config.rs`：重试次数改用 `unwrap_or`，不再崩溃。\n2. `README.md` 补了说明：\n   - 默认值\n   - 示例\n\n```toml\n[retry]\ncount = 3\n```\n\n| 项 | 之前 | 现在 |\n|---|---|---|\n| 空值 | 崩溃 | 用默认值 |\n\n> 注意：旧配置不用改。\n\n下一步可以跑 `cargo test -p app`。",
+  "style": "user",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "已经改好，",
+     "userMessageText"
+    ],
+    [
+     "make verify",
+     "mdCode"
+    ],
+    [
+     " 通过。",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "改了什么",
+     "userMessageText|b"
+    ]
+   ],
+   [],
+   [
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "src/config.rs",
+     "mdCode"
+    ],
+    [
+     "：重试次数改用 ",
+     "userMessageText"
+    ],
+    [
+     "unwrap_or",
+     "mdCode"
+    ],
+    [
+     "，不再崩溃",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "   ",
+     ""
+    ],
+    [
+     "。",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "2. ",
+     "mdListBullet"
+    ],
+    [
+     "README.md",
+     "mdCode"
+    ],
+    [
+     " 补了说明：",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "默认值",
+     "userMessageText"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "示例",
+     "userMessageText"
+    ]
+   ],
+   [],
+   [
+    [
+     "```toml",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "[retry]",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "count",
+     "syntaxVariable"
+    ],
+    [
+     " = ",
+     "text"
+    ],
+    [
+     "3",
+     "syntaxNumber"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "┌──────┬──────┬──────────┐",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "项",
+     "userMessageText|b"
+    ],
+    [
+     "  ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "之前",
+     "userMessageText|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "现在",
+     "userMessageText|b"
+    ],
+    [
+     "    ",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├──────┼──────┼──────────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "空值",
+     "userMessageText"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "崩溃",
+     "userMessageText"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "用默认值",
+     "userMessageText"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "└──────┴──────┴──────────┘",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "注意：旧配置不用改。",
+     "mdQuote|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "下一步可以跑 ",
+     "userMessageText"
+    ],
+    [
+     "cargo test -p app",
+     "mdCode"
+    ],
+    [
+     "。",
+     "userMessageText"
+    ]
+   ]
+  ]
+ },
+ {
+  "name": "answer",
+  "text": "已经改好，`make verify` 通过。\n\n**改了什么**\n\n1. `src/config.rs`：重试次数改用 `unwrap_or`，不再崩溃。\n2. `README.md` 补了说明：\n   - 默认值\n   - 示例\n\n```toml\n[retry]\ncount = 3\n```\n\n| 项 | 之前 | 现在 |\n|---|---|---|\n| 空值 | 崩溃 | 用默认值 |\n\n> 注意：旧配置不用改。\n\n下一步可以跑 `cargo test -p app`。",
+  "style": "thinking",
+  "width": 50,
+  "lines": [
+   [
+    [
+     "已经改好，",
+     "thinkingText|i"
+    ],
+    [
+     "make verify",
+     "mdCode"
+    ],
+    [
+     " 通过。",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "改了什么",
+     "thinkingText|bi"
+    ]
+   ],
+   [],
+   [
+    [
+     "1. ",
+     "mdListBullet"
+    ],
+    [
+     "src/config.rs",
+     "mdCode"
+    ],
+    [
+     "：重试次数改用 ",
+     "thinkingText|i"
+    ],
+    [
+     "unwrap_or",
+     "mdCode"
+    ],
+    [
+     "，不再崩溃",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "   ",
+     ""
+    ],
+    [
+     "。",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "2. ",
+     "mdListBullet"
+    ],
+    [
+     "README.md",
+     "mdCode"
+    ],
+    [
+     " 补了说明：",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "默认值",
+     "thinkingText|i"
+    ]
+   ],
+   [
+    [
+     "    ",
+     ""
+    ],
+    [
+     "- ",
+     "mdListBullet"
+    ],
+    [
+     "示例",
+     "thinkingText|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "```toml",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "[retry]",
+     "text"
+    ]
+   ],
+   [
+    [
+     "  ",
+     ""
+    ],
+    [
+     "count",
+     "syntaxVariable"
+    ],
+    [
+     " = ",
+     "text"
+    ],
+    [
+     "3",
+     "syntaxNumber"
+    ]
+   ],
+   [
+    [
+     "```",
+     "mdCodeBlockBorder"
+    ]
+   ],
+   [],
+   [
+    [
+     "┌──────┬──────┬──────────┐",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "项",
+     "thinkingText|bi"
+    ],
+    [
+     "  ",
+     "|b"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "之前",
+     "thinkingText|bi"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "现在",
+     "thinkingText|bi"
+    ],
+    [
+     "    ",
+     "|b"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "├──────┼──────┼──────────┤",
+     ""
+    ]
+   ],
+   [
+    [
+     "│ ",
+     ""
+    ],
+    [
+     "空值",
+     "thinkingText|i"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "崩溃",
+     "thinkingText|i"
+    ],
+    [
+     " │ ",
+     ""
+    ],
+    [
+     "用默认值",
+     "thinkingText|i"
+    ],
+    [
+     " │",
+     ""
+    ]
+   ],
+   [
+    [
+     "└──────┴──────┴──────────┘",
+     ""
+    ]
+   ],
+   [],
+   [
+    [
+     "│ ",
+     "mdQuoteBorder"
+    ],
+    [
+     "注意：旧配置不用改。",
+     "mdQuote|i"
+    ]
+   ],
+   [],
+   [
+    [
+     "下一步可以跑 ",
+     "thinkingText|i"
+    ],
+    [
+     "cargo test -p app",
+     "mdCode"
+    ],
+    [
+     "。",
+     "thinkingText|i"
+    ]
+   ]
+  ]
+ }
+]

@@ -1,0 +1,231 @@
+[
+ {
+  "diff": " 1 fn main() {\n-2     let x = 1;\n+2     let y = 1;\n 3 }",
+  "lines": [
+   [
+    [
+     " 1 fn main() {",
+     "toolDiffContext"
+    ]
+   ],
+   [
+    [
+     "-2     let ",
+     "toolDiffRemoved"
+    ],
+    [
+     "x",
+     "toolDiffRemoved|r"
+    ],
+    [
+     " = 1;",
+     "toolDiffRemoved"
+    ]
+   ],
+   [
+    [
+     "+2     let ",
+     "toolDiffAdded"
+    ],
+    [
+     "y",
+     "toolDiffAdded|r"
+    ],
+    [
+     " = 1;",
+     "toolDiffAdded"
+    ]
+   ],
+   [
+    [
+     " 3 }",
+     "toolDiffContext"
+    ]
+   ]
+  ]
+ },
+ {
+  "diff": "-1 one\n-2 two\n+1 uno\n+2 dos\n 3 end",
+  "lines": [
+   [
+    [
+     "-1 one",
+     "toolDiffRemoved"
+    ]
+   ],
+   [
+    [
+     "-2 two",
+     "toolDiffRemoved"
+    ]
+   ],
+   [
+    [
+     "+1 uno",
+     "toolDiffAdded"
+    ]
+   ],
+   [
+    [
+     "+2 dos",
+     "toolDiffAdded"
+    ]
+   ],
+   [
+    [
+     " 3 end",
+     "toolDiffContext"
+    ]
+   ]
+  ]
+ },
+ {
+  "diff": "   ...\n 10 context\n+11 added only\n 12 \ttabbed\n   ...",
+  "lines": [
+   [
+    [
+     "   ...",
+     "toolDiffContext"
+    ]
+   ],
+   [
+    [
+     " 10 context",
+     "toolDiffContext"
+    ]
+   ],
+   [
+    [
+     "+11 added only",
+     "toolDiffAdded"
+    ]
+   ],
+   [
+    [
+     " 12    tabbed",
+     "toolDiffContext"
+    ]
+   ],
+   [
+    [
+     "   ...",
+     "toolDiffContext"
+    ]
+   ]
+  ]
+ },
+ {
+  "diff": "-  7 \t\"retries\" => value.unwrap(),\n+  7 \t\"retries\" => value.unwrap_or(0),",
+  "lines": [
+   [
+    [
+     "-  7    \"retries\" => value.",
+     "toolDiffRemoved"
+    ],
+    [
+     "unwrap",
+     "toolDiffRemoved|r"
+    ],
+    [
+     "(),",
+     "toolDiffRemoved"
+    ]
+   ],
+   [
+    [
+     "+  7    \"retries\" => value.",
+     "toolDiffAdded"
+    ],
+    [
+     "unwrap_or",
+     "toolDiffAdded|r"
+    ],
+    [
+     "(",
+     "toolDiffAdded"
+    ],
+    [
+     "0",
+     "toolDiffAdded|r"
+    ],
+    [
+     "),",
+     "toolDiffAdded"
+    ]
+   ]
+  ]
+ },
+ {
+  "diff": "-1 a\n+1   a b\n+2 c",
+  "lines": [
+   [
+    [
+     "-1 a",
+     "toolDiffRemoved"
+    ]
+   ],
+   [
+    [
+     "+1   a b",
+     "toolDiffAdded"
+    ]
+   ],
+   [
+    [
+     "+2 c",
+     "toolDiffAdded"
+    ]
+   ]
+  ]
+ },
+ {
+  "diff": "- 9 gone\n 10 stay\n+11 new",
+  "lines": [
+   [
+    [
+     "- 9 gone",
+     "toolDiffRemoved"
+    ]
+   ],
+   [
+    [
+     " 10 stay",
+     "toolDiffContext"
+    ]
+   ],
+   [
+    [
+     "+11 new",
+     "toolDiffAdded"
+    ]
+   ]
+  ]
+ },
+ {
+  "diff": "-1 \n+1 filled\n--- odd line",
+  "lines": [
+   [
+    [
+     "-1 ",
+     "toolDiffRemoved"
+    ]
+   ],
+   [
+    [
+     "+1 ",
+     "toolDiffAdded"
+    ],
+    [
+     "filled",
+     "toolDiffAdded|r"
+    ]
+   ],
+   [
+    [
+     "--- odd line",
+     "toolDiffContext"
+    ]
+   ]
+  ]
+ }
+]

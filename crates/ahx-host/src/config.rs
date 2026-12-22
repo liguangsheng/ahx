@@ -21,6 +21,17 @@ const ANTHROPIC_API: &str = "anthropic-messages";
 const OPENAI_RESPONSES_API: &str = "openai-responses";
 const GOOGLE_API: &str = "google-generative-ai";
 
+/// 全屏界面的设置，键名同 Pi。宿主只负责读取，由界面解释。
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct InterfaceSettings {
+    /// 主题名，或 `浅色/深色` 一对；不写时用 system。
+    pub theme: Option<String>,
+    pub hide_thinking_block: bool,
+    /// Ctrl-G 打开的编辑器命令；不写时取 $VISUAL、$EDITOR。
+    pub external_editor: Option<String>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Settings {
@@ -53,6 +64,8 @@ pub(crate) struct Settings {
     /// 对应 Pi 的 shellCommandPrefix：每条命令前先跑这段。
     pub(crate) shell_command_prefix: Option<String>,
     pub(crate) no_motion: Option<bool>,
+    #[serde(flatten)]
+    pub(crate) interface: InterfaceSettings,
     pub(crate) skills: Vec<PathBuf>,
     pub(crate) retry: RetrySettings,
     pub(crate) compaction: CompactionSettingsConfig,
@@ -181,6 +194,53 @@ pub(crate) enum ThinkingMapValue {
     Hidden(bool),
 }
 
+/// 模型价格，键名同 Pi。
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Cost {
+    #[serde(flatten)]
+    rates: Rates,
+    tiers: Vec<Tier>,
+}
+
+/// 每百万 token 多少美元。
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+struct Rates {
+    input: f64,
+    output: f64,
+    cache_read: f64,
+    cache_write: f64,
+}
+
+/// 输入超过这么多 token 时，整个请求按这一档计价。
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+struct Tier {
+    input_tokens_above: u64,
+    #[serde(flatten)]
+    rates: Rates,
+}
+
+impl Cost {
+    /// 一次请求花了多少美元。
+    #[allow(clippy::cast_precision_loss)]
+    pub(crate) fn of(&self, usage: &ahx_core::Usage) -> f64 {
+        let prompt = usage.input + usage.cache_read + usage.cache_write;
+        let rates = self
+            .tiers
+            .iter()
+            .filter(|tier| prompt > tier.input_tokens_above)
+            .max_by_key(|tier| tier.input_tokens_above)
+            .map_or(self.rates, |tier| tier.rates);
+        let millions = |tokens: u64| tokens as f64 / 1_000_000.0;
+        millions(usage.input) * rates.input
+            + millions(usage.output) * rates.output
+            + millions(usage.cache_read) * rates.cache_read
+            + millions(usage.cache_write) * rates.cache_write
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct ModelSettings {
@@ -198,6 +258,7 @@ pub(crate) struct ModelSettings {
     pub(crate) max_tokens: Option<u64>,
     /// Accepted input modalities, for example ["text", "image"] (same convention as Pi models.json).
     pub(crate) input: Vec<String>,
+    pub(crate) cost: Option<Cost>,
     pub(crate) reasoning: bool,
     pub(crate) thinking_level_map: Option<BTreeMap<String, ThinkingMapValue>>,
     #[serde(deserialize_with = "deserialize_headers")]
@@ -237,6 +298,7 @@ pub(crate) struct Config {
     pub(crate) context_window: u64,
     pub(crate) max_tokens: u64,
     pub(crate) supports_images: bool,
+    pub(crate) cost: Option<Cost>,
     pub(crate) project_trust: DefaultTrust,
     pub(crate) temperature: Option<f32>,
     pub(crate) thinking_level: ThinkingLevel,
@@ -247,6 +309,7 @@ pub(crate) struct Config {
     pub(crate) shell_path: Option<PathBuf>,
     pub(crate) shell_command_prefix: Option<String>,
     pub(crate) no_motion: bool,
+    pub(crate) interface: InterfaceSettings,
     pub(crate) skills: Vec<PathBuf>,
     pub(crate) retry: RetryConfig,
     pub(crate) compaction: ahx_core::CompactionSettings,
@@ -446,6 +509,7 @@ impl Settings {
             context_window,
             max_tokens,
             supports_images,
+            cost: model_settings.cost,
             project_trust: self.default_project_trust.unwrap_or_default(),
             temperature,
             thinking_level,
@@ -462,6 +526,7 @@ impl Settings {
                 .map(|path| expand_tilde(path.clone())),
             shell_command_prefix: self.shell_command_prefix.clone(),
             no_motion,
+            interface: self.interface.clone(),
             skills: self.skills.clone(),
             retry,
             compaction: self.compaction.clone().into(),

@@ -1,4 +1,12 @@
+//! Agent 事件到界面状态的转换，以及一轮的开始和结束。
+
 use super::*;
+use crate::transcript::{ShellRun, ShellStatus, ToolCall, ToolOutput, ToolStatus, TurnSummary};
+use ahx_core::EntryPayload;
+use ahx_host::{AssistantMessage, StopReason};
+use serde_json::Value;
+
+const ABORTED: &str = "Operation aborted";
 
 pub(super) fn local_timestamp() -> String {
     let format = time::format_description::parse_borrowed::<3>(
@@ -21,31 +29,18 @@ pub(super) fn turn_outcome_label(reason: &TurnEndReason) -> &'static str {
 }
 
 impl App {
-    pub(crate) fn start_turn(&mut self, prompt: String) {
-        self.start_turn_with_images(prompt, Vec::new());
-    }
-
-    pub(crate) fn start_turn_with_images(
-        &mut self,
-        prompt: String,
-        images: Vec<ahx_host::ImageContent>,
-    ) {
+    pub(crate) fn start_turn(&mut self, prompt: String, images: Vec<ImageContent>) {
         if self.busy {
             return;
         }
-        let cancellation = CancellationToken::new();
-        self.cancel_token = Some(cancellation.clone());
-        self.busy = true;
-        self.outcome = Outcome::Done;
-        self.turn_started = Some(self.motion.now);
-        self.streaming_started = false;
+        let cancellation = self.begin_work();
         let agent = Arc::clone(&self.agent);
         let events = self.event_tx.clone();
         let thinking_level = self.thinking_level;
         self.turn_task = Some(tokio::spawn(async move {
             let mut agent = agent.lock().await;
             agent.set_thinking_level(thinking_level);
-            let started = std::time::Instant::now();
+            let started = Instant::now();
             let result = agent
                 .run_turn_with_images(&prompt, images, cancellation, |event| {
                     let _ = events.send(event);
@@ -62,368 +57,31 @@ impl App {
         }));
     }
 
-    pub(crate) fn apply_event(&mut self, event: AgentEvent) {
-        match event {
-            AgentEvent::QueueUpdated { .. } => {
-                self.queued_messages = self.agent_queue.snapshot();
-            }
-            AgentEvent::RunStarted => {
-                self.run_active = true;
-                self.busy = true;
-            }
-            AgentEvent::RunFinished { .. } => self.run_active = false,
-            AgentEvent::EntryAppended { entry } => {
-                if let ahx_core::EntryPayload::TurnStatus {
-                    outcome,
-                    ended_at,
-                    duration_ms,
-                    total_tokens,
-                    rounds,
-                } = entry.payload
-                {
-                    self.push_turn_status_line(
-                        outcome,
-                        ended_at,
-                        duration_ms,
-                        total_tokens,
-                        rounds,
-                    );
-                }
-            }
-            AgentEvent::CompactionStarted { reason } => {
-                self.compacting = true;
-                self.busy = true;
-                self.outcome = Outcome::Done;
-                if self.turn_started.is_none() {
-                    self.turn_started = Some(self.motion.now);
-                }
-                self.notify(format!("Compacting context ({})…", reason.as_str()));
-            }
-            AgentEvent::CompactionFinished {
-                reason: _,
-                result,
-                aborted,
-                error_message,
-                entries,
-                will_retry,
-            } => {
-                self.compacting = false;
-                if result.is_some() {
-                    self.rebuild_session_lines(&entries);
-                } else if aborted {
-                    self.notify("Compaction cancelled");
-                } else if let Some(error) = error_message {
-                    self.push(LineKind::Error, "COMPACTION", error);
-                }
-                if !self.run_active && !will_retry {
-                    self.finish();
-                }
-            }
-            AgentEvent::SummarizationRetryScheduled { error_message, .. } => {
-                self.notify(error_message)
-            }
-            AgentEvent::SummarizationRetryStarted { .. }
-            | AgentEvent::SummarizationRetryFinished => {}
-            AgentEvent::AssistantStarted | AgentEvent::ModelThinking { .. } => {}
-            AgentEvent::RetryStarted {
-                attempt,
-                max_attempts,
-                delay_ms,
-                error_message,
-            } => {
-                self.notify(format!(
-                    "重试 {attempt}/{max_attempts}：{delay_ms} ms 后重试：{error_message}"
-                ));
-            }
-            AgentEvent::RetryFinished { .. } => {
-                if self
-                    .toast
-                    .as_ref()
-                    .is_some_and(|(message, _)| message.starts_with("重试"))
-                {
-                    self.toast = None;
-                }
-            }
-            AgentEvent::ThinkingDelta(text) => {
-                self.streaming_started = true;
-                self.streaming_line = None;
-                let index = match self.streaming_thinking_line {
-                    Some(index) => index,
-                    None => {
-                        let index = self.push(LineKind::Thinking, "THINKING", String::new());
-                        self.streaming_thinking_line = Some(index);
-                        index
-                    }
-                };
-                self.lines[index].text.push_str(&text);
-                self.lines[index].rendered = None;
-            }
-            AgentEvent::TextDelta(text) => {
-                self.streaming_started = true;
-                self.streaming_thinking_line = None;
-                if self
-                    .lines
-                    .last()
-                    .is_some_and(|line| line.kind == LineKind::Thinking)
-                {
-                    self.streaming_line = None;
-                }
-                let index = match self.streaming_line {
-                    Some(index) => index,
-                    None => {
-                        let index = self.push(LineKind::Assistant, "AHX", String::new());
-                        self.streaming_line = Some(index);
-                        index
-                    }
-                };
-                self.lines[index].text.push_str(&text);
-                self.lines[index].rendered = None;
-            }
-            AgentEvent::MessageAdded { message } => match message {
-                Message::CompactionSummary {
-                    summary,
-                    tokens_before,
-                } => {
-                    self.push_compaction(&summary, tokens_before);
-                }
-                Message::User(user) => {
-                    self.push(LineKind::User, "YOU", user.content);
-                }
-                Message::UserWithImages { content, images } => {
-                    let labels = images
-                        .iter()
-                        .map(|image| format!("[image: {}]", image.mime_type))
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    let text = if content.is_empty() {
-                        labels
-                    } else {
-                        format!("{content}\n{labels}")
-                    };
-                    self.push(LineKind::User, "YOU", text);
-                }
-                Message::Assistant(message) => {
-                    let stop_reason = message.stop_reason;
-                    let mut text = message.text();
-                    let label = match stop_reason {
-                        StopReason::Error => {
-                            let error = message
-                                .error_message
-                                .clone()
-                                .unwrap_or_else(|| "assistant reply failed".into());
-                            if !text.is_empty() {
-                                text.push_str("\n\n");
-                            }
-                            text.push_str(&error);
-                            FAILED
-                        }
-                        StopReason::Aborted => {
-                            if !text.is_empty() {
-                                text.push_str("\n\n");
-                            }
-                            text.push_str("Operation aborted");
-                            CANCELLED
-                        }
-                        _ => "AHX",
-                    };
-                    let streamed = self.streaming_line.take();
-                    let had_stream = std::mem::take(&mut self.streaming_started);
-                    self.streaming_thinking_line = None;
-                    if let Some(index) = streamed {
-                        self.lines[index].label = label.into();
-                        if matches!(stop_reason, StopReason::Error | StopReason::Aborted) {
-                            self.lines[index].text = text;
-                        }
-                        self.lines[index].rendered = None;
-                    } else if (!had_stream && !text.is_empty())
-                        || matches!(stop_reason, StopReason::Error | StopReason::Aborted)
-                    {
-                        self.push(LineKind::Assistant, label, text);
-                    }
-                }
-                Message::System(_) => {}
-                Message::Custom(custom) => self.push_custom(&custom),
-                Message::BashExecution(bash) => {
-                    let index =
-                        self.push(LineKind::Bash, bash.command.clone(), bash.output.clone());
-                    self.lines[index].bash = Some(BashInfo {
-                        exit_code: bash.exit_code,
-                        cancelled: bash.cancelled,
-                        truncated: bash.truncated,
-                        failed: false,
-                        duration_ms: 0,
-                    });
-                }
-                Message::ToolResult(result) => {
-                    if let Some(tool) = self
-                        .tool_states
-                        .iter_mut()
-                        .rev()
-                        .find(|tool| tool.id == result.tool_call_id)
-                    {
-                        tool.status = if result.is_error {
-                            ToolStatus::Failed
-                        } else {
-                            ToolStatus::Done
-                        };
-                        tool.latest_progress = None;
-                    }
-                    if let Some(line) = self
-                        .lines
-                        .iter_mut()
-                        .rev()
-                        .find(|line| line.tool_id.as_ref() == Some(&result.tool_call_id))
-                    {
-                        line.text = result.content;
-                        line.details = result.details;
-                        line.rendered = None;
-                    }
-                }
-                Message::ToolResultWithImages { result, images } => {
-                    let labels = images
-                        .iter()
-                        .map(|image| format!("[image: {}]", image.mime_type))
-                        .collect::<Vec<_>>()
-                        .join(" ");
-                    let text = if result.content.is_empty() {
-                        labels
-                    } else if labels.is_empty() {
-                        result.content
-                    } else {
-                        format!("{}\n{labels}", result.content)
-                    };
-                    if let Some(tool) = self
-                        .tool_states
-                        .iter_mut()
-                        .rev()
-                        .find(|tool| tool.id == result.tool_call_id)
-                    {
-                        tool.status = if result.is_error {
-                            ToolStatus::Failed
-                        } else {
-                            ToolStatus::Done
-                        };
-                        tool.latest_progress = None;
-                    }
-                    if let Some(line) = self
-                        .lines
-                        .iter_mut()
-                        .rev()
-                        .find(|line| line.tool_id.as_ref() == Some(&result.tool_call_id))
-                    {
-                        line.text = text;
-                        line.details = result.details;
-                        line.rendered = None;
-                    }
-                }
-            },
-            AgentEvent::ToolCallStarted {
-                call_id,
-                name,
-                arguments,
-            } => {
-                let text = serde_json::to_string_pretty(&arguments).unwrap_or_default();
-                let index = self.push(LineKind::Tool, tool_title(&name, &arguments), text);
-                self.lines[index].tool_id = Some(call_id.clone());
-                self.lines[index].call_arguments = Some(arguments.clone());
-                self.tool_states.push(ToolState {
-                    id: call_id,
-                    status: ToolStatus::Running,
-                    duration_ms: 0,
-                    latest_progress: None,
-                    write_bytes: (name == "write").then(|| {
-                        arguments
-                            .get("content")
-                            .and_then(serde_json::Value::as_str)
-                            .map(str::len)
-                            .unwrap_or(0)
-                    }),
-                    read_start_line: (name == "read").then(|| {
-                        arguments
-                            .get("offset")
-                            .and_then(serde_json::Value::as_u64)
-                            .map(|offset| offset.max(1) as usize)
-                            .unwrap_or(1)
-                    }),
-                });
-            }
-            AgentEvent::ToolCallUpdated {
-                call_id,
-                partial_result,
-            } => {
-                if let Some(tool) = self
-                    .tool_states
-                    .iter_mut()
-                    .rev()
-                    .find(|tool| tool.id == call_id)
-                {
-                    tool.latest_progress = Some(partial_result.content);
-                }
-                if let Some(line) = self
-                    .lines
-                    .iter_mut()
-                    .rev()
-                    .find(|line| line.tool_id.as_ref() == Some(&call_id))
-                {
-                    line.rendered = None;
-                }
-            }
-            AgentEvent::ToolCallFinished {
-                call_id,
-                duration_ms,
-                cancelled,
-            } => {
-                if let Some(tool) = self
-                    .tool_states
-                    .iter_mut()
-                    .rev()
-                    .find(|tool| tool.id == call_id)
-                {
-                    if cancelled {
-                        tool.status = ToolStatus::Cancelled;
-                    }
-                    tool.duration_ms = duration_ms;
-                    tool.latest_progress = None;
-                }
-            }
-            AgentEvent::ContextUsageChanged { context_usage } => {
-                self.context_usage = context_usage;
-            }
-            AgentEvent::TurnFinished { reason, .. } => {
-                self.turn_started = None;
-                self.streaming_line = None;
-                self.streaming_thinking_line = None;
-                self.streaming_started = false;
-                match reason {
-                    TurnEndReason::Completed => self.outcome = Outcome::Done,
-                    TurnEndReason::ToolRoundLimit => {
-                        self.outcome = Outcome::Done;
-                        self.push(
-                            LineKind::System,
-                            "",
-                            "达到工具轮数上限；本轮未执行剩余工具，可继续发送消息。".into(),
-                        );
-                    }
-                    TurnEndReason::Length => {
-                        self.outcome = Outcome::Done;
-                        self.push(
-                            LineKind::System,
-                            "",
-                            "回复达到长度上限；可以继续发送消息。".into(),
-                        );
-                    }
-                    TurnEndReason::Error { .. } => self.outcome = Outcome::Failed,
-                    TurnEndReason::Interrupted => {
-                        self.outcome = Outcome::Cancelled;
-                        for tool in &mut self.tool_states {
-                            if tool.status == ToolStatus::Running {
-                                tool.status = ToolStatus::Cancelled;
-                            }
-                        }
-                        self.notify("已取消");
-                    }
-                }
-            }
+    /// 进入忙碌状态，返回本次工作的取消开关。
+    pub(super) fn begin_work(&mut self) -> CancellationToken {
+        let cancellation = CancellationToken::new();
+        self.cancel_token = Some(cancellation.clone());
+        self.busy = true;
+        self.turn_started = Some(self.motion.now);
+        self.streamed = false;
+        cancellation
+    }
+
+    pub(crate) fn finish(&mut self) {
+        let task_running = self
+            .turn_task
+            .as_ref()
+            .is_some_and(|task| !task.is_finished());
+        self.busy = task_running;
+        self.run_active = false;
+        self.turn_started = None;
+        self.compacting = None;
+        self.retrying = None;
+        self.streamed = false;
+        self.transcript.end_message();
+        self.git.invalidate();
+        if !task_running {
+            self.cancel_token = None;
         }
     }
 
@@ -442,190 +100,320 @@ impl App {
         self.flush_pending_bash().await;
     }
 
-    pub(crate) fn finish(&mut self) {
-        let task_running = self
-            .turn_task
-            .as_ref()
-            .is_some_and(|task| !task.is_finished());
-        self.busy = task_running;
-        self.run_active = false;
-        self.turn_started = None;
-        self.streaming_line = None;
-        self.streaming_thinking_line = None;
-        self.streaming_started = false;
-        if !task_running {
-            self.cancel_token = None;
-        }
-    }
-}
-
-/// 工具卡片的一行标题：工具名加关键参数，例如 "read  README.md"。
-fn tool_title(name: &str, arguments: &serde_json::Value) -> String {
-    let fields = arguments.as_object();
-    let summary = ["path", "query", "pattern", "command", "url"]
-        .iter()
-        .find_map(|key| fields?.get(*key)?.as_str())
-        .or_else(|| fields?.values().find_map(serde_json::Value::as_str));
-    match summary {
-        Some(text) => format!("{name}  {text}"),
-        None => name.to_owned(),
-    }
-}
-
-impl App {
-    /// `!command` / `!!command`：用与 bash 工具相同的 shell、前缀和截断规则直接执行。
-    pub(crate) async fn execute_bash(&mut self, command: String, exclude: bool) {
-        if self.bash_task.is_some() {
-            self.notify("已有 shell 命令在运行；按 Esc 取消");
-            return;
-        }
-        let cancellation = CancellationToken::new();
-        self.bash_cancel = Some(cancellation.clone());
-        let index = self.push(LineKind::Bash, command.clone(), String::new());
-        self.lines[index].bash = Some(BashInfo {
-            exit_code: None,
-            cancelled: false,
-            truncated: false,
-            failed: false,
-            duration_ms: 0,
-        });
-        self.bash_line = Some(index);
-        self.bash_started = Some(std::time::Instant::now());
-        self.bash_command = Some(command.clone());
-        self.bash_excluded = exclude;
-        let (sender, receiver) = mpsc::unbounded_channel();
-        self.bash_events = Some(receiver);
-        let shell_path = self.shell_path.clone();
-        let prefix = self.shell_command_prefix.clone();
-        let cwd = self.workspace.clone();
-        self.bash_task = Some(tokio::spawn(async move {
-            let chunk_sender = sender.clone();
-            let mut on_chunk = |chunk: &str| {
-                let _ = chunk_sender.send(BashEvent::Chunk(chunk.to_owned()));
-            };
-            let result = ahx_shell::execute_bash(
-                shell_path.as_deref(),
-                prefix.as_deref(),
-                &cwd,
-                &command,
-                Some(&cancellation),
-                &mut on_chunk,
-            )
-            .await;
-            let _ = sender.send(BashEvent::Done(result));
-        }));
-    }
-
-    /// 取走本轮到达的输出块；命令结束时落成一条 BashExecution 消息。
-    pub(crate) async fn poll_bash(&mut self) -> bool {
-        let Some(mut receiver) = self.bash_events.take() else {
-            return false;
-        };
-        let mut changed = false;
-        let mut finished = None;
-        loop {
-            match receiver.try_recv() {
-                Ok(BashEvent::Chunk(text)) => {
-                    if let Some(index) = self.bash_line {
-                        self.lines[index].text.push_str(&text);
-                        self.lines[index].rendered = None;
+    pub(crate) fn apply_event(&mut self, event: AgentEvent) {
+        match event {
+            AgentEvent::QueueUpdated { .. } => {
+                self.queued_messages = self.agent_queue.snapshot();
+            }
+            AgentEvent::RunStarted => {
+                self.run_active = true;
+                self.busy = true;
+            }
+            AgentEvent::RunFinished { .. } => self.run_active = false,
+            AgentEvent::EntryAppended { entry } => self.show_turn_status(&entry.payload),
+            AgentEvent::CompactionStarted { reason } => {
+                self.busy = true;
+                self.compacting = Some(compaction_label(reason).into());
+                if self.turn_started.is_none() {
+                    self.turn_started = Some(self.motion.now);
+                }
+            }
+            AgentEvent::CompactionFinished {
+                reason,
+                result,
+                aborted,
+                error_message,
+                entries,
+                will_retry,
+            } => {
+                self.compacting = None;
+                let manual = reason == ahx_core::CompactionReason::Manual;
+                if result.is_some() {
+                    self.rebuild_transcript(&entries);
+                } else if aborted && manual {
+                    self.transcript.push(Item::error("Compaction cancelled"));
+                } else if aborted {
+                    self.transcript.status("Auto-compaction cancelled");
+                } else if let Some(error) = error_message {
+                    self.transcript.push(Item::error(error));
+                }
+                if !self.run_active && !will_retry {
+                    self.finish();
+                }
+            }
+            AgentEvent::SummarizationRetryScheduled {
+                attempt,
+                max_attempts,
+                delay_ms,
+                error_message,
+            } => {
+                self.transcript.status(format!(
+                    "Summary failed, retrying ({attempt}/{max_attempts}) in {}s: {error_message}",
+                    delay_ms.div_ceil(1000)
+                ));
+            }
+            AgentEvent::SummarizationRetryStarted { .. }
+            | AgentEvent::SummarizationRetryFinished
+            | AgentEvent::AssistantStarted
+            | AgentEvent::ModelThinking { .. } => {}
+            AgentEvent::RetryStarted {
+                attempt,
+                max_attempts,
+                delay_ms,
+                ..
+            } => {
+                self.retrying = Some(Retry {
+                    attempt,
+                    max_attempts,
+                    until: Instant::now() + Duration::from_millis(delay_ms),
+                });
+            }
+            AgentEvent::RetryFinished { .. } => self.retrying = None,
+            AgentEvent::ThinkingDelta(text) => {
+                self.streamed = true;
+                self.transcript.think(&text);
+            }
+            AgentEvent::TextDelta(text) => {
+                self.streamed = true;
+                self.transcript.reply(&text);
+            }
+            AgentEvent::MessageAdded { message } => self.show_message(&message),
+            AgentEvent::ToolCallStarted {
+                call_id,
+                name,
+                arguments,
+            } => {
+                self.show_tool_call(call_id, name, arguments, Some(Instant::now()));
+            }
+            AgentEvent::ToolCallUpdated {
+                call_id,
+                partial_result,
+            } => self.transcript.update_tool(&call_id, |call| {
+                call.output = Some(ToolOutput {
+                    text: partial_result.content,
+                    details: partial_result.details.unwrap_or_default(),
+                });
+            }),
+            AgentEvent::ToolCallFinished {
+                call_id,
+                duration_ms,
+                cancelled,
+            } => {
+                self.transcript.update_tool(&call_id, |call| {
+                    call.took = Some(Duration::from_millis(duration_ms as u64));
+                    if cancelled {
+                        call.status = ToolStatus::Failed;
                     }
-                    changed = true;
-                }
-                Ok(BashEvent::Done(result)) => {
-                    finished = Some(result);
-                    changed = true;
-                    break;
-                }
-                Err(mpsc::error::TryRecvError::Empty) => break,
-                Err(mpsc::error::TryRecvError::Disconnected) => {
-                    finished = Some(Err("shell 任务异常退出".into()));
-                    changed = true;
-                    break;
+                });
+                self.git.invalidate();
+            }
+            AgentEvent::ContextUsageChanged { context_usage } => {
+                self.context_usage = context_usage;
+            }
+            AgentEvent::TurnFinished { reason, .. } => {
+                self.streamed = false;
+                self.transcript.end_message();
+                match reason {
+                    TurnEndReason::ToolRoundLimit => self.transcript.push(Item::warning(
+                        "达到工具轮数上限，本轮未执行剩余工具，可以继续发消息",
+                    )),
+                    TurnEndReason::Interrupted => self.transcript.fail_running_tools(ABORTED),
+                    _ => {}
                 }
             }
         }
-        match finished {
-            Some(result) => self.finish_bash(result).await,
-            None => self.bash_events = Some(receiver),
-        }
-        changed
     }
+}
 
-    async fn finish_bash(&mut self, result: Result<ahx_shell::BashRun, String>) {
-        let duration_ms = self
-            .bash_started
-            .take()
-            .map_or(0, |started| started.elapsed().as_millis());
-        self.bash_task = None;
-        self.bash_cancel = None;
-        self.bash_events = None;
-        let excluded = std::mem::take(&mut self.bash_excluded);
-        let command = self.bash_command.take().unwrap_or_default();
-        let Some(index) = self.bash_line.take() else {
-            return;
-        };
-        match result {
-            Ok(run) => {
-                self.lines[index].text = run.output.clone();
-                self.lines[index].bash = Some(BashInfo {
-                    exit_code: run.exit_code,
-                    cancelled: run.cancelled,
-                    truncated: run.truncated,
-                    failed: false,
-                    duration_ms,
-                });
-                let message = BashExecutionMessage {
-                    command,
-                    output: run.output,
-                    exit_code: run.exit_code,
-                    cancelled: run.cancelled,
-                    truncated: run.truncated,
-                    full_output_path: run.full_output_path,
-                    full_output_error: run.full_output_error,
-                    exclude_from_context: excluded,
-                };
-                if self.busy {
-                    self.pending_bash.push(message);
+fn compaction_label(reason: ahx_core::CompactionReason) -> &'static str {
+    match reason {
+        ahx_core::CompactionReason::Manual => "Compacting context... (escape to cancel)",
+        ahx_core::CompactionReason::Threshold => "Auto-compacting... (escape to cancel)",
+        ahx_core::CompactionReason::Overflow => {
+            "Context overflow detected, Auto-compacting... (escape to cancel)"
+        }
+    }
+}
+
+// 消息到对话流；实时收到和从会话恢复走同一条路
+impl App {
+    pub(super) fn show_message(&mut self, message: &Message) {
+        match message {
+            Message::System(_) => {}
+            Message::User(user) => self.show_user(&user.content, &[]),
+            Message::UserWithImages { content, images } => self.show_user(content, images),
+            Message::Assistant(message) => self.show_assistant(message),
+            Message::ToolResult(result) => self.show_tool_result(result, &[]),
+            Message::ToolResultWithImages { result, images } => {
+                self.show_tool_result(result, images);
+            }
+            Message::BashExecution(bash) => self.transcript.push(Item::Shell(ShellRun {
+                output: bash.output.clone(),
+                status: if bash.cancelled {
+                    ShellStatus::Cancelled
                 } else {
-                    self.agent
-                        .lock()
-                        .await
-                        .record_message(Message::BashExecution(message));
+                    ShellStatus::Finished(bash.exit_code)
+                },
+                truncated: bash.truncated.then(|| {
+                    truncation_note(
+                        bash.full_output_path.as_deref(),
+                        bash.full_output_error.as_deref(),
+                    )
+                }),
+                ..ShellRun::new(bash.command.clone(), bash.exclude_from_context)
+            })),
+            // `display` 为 false 的只给模型看。
+            Message::Custom(custom) if custom.display => self.transcript.push(Item::Plugin {
+                label: custom.custom_type.clone(),
+                text: custom.content.clone(),
+            }),
+            Message::Custom(_) => {}
+            Message::CompactionSummary {
+                summary,
+                tokens_before,
+            } => self.transcript.push(Item::Compaction {
+                summary: summary.clone(),
+                tokens: *tokens_before,
+            }),
+        }
+    }
+
+    fn show_user(&mut self, content: &str, images: &[ImageContent]) {
+        let mut text = content.to_owned();
+        if !images.is_empty() {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(&image_labels(images));
+        }
+        self.transcript.push(Item::User(text));
+    }
+
+    fn show_assistant(&mut self, message: &AssistantMessage) {
+        self.add_usage(message);
+        if !std::mem::take(&mut self.streamed) {
+            for block in &message.content {
+                match block {
+                    ahx_core::ContentBlock::Thinking { thinking, .. }
+                        if !thinking.trim().is_empty() =>
+                    {
+                        self.transcript.think(&format!("\n\n{thinking}"));
+                    }
+                    ahx_core::ContentBlock::Text { text, .. } if !text.trim().is_empty() => {
+                        self.transcript.reply(&format!("\n\n{text}"));
+                    }
+                    _ => {}
                 }
             }
-            Err(error) => {
-                self.lines[index].text = error;
-                self.lines[index].bash = Some(BashInfo {
-                    exit_code: None,
-                    cancelled: false,
-                    truncated: false,
-                    failed: true,
-                    duration_ms,
-                });
+        }
+        self.transcript.end_message();
+        match message.stop_reason {
+            StopReason::Aborted => self.transcript.push(Item::failure(ABORTED)),
+            StopReason::Error => {
+                let error = message.error_message.as_deref().unwrap_or("Unknown error");
+                self.transcript.fail(Item::error(error));
             }
-        }
-        self.lines[index].rendered = None;
-    }
-
-    /// 忙时执行的 `!` 命令等整轮结束后再落进日志，避免打断工具调用与结果的对位。
-    pub(crate) async fn flush_pending_bash(&mut self) {
-        if self.busy || self.pending_bash.is_empty() {
-            return;
-        }
-        let mut agent = self.agent.lock().await;
-        for message in self.pending_bash.drain(..) {
-            agent.record_message(Message::BashExecution(message));
+            StopReason::Length => self
+                .transcript
+                .push(Item::failure("Response was truncated before completion.")),
+            _ => {}
         }
     }
 
-    pub(crate) fn cancel_bash(&mut self) {
-        if let Some(cancellation) = &self.bash_cancel {
-            cancellation.cancel();
+    pub(super) fn show_tool_call(
+        &mut self,
+        id: String,
+        name: String,
+        arguments: Value,
+        started: Option<Instant>,
+    ) {
+        self.transcript.push(Item::Tool(Box::new(ToolCall {
+            id,
+            name,
+            arguments,
+            status: ToolStatus::Running,
+            output: None,
+            started,
+            took: None,
+        })));
+    }
+
+    fn show_tool_result(&mut self, result: &ahx_core::ToolResultMessage, images: &[ImageContent]) {
+        let mut text = result.content.clone();
+        if !images.is_empty() {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&image_labels(images));
+        }
+        let output = ToolOutput {
+            text,
+            details: result.details.clone().unwrap_or_default(),
+        };
+        self.transcript.update_tool(&result.tool_call_id, |call| {
+            call.status = if result.is_error {
+                ToolStatus::Failed
+            } else {
+                ToolStatus::Done
+            };
+            call.output = Some(output);
+        });
+    }
+
+    pub(super) fn show_turn_status(&mut self, payload: &EntryPayload) {
+        if let EntryPayload::TurnStatus {
+            outcome,
+            ended_at,
+            duration_ms,
+            total_tokens,
+            rounds,
+        } = payload
+        {
+            self.transcript.push(Item::Turn(TurnSummary {
+                outcome: outcome.clone(),
+                ended_at: ended_at.clone(),
+                duration_ms: *duration_ms,
+                total_tokens: *total_tokens,
+                rounds: *rounds,
+            }));
         }
     }
 
-    pub(crate) fn bash_running(&self) -> bool {
-        self.bash_task.is_some()
+    pub(super) fn add_usage(&mut self, message: &AssistantMessage) {
+        let Usage {
+            input,
+            output,
+            cache_read,
+            cache_write,
+            ..
+        } = message.usage;
+        self.spending.input += input;
+        self.spending.output += output;
+        self.spending.cache_read += cache_read;
+        self.spending.cache_write += cache_write;
+        if let (Some(provider), Some(model)) = (&message.provider, &message.model)
+            && let Some(price) = self.catalog.price(provider, model, &message.usage)
+        {
+            self.spending.cost += price;
+        }
+    }
+}
+
+/// 例如 `[Image: [image/png]]`。
+fn image_labels(images: &[ImageContent]) -> String {
+    let labels: Vec<String> = images
+        .iter()
+        .map(|image| format!("[Image: [{}]]", image.mime_type))
+        .collect();
+    labels.join("\n")
+}
+
+pub(super) fn truncation_note(path: Option<&str>, error: Option<&str>) -> String {
+    match (path, error) {
+        (Some(path), _) => format!("Output truncated. Full output: {path}"),
+        (None, Some(error)) => {
+            format!("Output truncated. Could not save the full output: {error}")
+        }
+        (None, None) => "Output truncated".into(),
     }
 }

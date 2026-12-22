@@ -1,91 +1,75 @@
-use crate::test_support;
+//! 忙时发送的消息。
+
+use crate::test_support::{self, chord, last_notice, outline, press, submit, type_text};
 use ahx_host::QueueSnapshot;
-use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyModifiers};
+
+fn queued(steering: &[&str], follow_up: &[&str]) -> QueueSnapshot {
+    let own = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect();
+    QueueSnapshot {
+        steering: own(steering),
+        follow_up: own(follow_up),
+    }
+}
 
 #[tokio::test]
-async fn steering_and_follow_up_are_displayed_separately_and_alt_up_restores_them() {
+async fn enter_steers_and_alt_enter_waits_for_the_turn() {
     let mut app = test_support::app();
     app.busy = true;
-    app.agent_queue.steer("adjust answer");
+    submit(&mut app, "steer me").await;
+    type_text(&mut app, "after me").await;
+    chord(&mut app, KeyModifiers::ALT, KeyCode::Enter).await;
+    // 不认识的命令和单独的感叹号都是普通消息，不能丢。
+    submit(&mut app, "/tmp 是什么").await;
+    submit(&mut app, "!").await;
+    assert_eq!(
+        app.queued_messages,
+        queued(&["steer me", "/tmp 是什么", "!"], &["after me"])
+    );
+    assert!(app.editor.is_empty());
+
+    // 排过队的也进输入历史。
+    press(&mut app, KeyCode::Up).await;
+    assert_eq!(app.editor.text(), "!");
+}
+
+#[tokio::test]
+async fn commands_run_at_once_while_busy() {
+    let mut app = test_support::app();
+    app.busy = true;
+    submit(&mut app, "/motion").await;
+    assert!(!app.motion.reduced);
+    submit(&mut app, "/new").await;
+    assert_eq!(last_notice(&app), "请求进行中，结束后再执行 /new");
+    assert!(app.agent_queue.snapshot().is_empty());
+}
+
+#[tokio::test]
+async fn alt_up_takes_queued_messages_back_in_front_of_the_draft() {
+    let mut app = test_support::app();
+    app.busy = true;
+    chord(&mut app, KeyModifiers::ALT, KeyCode::Up).await;
+    assert_eq!(last_notice(&app), "No queued messages to restore");
     app.agent_queue.follow_up("add tests");
-    app.queued_messages = app.agent_queue.snapshot();
-    app.input.insert_str("draft");
-
-    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::ALT)))
-        .await;
-    assert_eq!(
-        app.input.lines().join("\n"),
-        "adjust answer\n\nadd tests\n\ndraft"
-    );
+    app.agent_queue.steer("adjust answer");
+    type_text(&mut app, "draft").await;
+    chord(&mut app, KeyModifiers::ALT, KeyCode::Up).await;
+    assert_eq!(app.editor.text(), "adjust answer\n\nadd tests\n\ndraft");
+    assert_eq!(app.queued_messages, QueueSnapshot::default());
     assert!(app.agent_queue.snapshot().is_empty());
-    assert!(app.queued_messages.is_empty());
+    assert_eq!(outline(&app), ["· Restored 2 queued messages to editor"]);
 }
 
 #[tokio::test]
-async fn tab_enqueues_nonempty_input_as_follow_up_while_busy() {
+async fn escape_takes_the_queue_back_before_cancelling() {
     let mut app = test_support::app();
-    app.busy = true;
-    app.input.insert_str("send after current turn");
-    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)))
-        .await;
-
-    assert_eq!(
-        app.agent_queue.snapshot(),
-        QueueSnapshot {
-            steering: vec![],
-            follow_up: vec!["send after current turn".into()],
-        }
-    );
-    assert!(app.input.is_empty());
-    assert_eq!(app.input_history, ["send after current turn"]);
-}
-
-#[tokio::test]
-async fn escape_restores_queues_before_cancelling_a_running_request() {
-    let mut app = test_support::app();
-    app.input.insert_str("initial");
-    app.handle_event(Event::Key(KeyEvent::new(
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-    )))
-    .await;
-    app.input.insert_str("guide");
-    app.handle_event(Event::Key(KeyEvent::new(
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-    )))
-    .await;
-    app.input.insert_str("after");
-    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)))
-        .await;
-    app.input.insert_str("draft");
-    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)))
-        .await;
-    assert_eq!(app.input.lines().join("\n"), "guide\n\nafter\n\ndraft");
-    assert!(app.agent_queue.snapshot().is_empty());
+    submit(&mut app, "initial").await;
+    submit(&mut app, "guide").await;
+    type_text(&mut app, "after").await;
+    chord(&mut app, KeyModifiers::ALT, KeyCode::Enter).await;
+    type_text(&mut app, "draft").await;
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.editor.text(), "guide\n\nafter\n\ndraft");
     assert!(!app.busy);
     assert!(!app.start_next_initial_prompt());
-}
-
-#[tokio::test]
-async fn busy_enter_and_alt_enter_enqueue_distinct_queue_modes() {
-    let mut app = test_support::app();
-    app.busy = true;
-    app.input.insert_str("steer me");
-    app.handle_event(Event::Key(KeyEvent::new(
-        KeyCode::Enter,
-        KeyModifiers::NONE,
-    )))
-    .await;
-    app.input.insert_str("after me");
-    app.handle_event(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)))
-        .await;
-    assert_eq!(
-        app.agent_queue.snapshot(),
-        QueueSnapshot {
-            steering: vec!["steer me".into()],
-            follow_up: vec!["after me".into()]
-        }
-    );
-    assert!(app.input.is_empty());
 }

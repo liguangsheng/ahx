@@ -43,6 +43,18 @@ mod imp {
                 _ = hangup => 129,
             }
         }
+
+        /// 终端借给别的程序期间，Ctrl-C 是按给它的，随之而来的中断信号丢掉。
+        pub(crate) async fn lend<T>(&mut self, work: impl Future<Output = T>) -> T {
+            tokio::pin!(work);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = self.interrupt.recv() => {}
+                    result = &mut work => return result,
+                }
+            }
+        }
     }
 
     /// 注册处理函数会推翻 nohup 设下的“忽略 SIGHUP”，所以先看继承来的设置。
@@ -73,5 +85,34 @@ mod imp {
                 Err(_) => pending().await,
             }
         }
+
+        pub(crate) async fn lend<T>(&mut self, work: impl Future<Output = T>) -> T {
+            work.await
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::ExitSignals;
+    use rustix::process::{Signal, getpid, kill_process};
+    use std::time::Duration;
+    use tokio::time::{sleep, timeout};
+
+    #[tokio::test]
+    async fn interrupts_meant_for_another_program_are_dropped() {
+        let mut signals = ExitSignals::listen().unwrap();
+        let interrupt = || kill_process(getpid(), Signal::INT).unwrap();
+        let work = async {
+            interrupt();
+            sleep(Duration::from_millis(30)).await;
+        };
+        signals.lend(work).await;
+        let next = timeout(Duration::from_millis(30), signals.recv()).await;
+        assert!(next.is_err());
+
+        interrupt();
+        let next = timeout(Duration::from_secs(5), signals.recv()).await;
+        assert_eq!(next, Ok(130));
     }
 }

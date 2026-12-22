@@ -7,7 +7,7 @@ use std::{
 
 #[derive(Debug)]
 pub(crate) struct Skill {
-    name: String,
+    pub(crate) name: String,
     description: String,
     path: PathBuf,
     disabled: bool,

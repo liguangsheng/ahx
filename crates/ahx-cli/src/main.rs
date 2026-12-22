@@ -1,20 +1,27 @@
 mod app;
+mod clipboard;
+mod editor;
 mod files;
+mod git;
+mod listing;
 mod motion;
+mod selection;
 mod signals;
 mod startup;
 mod terminal;
 #[cfg(test)]
 mod test_support;
+mod text;
+mod theme;
+mod transcript;
 mod ui;
 
 use ahx_host::{
-    Agent, AgentEvent, CancellationToken, JsonEventEncoder, Message, PromptSource,
-    PromptSourceKind, StartupOptions, TrustDecider, TrustDecision, TrustPrompt, TurnEndReason,
-    prepare,
+    Agent, AgentEvent, CancellationToken, JsonEventEncoder, Message, PromptSource, StartupOptions,
+    TrustDecider, TrustDecision, TrustPrompt, TurnEndReason, prepare,
 };
 use anyhow::{Context, Result, bail};
-use app::{App, InitialPrompt};
+use app::{App, Detour, InitialPrompt};
 use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use crossterm::event::EventStream;
 use futures::StreamExt;
@@ -22,12 +29,14 @@ use serde_json::Value;
 use signals::ExitSignals;
 use std::{
     io::{self, BufWriter, IsTerminal, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
 };
 use terminal::Session;
+use theme::Theme;
 use tokio::time::{Instant, sleep_until};
+use transcript::{Header, Item};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 enum OutputMode {
@@ -314,14 +323,27 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     let Some(prepared) = prepare(options, &mut trust_dialog).await? else {
         return Ok(ExitCode::SUCCESS);
     };
-    let thinking_warning = prepared.thinking_warning.clone();
     let (mut session, mut input) = trust_dialog.into_session()?;
+    let header = Header {
+        context: prepared
+            .prompt_sources
+            .iter()
+            .map(|source| prompt_source_label(source, &prepared.workspace))
+            .collect(),
+        skills: prepared.skills,
+    };
     let mut app = App::new(prepared.agent, prepared.workspace, prepared.no_motion);
-    app.prompt_sources = prepared
-        .prompt_sources
-        .iter()
-        .map(prompt_source_label)
-        .collect();
+    let interface = prepared.interface;
+    let (theme, theme_problem) = Theme::load(
+        interface.theme.as_deref(),
+        &session.display,
+        &prepared.themes_dir,
+    );
+    app.theme = theme;
+    app.hide_thinking = interface.hide_thinking_block;
+    app.set_external_editor(interface.external_editor);
+    app.header = header;
+    app.auto_compact = prepared.auto_compact;
     app.shell_path = prepared.shell_path;
     app.shell_command_prefix = prepared.shell_command_prefix;
     app.session_store = Some(prepared.session_store);
@@ -331,27 +353,41 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     app.session_enabled = prepared.session_enabled;
     app.resume_on_start = prepared.resume_on_start;
     app.current_model = prepared.current_model;
-    app.rebuild_session_lines(&prepared.session_entries);
     app.catalog = prepared.catalog;
-    if let Some(warning) = thinking_warning {
-        app.notify(warning);
-    }
+    app.show_entries(&prepared.session_entries);
+    app.total_usage().await;
+
+    let mut warnings: Vec<String> = theme_problem.into_iter().collect();
+    warnings.extend(prepared.thinking_warning);
     if !prepared.skipped_prompt_files.is_empty() {
-        app.notify(skipped_prompt_message(&prepared.skipped_prompt_files));
+        warnings.push(skipped_prompt_message(&prepared.skipped_prompt_files));
     }
-    if !prepared.skill_warnings.is_empty() {
-        app.notify(prepared.skill_warnings.join("\n"));
+    warnings.extend(prepared.skill_warnings);
+    for warning in warnings {
+        app.transcript.push(Item::warning(warning));
     }
+    app.editor.set_text(&session.typed);
     app.set_initial_prompts(messages);
     if prepared.resume_on_start {
         app.open_resume_picker();
     } else {
         app.start_next_initial_prompt();
     }
+    // 第一段代码出现时再载入语法会卡一下，提前在后台做。
+    tokio::task::spawn_blocking(text::warm_up);
     let mut signals = ExitSignals::listen().context("监听退出信号失败")?;
     let result = run_loop(&mut session, &mut app, &mut input, &mut signals).await;
     app.shutdown().await;
-    Ok(result?.map_or(ExitCode::SUCCESS, ExitCode::from))
+    // 先离开全屏，下面的话才会留在屏幕上。
+    drop(session);
+    let signal = result?;
+    if signal.is_none()
+        && let Some(command) = app.resume_command()
+    {
+        // 命令单独占一行，方便三击选中。
+        println!("\x1b[2mTo resume this session:\x1b[0m\n{command}");
+    }
+    Ok(signal.map_or(ExitCode::SUCCESS, ExitCode::from))
 }
 
 async fn run_print(options: StartupOptions, messages: Vec<InitialPrompt>) -> Result<ExitCode> {
@@ -544,18 +580,21 @@ fn write_json_line(writer: &mut impl Write, value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn prompt_source_label(source: &PromptSource) -> String {
-    match source.origin {
-        PromptSourceKind::CommandLine => match (source.argument.as_deref(), source.name.is_empty())
-        {
-            (Some(argument), true) => argument.to_owned(),
-            (Some(argument), false) => format!("{argument} · {}", source.name),
-            (None, _) => source.name.clone(),
+/// 工作区里的文件写相对路径，其余写完整路径，例如 `AGENTS.md`、`~/.ahx/AGENTS.md`。
+fn prompt_source_label(source: &PromptSource, workspace: &Path) -> String {
+    match source {
+        PromptSource::File(path) => match path.strip_prefix(workspace) {
+            Ok(relative) => relative.display().to_string(),
+            Err(_) => ui::home_path(path),
         },
-        PromptSourceKind::Project => format!("{} · 项目", source.name),
-        PromptSourceKind::Global => format!("{} · 全局", source.name),
+        PromptSource::Argument(flag) => flag.clone(),
     }
 }
+
+/// 有内容更新时两帧之间的最短间隔，和只有动画在走时的间隔。
+const FRAME: Duration = Duration::from_millis(33);
+const ANIMATION: Duration = Duration::from_millis(80);
+const IDLE: Duration = Duration::from_millis(200);
 
 /// 收到退出信号时返回对应的退出码，用户主动退出时返回 None。
 async fn run_loop(
@@ -566,13 +605,13 @@ async fn run_loop(
 ) -> Result<Option<u8>> {
     let mut next_frame = Instant::now();
     let mut dirty = true;
+    let mut title = String::new();
     while !app.should_quit {
         tokio::select! {
             code = signals.recv() => return Ok(Some(code)),
             incoming = input.next() => {
                 let Some(event) = incoming else { break };
-                app.handle_event(event?).await;
-                dirty = true;
+                dirty |= app.handle_event(event?).await;
             }
             Some(event) = app.event_rx.recv() => {
                 app.apply_event(event);
@@ -581,23 +620,48 @@ async fn run_loop(
             }
             _ = sleep_until(next_frame) => {
                 let was_animating = app.animating();
-                let had_toast = app.toast.is_some();
                 app.tick();
                 dirty |= app.poll_plugins();
-                dirty |= app.poll_bash().await;
+                dirty |= app.poll_shell().await;
+                dirty |= app.poll_background().await;
                 dirty |= app.reap_task().await;
                 dirty |= app.start_next_initial_prompt();
-                if dirty || was_animating || app.animating() || app.busy
-                    || had_toast != app.toast.is_some()
-                {
-                    session.terminal.draw(|frame| ui::draw(frame, app))?;
+                if dirty || was_animating || app.animating() {
+                    session.draw(|frame| {
+                        ui::draw(frame, app);
+                        app.cursor
+                    })?;
+                }
+                if app.title() != title {
+                    title = app.title();
+                    session.set_title(&title);
                 }
                 dirty = false;
-                next_frame = Instant::now() + Duration::from_millis(if app.animating() { 33 } else { 200 });
+                next_frame = Instant::now() + if app.animating() { ANIMATION } else { IDLE };
             }
         }
+        if let Some(detour) = app.detour.take() {
+            // 读键盘的线程要先停下，否则会和外部程序抢输入。
+            drop(std::mem::replace(input, EventStream::new()));
+            match detour {
+                Detour::Suspend => session.suspend()?,
+                Detour::Editor(command) => {
+                    session.pause()?;
+                    println!("Launching external editor: {command}");
+                    println!("ahx will resume when the editor exits.");
+                    let draft = app.editor.expanded();
+                    let edited = signals.lend(files::edit(&command, &draft)).await;
+                    session.resume()?;
+                    match edited {
+                        Ok(text) => app.editor.set_text(&text),
+                        Err(error) => app.transcript.status(error.to_string()),
+                    }
+                }
+            }
+            dirty = true;
+        }
         if dirty {
-            next_frame = next_frame.min(Instant::now() + Duration::from_millis(33));
+            next_frame = next_frame.min(Instant::now() + FRAME);
         }
     }
     Ok(None)

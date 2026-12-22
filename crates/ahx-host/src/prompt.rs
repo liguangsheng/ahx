@@ -40,36 +40,12 @@ pub(crate) struct Sources<'a> {
     pub(crate) no_context_files: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PromptOrigin {
-    CommandLine,
-    Project,
-    Global,
-}
-
+/// 系统提示词的一个来源。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PromptSource {
-    pub origin: PromptOrigin,
-    pub name: String,
-    pub argument: Option<String>,
-}
-
-impl PromptSource {
-    fn command_line(argument: &str, name: String) -> Self {
-        Self {
-            origin: PromptOrigin::CommandLine,
-            name,
-            argument: Some(argument.to_owned()),
-        }
-    }
-
-    fn file(origin: PromptOrigin, name: &str) -> Self {
-        Self {
-            origin,
-            name: name.to_owned(),
-            argument: None,
-        }
-    }
+pub enum PromptSource {
+    File(PathBuf),
+    /// 直接写在命令行上的文字，记的是选项名，例如 `--system-prompt`。
+    Argument(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -146,19 +122,11 @@ impl Sources<'_> {
             Vec::new()
         } else {
             let files = self.discover_context_files();
-            for file in &files {
-                let origin = if file.path.starts_with(self.global) {
-                    PromptOrigin::Global
-                } else {
-                    PromptOrigin::Project
-                };
-                let name = file
-                    .path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                sources.push(PromptSource::file(origin, &name));
-            }
+            sources.extend(
+                files
+                    .iter()
+                    .map(|file| PromptSource::File(file.path.clone())),
+            );
             files
         };
 
@@ -185,7 +153,7 @@ impl Sources<'_> {
                 if trusted {
                     let text = read(&project)?;
                     if !text.is_empty() {
-                        sources.push(PromptSource::file(PromptOrigin::Project, name));
+                        sources.push(PromptSource::File(project));
                     }
                     return Ok(Some(text));
                 }
@@ -196,7 +164,7 @@ impl Sources<'_> {
         if global.is_file() {
             let text = read(&global)?;
             if !text.is_empty() {
-                sources.push(PromptSource::file(PromptOrigin::Global, name));
+                sources.push(PromptSource::File(global));
             }
             return Ok(Some(text));
         }
@@ -256,16 +224,9 @@ fn load_context_file(directory: &Path) -> Option<ContextFile> {
 fn resolve(input: &str, flag: &str) -> Result<(String, PromptSource)> {
     let path = Path::new(input);
     if path.is_file() {
-        let name = path
-            .file_name()
-            .unwrap_or(path.as_os_str())
-            .to_string_lossy();
-        Ok((read(path)?, PromptSource::command_line(flag, name.into())))
+        Ok((read(path)?, PromptSource::File(path.to_owned())))
     } else {
-        Ok((
-            input.to_owned(),
-            PromptSource::command_line(flag, String::new()),
-        ))
+        Ok((input.to_owned(), PromptSource::Argument(flag.to_owned())))
     }
 }
 
