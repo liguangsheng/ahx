@@ -244,6 +244,7 @@ fn tree_entry_label(entry: &ahx_core::Entry) -> (String, ratatui::style::Color) 
         EntryPayload::ThinkingLevelChange { .. } => ("[thinking]: ".into(), AMBER),
         EntryPayload::SessionInfo { .. } => ("[session]: ".into(), DIM),
         EntryPayload::ContextOmission { .. } => ("[context edit]: ".into(), DIM),
+        EntryPayload::CompactionFailure { .. } => ("[compaction failed]: ".into(), LILAC),
         EntryPayload::TurnStatus { .. } => ("[turn]: ".into(), DIM),
     }
 }

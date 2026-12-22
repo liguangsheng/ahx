@@ -539,6 +539,14 @@ pub(crate) fn entry_value(entry: &Entry) -> Value {
             value["targetId"] = json!(target_id);
             value["replacement"] = Value::Null;
         }
+        EntryPayload::CompactionFailure {
+            reason,
+            error_message,
+        } => {
+            value["type"] = json!("compaction_failure");
+            value["reason"] = json!(reason.as_str());
+            value["errorMessage"] = json!(error_message);
+        }
         EntryPayload::TurnStatus {
             outcome,
             ended_at,
@@ -760,6 +768,10 @@ fn parse_entry(value: &Value) -> Option<Entry> {
                 target_id: value.get("targetId")?.as_str()?.to_owned(),
             }
         }
+        "compaction_failure" => EntryPayload::CompactionFailure {
+            reason: value.get("reason")?.as_str()?.parse().ok()?,
+            error_message: value.get("errorMessage")?.as_str()?.to_owned(),
+        },
         "turn_status" => EntryPayload::TurnStatus {
             outcome: value.get("outcome")?.as_str()?.to_owned(),
             ended_at: value.get("endedAt")?.as_str()?.to_owned(),
@@ -1091,6 +1103,30 @@ mod tests {
         assert_eq!(encoded["type"], "turn_status");
         let decoded = parse_entry(&encoded).unwrap();
         assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn compaction_failures_round_trip_for_every_reason() {
+        for reason in [
+            ahx_core::CompactionReason::Manual,
+            ahx_core::CompactionReason::Threshold,
+            ahx_core::CompactionReason::Overflow,
+        ] {
+            let mut original = entry(
+                "deadbeef",
+                Some("cafebabe"),
+                EntryPayload::CompactionFailure {
+                    reason,
+                    error_message: "Auto-compaction failed: HTTP 400: rejected".into(),
+                },
+            );
+            original.timestamp_ms = 0;
+
+            let encoded = entry_value(&original);
+            assert_eq!(encoded["type"], "compaction_failure");
+            assert_eq!(encoded["reason"], reason.as_str());
+            assert_eq!(parse_entry(&encoded).unwrap(), original);
+        }
     }
 
     #[test]

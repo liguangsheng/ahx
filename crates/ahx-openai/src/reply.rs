@@ -39,6 +39,7 @@ fn classify_api_error(error: &Value) -> ModelError {
         "server error",
         "internal error",
         "upstream",
+        "gateway_queue_full",
     ]
     .iter()
     .any(|pattern| text.contains(pattern))
@@ -381,6 +382,10 @@ mod tests {
     fn classifies_transient_and_quota_api_errors() {
         let transient = classify_api_error(&json!({"message":"rate limit exceeded"}));
         assert!(matches!(transient, ModelError::RetryableApi { .. }));
+        let queued = classify_api_error(
+            &json!({"code":"gateway_queue_full","message":"Too many pending requests"}),
+        );
+        assert!(matches!(queued, ModelError::RetryableApi { .. }));
         let quota = classify_api_error(&json!({"code":"insufficient_quota","message":"quota"}));
         assert!(matches!(quota, ModelError::Api(_)));
         let invalid = classify_api_error(&json!({"message":"invalid parameter"}));

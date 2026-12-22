@@ -1216,6 +1216,29 @@ fn session_rebuild_restores_turn_status_without_model_messages() {
 }
 
 #[test]
+fn session_rebuild_restores_the_compaction_failure() {
+    let mut app = test_support::app();
+    app.rebuild_session_lines(&[Entry {
+        id: "failure-entry".into(),
+        parent_id: None,
+        timestamp: "2026-06-01T12:00:00.000Z".into(),
+        timestamp_ms: 0,
+        payload: EntryPayload::CompactionFailure {
+            reason: ahx_core::CompactionReason::Overflow,
+            error_message: "Context overflow recovery failed: HTTP 400".into(),
+        },
+    }]);
+
+    assert_eq!(app.lines.len(), 1);
+    assert!(matches!(app.lines[0].kind, crate::app::LineKind::Error));
+    let output = render(&mut app, 100, 24);
+    assert!(
+        output.contains("Context overflow recovery failed: HTTP 400"),
+        "{output}"
+    );
+}
+
+#[test]
 fn turn_status_messages_remain_in_the_conversation_history() {
     let mut app = test_support::app();
     conversation(&mut app);

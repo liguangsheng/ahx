@@ -216,7 +216,7 @@ provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示
 }
 ```
 
-`maxRetries` 是首次请求之外的重试次数；`intervalSeconds` 是每次重试前等待的秒数。服务端的 `Retry-After` 会与该间隔取较大值，并受 `maxDelayMs` 限制（默认 60 秒；当固定间隔更长时上限随之增加）。`partial` 会重试 HTTP 408、409、429、500、502、503、504、520、524、525、529，以及网络错误、流中断和超时；认证、参数、额度/账单耗尽等其他错误不会重试。`all` 会重试这些错误，可能重复请求无效认证或额度错误；启用上下文压缩时，上下文溢出仍优先走单独的压缩恢复流程。失败 assistant 会保留在日志中，但不会进入下一次请求上下文。重试等待可被 Esc 或 SIGINT 取消；全屏界面显示状态，打印模式写 stderr，JSON 模式发 `auto_retry_start` / `auto_retry_end` 事件。
+`maxRetries` 是首次请求之外的重试次数；`intervalSeconds` 是每次重试前等待的秒数。服务端的 `Retry-After` 会与该间隔取较大值，并受 `maxDelayMs` 限制（默认 60 秒；当固定间隔更长时上限随之增加）。`partial` 会重试 HTTP 408、409、429、500、502、503、504、520、524、525、529，以及网络错误、流中断、超时，和网关的 `gateway_queue_full`、`upstream_error`；认证、参数、额度/账单耗尽等其他错误不会重试。`all` 会重试这些错误，可能重复请求无效认证或额度错误。上下文溢出在任何策略下都不重发原请求：启用上下文压缩时先压缩再继续，压缩后仍溢出则报错。压缩的摘要请求使用同一套策略。失败 assistant 会保留在日志中，但不会进入下一次请求上下文。重试等待可被 Esc 或 SIGINT 取消；全屏界面显示状态，打印模式写 stderr，JSON 模式发 `auto_retry_start` / `auto_retry_end` 事件。
 
 为兼容旧配置，`enabled`、`baseDelayMs` 和 `maxDelayMs` 仍可使用：`enabled: false` 等同于 `strategy: "none"`，旧的 `baseDelayMs` 配置保留指数退避；设置 `intervalSeconds` 时则使用固定间隔。
 
@@ -367,7 +367,7 @@ ahx --mode json "检查工具调用" > events.jsonl
 默认会话按工作目录存放在 `~/.ahx/sessions/--<cwd 编码>--/<时间>_<id>.jsonl`，目录编码与 Pi 一致：cwd 去掉开头分隔符，`/`、`\`、`:` 换成 `-`，两侧加 `--`。会话开始时先只在内存中记录 header 和初始化条目，首次用户或 assistant 消息到来时才创建目录与文件；空启动后退出不会留下空会话。
 
 - 首行 header 形如 `{"type":"session","version":3,"id":"…","timestamp":"…","cwd":"…"}`；之后每个条目一行，带 8 位十六进制 `id`、`parentId` 和 ISO 8601 `timestamp`，连成一条链。文件名由 header 时间戳（`:`、`.` 换成 `-`）和会话 id 组成。
-- 条目类型：`message`（user、assistant、toolResult、bashExecution，以及会话开始时记录系统提示词的 system 消息）、`model_change`、`thinking_level_change`、`compaction`、`context_edit`。
+- 条目类型：`message`（user、assistant、toolResult、bashExecution，以及会话开始时记录系统提示词的 system 消息）、`model_change`、`thinking_level_change`、`compaction`、`context_edit`、`compaction_failure`（压缩失败的原因，不进入模型上下文）。
 - 每条写完立即刷盘；进程被 kill -9 后，已写出的行仍可逐行解析。
 - 打印、JSON、全屏三种模式默认都落盘；`--no-session` 只留在内存，`--session-dir <DIR>` 改存放位置。运行 `ahx -c`（等同 `--continue`）继续当前工作目录最近的会话；全屏交互下 `ahx -r` 打开会话选择器，`--session <PATH|ID>` 指定会话。JSON 模式的首条 `session` 记录与文件 header 是同一个对象。
 - `/compact [指令]` 生成结构化摘要并保留最近上下文；`compaction` 可配置自动压缩的 `enabled`、`reserveTokens`、`keepRecentTokens`。压缩只追加检查点，不删除原始条目。

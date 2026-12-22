@@ -467,6 +467,9 @@ fn classify_stream_error(message: String) -> ModelError {
         "temporarily unavailable",
         "timeout",
         "timed out",
+        // 网关的错误码：排队已满、某个上游账号失败，重发时会换到别的账号。
+        "gateway_queue_full",
+        "upstream_error",
     ]
     .iter()
     .any(|pattern| lower.contains(pattern))
@@ -584,10 +587,19 @@ mod tests {
 
     #[test]
     fn stream_error_codes_distinguish_retryable_and_permanent_failures() {
-        assert!(matches!(
-            classify_stream_error("rate_limit_exceeded".into()),
-            ModelError::RetryableApi { .. }
-        ));
+        for message in [
+            "rate_limit_exceeded",
+            "gateway_queue_full: Too many pending requests, please retry later",
+            "upstream_error: Upstream request failed",
+        ] {
+            assert!(
+                matches!(
+                    classify_stream_error(message.into()),
+                    ModelError::RetryableApi { .. }
+                ),
+                "{message}"
+            );
+        }
         for message in [
             "insufficient_quota: upstream timed out",
             "billing: upstream timeout",

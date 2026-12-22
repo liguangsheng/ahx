@@ -370,6 +370,7 @@ pub(crate) fn entry_text(entry: &Entry) -> String {
         EntryPayload::SessionInfo { name } => name.clone().unwrap_or_else(|| "Session info".into()),
         EntryPayload::Compaction(entry) => entry.summary.clone(),
         EntryPayload::ContextOmission { target_id } => format!("Omitted: {target_id}"),
+        EntryPayload::CompactionFailure { error_message, .. } => error_message.clone(),
         EntryPayload::TurnStatus {
             outcome, ended_at, ..
         } => format!("{outcome} · {ended_at}"),

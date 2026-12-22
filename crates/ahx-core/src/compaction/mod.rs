@@ -5,8 +5,10 @@ mod request;
 mod summary;
 
 use serde_json::Value;
+use thiserror::Error;
 
 pub use overflow::is_context_overflow;
+pub(crate) use overflow::is_overflow_error;
 pub use prepare::prepare_compaction;
 pub use prompts::SUMMARIZATION_SYSTEM_PROMPT;
 pub(crate) use request::{SummaryOptions, summarize as summarize_request};
@@ -46,6 +48,17 @@ impl CompactionReason {
     }
 }
 
+impl std::str::FromStr for CompactionReason {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        [Self::Manual, Self::Threshold, Self::Overflow]
+            .into_iter()
+            .find(|reason| reason.as_str() == value)
+            .ok_or_else(|| format!("unknown compaction reason '{value}'"))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompactionEntry {
     pub summary: String,
@@ -65,6 +78,18 @@ pub struct CompactionResult {
     pub estimated_tokens_after: u64,
     pub usage: crate::Usage,
     pub details: Value,
+}
+
+/// 压缩没有完成的三种情况；只有 `Failed` 记入会话。
+#[derive(Debug, Error)]
+pub(crate) enum CompactionError {
+    /// 没有可压缩的内容，没有发出摘要请求。
+    #[error("{0}")]
+    NothingToCompact(&'static str),
+    #[error("Compaction cancelled")]
+    Cancelled,
+    #[error("{0}")]
+    Failed(String),
 }
 
 #[derive(Clone, Debug)]

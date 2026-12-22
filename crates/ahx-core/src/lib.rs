@@ -4,6 +4,7 @@ mod context;
 mod model;
 mod plugin;
 mod queue;
+mod retry;
 mod types;
 
 pub use agent::Agent;

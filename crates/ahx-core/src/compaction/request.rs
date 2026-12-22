@@ -1,8 +1,9 @@
+use super::CompactionError;
 use crate::{
     AgentEvent, AssistantMessage, CancellationToken, CompactionReason, CompletionRequest, Message,
-    Model, RetryConfig, StopReason, ThinkingLevel, Usage, UserMessage, model::is_transient_error,
+    Model, RetryConfig, StopReason, ThinkingLevel, Usage, UserMessage,
+    retry::{self, CallFailure, RetrySchedule},
 };
-use std::time::Duration;
 
 pub(crate) struct SummaryOptions {
     pub turn_prefix: bool,
@@ -18,18 +19,18 @@ pub(crate) async fn summarize(
     retry: &RetryConfig,
     cancellation: &CancellationToken,
     emit: &mut (impl FnMut(AgentEvent) + Send),
-) -> Result<(String, Usage), String> {
+) -> Result<(String, Usage), CompactionError> {
     let messages = [Message::User(UserMessage {
         content: prompt.to_owned(),
     })];
     let max_output_tokens = summary_output_limit(model, prompt);
-    let mut attempt = 0;
+    let mut retries = RetrySchedule::new(retry);
     loop {
         if cancellation.is_cancelled() {
-            if attempt > 0 {
+            if retries.attempt() > 0 {
                 emit(AgentEvent::SummarizationRetryFinished);
             }
-            return Err("Compaction cancelled".into());
+            return Err(CompactionError::Cancelled);
         }
         let request = CompletionRequest {
             system_prompt: super::SUMMARIZATION_SYSTEM_PROMPT,
@@ -44,57 +45,37 @@ pub(crate) async fn summarize(
         let response = tokio::select! {
             biased;
             _ = cancellation.cancelled() => {
-                if attempt > 0 { emit(AgentEvent::SummarizationRetryFinished); }
-                return Err("Compaction cancelled".into());
+                if retries.attempt() > 0 { emit(AgentEvent::SummarizationRetryFinished); }
+                return Err(CompactionError::Cancelled);
             }
             response = model.complete(request, &mut on_text) => response,
         };
-        let (response, transient, retry_after_ms, error) = match response {
-            Ok(response) => {
-                let error = response
-                    .error_message
-                    .clone()
-                    .unwrap_or_else(|| "Unknown error".into());
-                let transient =
-                    response.stop_reason == StopReason::Error && is_transient_error(&error);
-                (Some(response), transient, None, error)
-            }
-            Err(error) => {
-                let retry_info = error.retry_info();
-                (
-                    None,
-                    retry_info.is_some(),
-                    retry_info.and_then(|info| info.retry_after_ms),
-                    error.to_string(),
-                )
-            }
+        let failure = match &response {
+            Ok(reply) => CallFailure::from_reply(reply),
+            Err(error) => Some(CallFailure::from_error(error)),
         };
-        if retry.should_retry(transient) && attempt < retry.max_retries {
-            attempt += 1;
-            let delay_ms = retry.delay_ms(attempt, retry_after_ms);
+        if let Some(failure) = &failure
+            && let Some(delay_ms) = retries.next_delay_ms(failure)
+        {
             emit(AgentEvent::SummarizationRetryScheduled {
-                attempt,
-                max_attempts: retry.max_retries,
+                attempt: retries.attempt(),
+                max_attempts: retries.max_attempts(),
                 delay_ms,
-                error_message: error,
+                error_message: failure.message().to_owned(),
             });
-            tokio::select! {
-                biased;
-                _ = cancellation.cancelled() => {
-                    emit(AgentEvent::SummarizationRetryFinished);
-                    return Err("Compaction cancelled".into());
-                }
-                _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => {}
+            if !retry::wait(delay_ms, cancellation).await {
+                emit(AgentEvent::SummarizationRetryFinished);
+                return Err(CompactionError::Cancelled);
             }
             emit(AgentEvent::SummarizationRetryStarted {
                 reason: options.reason,
             });
             continue;
         }
-        if attempt > 0 {
+        if retries.attempt() > 0 {
             emit(AgentEvent::SummarizationRetryFinished);
         }
-        let response = response.ok_or(error)?;
+        let response = response.map_err(|error| CompactionError::Failed(error.to_string()))?;
         return validate_response(response, options.turn_prefix);
     }
 }
@@ -117,7 +98,7 @@ fn summary_output_limit(model: &dyn Model, prompt: &str) -> u64 {
 fn validate_response(
     response: AssistantMessage,
     turn_prefix: bool,
-) -> Result<(String, Usage), String> {
+) -> Result<(String, Usage), CompactionError> {
     let label = if turn_prefix {
         "Turn prefix summarization"
     } else {
@@ -125,21 +106,23 @@ fn validate_response(
     };
     match response.stop_reason {
         StopReason::Error => {
-            return Err(format!(
+            return Err(CompactionError::Failed(format!(
                 "{label} failed: {}",
                 response.error_message.as_deref().unwrap_or("Unknown error")
-            ));
+            )));
         }
         StopReason::Length => {
-            return Err(format!(
+            return Err(CompactionError::Failed(format!(
                 "{label} failed: generation hit the token cap and the summary is incomplete"
-            ));
+            )));
         }
-        StopReason::Aborted => return Err("Compaction cancelled".into()),
+        StopReason::Aborted => return Err(CompactionError::Cancelled),
         _ => {}
     }
     if response.tool_calls().next().is_some() {
-        return Err(format!("{label} attempted to call a tool"));
+        return Err(CompactionError::Failed(format!(
+            "{label} attempted to call a tool"
+        )));
     }
     let text = response
         .content

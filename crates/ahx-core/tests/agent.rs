@@ -1,9 +1,9 @@
 use ahx_core::{
     Agent, AgentConfig, AgentEvent, AssistantMessage, CancellationToken, CompactionReason,
-    CompactionSettings, CompletionRequest, ContentBlock, Message, Model, ModelError, Plugin,
-    PluginManifest, RegistryError, RetryConfig, StopReason, TextSink, ThinkingFormat,
-    ThinkingLevel, ThinkingSettings, Tool, ToolCall, ToolContext, ToolDefinition, ToolError,
-    ToolOutput, ToolRegistry, TurnEndReason, Usage, async_trait, project_entries,
+    CompactionSettings, CompletionRequest, ContentBlock, EntryPayload, Message, Model, ModelError,
+    Plugin, PluginManifest, RegistryError, RetryConfig, RetryStrategy, StopReason, TextSink,
+    ThinkingFormat, ThinkingLevel, ThinkingSettings, Tool, ToolCall, ToolContext, ToolDefinition,
+    ToolError, ToolOutput, ToolRegistry, TurnEndReason, Usage, async_trait, project_entries,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -1586,6 +1586,229 @@ async fn overflow_recovery_is_bounded_to_one_retry() {
         .await;
     assert!(matches!(result.end_reason, TurnEndReason::Error { .. }));
     assert_eq!(script.lock().unwrap().requests.len(), 3);
+}
+
+/// 每次压缩都会发摘要请求的 Agent；失败后最多立即重试 3 次。
+fn compacting_agent(
+    script: &Arc<Mutex<Script>>,
+    strategy: RetryStrategy,
+    compaction: CompactionSettings,
+) -> Agent {
+    let mut registry = ToolRegistry::new();
+    registry
+        .register_plugin(Pack("probe-pack", &["probe"]))
+        .unwrap();
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(script),
+        },
+        registry,
+        AgentConfig {
+            retry: RetryConfig {
+                strategy,
+                max_retries: 3,
+                base_delay_ms: 0,
+                max_delay_ms: 0,
+                exponential_backoff: false,
+            },
+            compaction: CompactionSettings {
+                keep_recent_tokens: 0,
+                ..compaction
+            },
+            ..AgentConfig::default()
+        },
+    );
+    agent.begin_session();
+    agent
+}
+
+fn overflow_error() -> Result<AssistantMessage, ModelError> {
+    Err(ModelError::Api(
+        "HTTP 400: Your input exceeds the context window of this model".into(),
+    ))
+}
+
+#[tokio::test]
+async fn successful_summary_is_not_requested_again_when_all_errors_are_retried() {
+    let script = scripted(vec![
+        Ok(response("old reply", vec![])),
+        Ok(response("checkpoint", vec![])),
+    ]);
+    let mut agent = compacting_agent(&script, RetryStrategy::All, Default::default());
+    agent
+        .run_turn("old request", CancellationToken::new(), |_| {})
+        .await;
+
+    let mut events = Vec::new();
+    let result = agent
+        .compact(None, CancellationToken::new(), |event| events.push(event))
+        .await
+        .unwrap();
+
+    assert!(result.summary.contains("checkpoint"));
+    assert_eq!(script.lock().unwrap().requests.len(), 2);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::SummarizationRetryScheduled { .. }))
+    );
+}
+
+#[tokio::test]
+async fn failed_summary_follows_the_retry_strategy() {
+    for (strategy, requests, succeeds) in [
+        (RetryStrategy::All, 3, true),
+        (RetryStrategy::Partial, 2, false),
+    ] {
+        let script = scripted(vec![
+            Ok(response("old reply", vec![])),
+            Err(ModelError::Api("HTTP 400: rejected".into())),
+            Ok(response("checkpoint", vec![])),
+        ]);
+        let mut agent = compacting_agent(&script, strategy, Default::default());
+        agent
+            .run_turn("old request", CancellationToken::new(), |_| {})
+            .await;
+
+        let result = agent.compact(None, CancellationToken::new(), |_| {}).await;
+
+        assert_eq!(result.is_ok(), succeeds, "{strategy:?}");
+        assert_eq!(script.lock().unwrap().requests.len(), requests);
+    }
+}
+
+#[tokio::test]
+async fn overflow_is_not_resent_unchanged_when_all_errors_are_retried() {
+    // 启用压缩：压缩后仍然溢出，直接报错。
+    let script = scripted(vec![
+        overflow_error(),
+        Ok(response("checkpoint", vec![])),
+        overflow_error(),
+    ]);
+    let mut agent = compacting_agent(&script, RetryStrategy::All, Default::default());
+    let result = agent
+        .run_turn("overflowing request", CancellationToken::new(), |_| {})
+        .await;
+    assert!(matches!(result.end_reason, TurnEndReason::Error { .. }));
+    assert_eq!(script.lock().unwrap().requests.len(), 3);
+
+    // 关闭压缩：没有恢复手段，也不重发。
+    let script = scripted(vec![overflow_error()]);
+    let mut agent = compacting_agent(
+        &script,
+        RetryStrategy::All,
+        CompactionSettings {
+            enabled: false,
+            ..CompactionSettings::default()
+        },
+    );
+    let result = agent
+        .run_turn("overflowing request", CancellationToken::new(), |_| {})
+        .await;
+    assert!(matches!(result.end_reason, TurnEndReason::Error { .. }));
+    assert_eq!(script.lock().unwrap().requests.len(), 1);
+}
+
+#[tokio::test]
+async fn overflow_recovery_is_available_again_after_a_successful_reply() {
+    let probe = |id: &str| {
+        Ok(response(
+            "",
+            vec![ToolCall {
+                thought_signature: None,
+                id: id.into(),
+                name: "probe".into(),
+                arguments: json!({}),
+            }],
+        ))
+    };
+    let script = scripted(vec![
+        overflow_error(),
+        Ok(response("first checkpoint", vec![])),
+        probe("call-1"),
+        probe("call-2"),
+        overflow_error(),
+        Ok(response("second checkpoint", vec![])),
+        Ok(response("done", vec![])),
+    ]);
+    let mut agent = compacting_agent(&script, RetryStrategy::Partial, Default::default());
+
+    let result = agent
+        .run_turn("long task", CancellationToken::new(), |_| {})
+        .await;
+
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    assert_eq!(result.response, "done");
+    assert_eq!(script.lock().unwrap().requests.len(), 7);
+}
+
+#[tokio::test]
+async fn empty_reply_at_a_full_window_is_recovered_by_compaction() {
+    let mut empty = response_with_usage("", vec![], 1_000, 0);
+    empty.stop_reason = StopReason::Length;
+    let script = scripted_with_context(
+        vec![
+            Ok(empty),
+            Ok(response("checkpoint", vec![])),
+            Ok(response("recovered", vec![])),
+        ],
+        1_000,
+    );
+    let mut agent = compacting_agent(
+        &script,
+        RetryStrategy::Partial,
+        CompactionSettings {
+            reserve_tokens: 0,
+            ..CompactionSettings::default()
+        },
+    );
+
+    let result = agent
+        .run_turn("large request", CancellationToken::new(), |_| {})
+        .await;
+
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    assert_eq!(result.response, "recovered");
+}
+
+#[tokio::test]
+async fn failed_compaction_is_recorded_outside_the_model_context() {
+    let script = scripted(vec![
+        Ok(response("old reply", vec![])),
+        Err(ModelError::Api("HTTP 400: rejected".into())),
+    ]);
+    let mut agent = compacting_agent(&script, RetryStrategy::Partial, Default::default());
+
+    // 没有可压缩的内容，不算失败，不留记录。
+    let empty = agent.entries().to_vec();
+    assert!(
+        agent
+            .compact(None, CancellationToken::new(), |_| {})
+            .await
+            .is_err()
+    );
+    assert_eq!(agent.entries(), empty);
+
+    agent
+        .run_turn("old request", CancellationToken::new(), |_| {})
+        .await;
+    let context = project_entries(agent.entries());
+    let usage = agent.context_usage();
+    assert!(
+        agent
+            .compact(None, CancellationToken::new(), |_| {})
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        agent.entries().last().unwrap().payload,
+        EntryPayload::CompactionFailure {
+            reason: CompactionReason::Manual,
+            error_message: "Compaction failed: model API error: HTTP 400: rejected".into(),
+        }
+    );
+    assert_eq!(project_entries(agent.entries()), context);
+    assert_eq!(agent.context_usage(), usage);
 }
 
 #[tokio::test]

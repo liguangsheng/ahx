@@ -35,24 +35,30 @@ static OVERFLOW: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     ].into_iter().map(|pattern| Regex::new(&format!("(?i){pattern}")).expect("Pi overflow pattern")).collect()
 });
 
+/// 只看错误文本；成功回复是否溢出要结合用量，见 `is_context_overflow`。
+pub(crate) fn is_overflow_error(error: &str) -> bool {
+    let error = error
+        .strip_prefix("model API error: ")
+        .or_else(|| error.strip_prefix("model request failed: "))
+        .or_else(|| error.strip_prefix("model returned an invalid response: "))
+        .unwrap_or(error);
+    let error = error.strip_prefix("HTTP ").unwrap_or(error);
+    let lower = error.to_ascii_lowercase();
+    let excluded = lower.starts_with("throttling error:")
+        || lower.starts_with("service unavailable:")
+        || lower.contains("rate limit")
+        || lower.contains("too many requests");
+    !excluded && OVERFLOW.iter().any(|pattern| pattern.is_match(error))
+}
+
 pub fn is_context_overflow(message: &AssistantMessage, context_window: u64) -> bool {
     if message.stop_reason == StopReason::Error
-        && let Some(error) = &message.error_message
+        && message
+            .error_message
+            .as_deref()
+            .is_some_and(is_overflow_error)
     {
-        let error = error
-            .strip_prefix("model API error: ")
-            .or_else(|| error.strip_prefix("model request failed: "))
-            .or_else(|| error.strip_prefix("model returned an invalid response: "))
-            .unwrap_or(error);
-        let error = error.strip_prefix("HTTP ").unwrap_or(error);
-        let lower = error.to_ascii_lowercase();
-        let excluded = lower.starts_with("throttling error:")
-            || lower.starts_with("service unavailable:")
-            || lower.contains("rate limit")
-            || lower.contains("too many requests");
-        if !excluded && OVERFLOW.iter().any(|pattern| pattern.is_match(error)) {
-            return true;
-        }
+        return true;
     }
     if context_window > 0 {
         let input_tokens = message.usage.input.saturating_add(message.usage.cache_read);

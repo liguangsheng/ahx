@@ -285,6 +285,9 @@ impl App {
                     }
                 }
                 EntryPayload::ContextOmission { .. } => {}
+                EntryPayload::CompactionFailure { error_message, .. } => {
+                    self.push(LineKind::Error, "COMPACTION", error_message.clone());
+                }
                 EntryPayload::TurnStatus {
                     outcome,
                     ended_at,

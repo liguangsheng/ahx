@@ -164,6 +164,11 @@ pub enum EntryPayload {
     ContextOmission {
         target_id: String,
     },
+    /// 压缩失败的原因，仅供界面和排查；不进入模型上下文。
+    CompactionFailure {
+        reason: crate::CompactionReason,
+        error_message: String,
+    },
     /// 仅用于界面历史展示；上下文投影和消息历史都必须忽略它。
     TurnStatus {
         outcome: String,
@@ -509,14 +514,6 @@ pub struct RetryConfig {
 }
 
 impl RetryConfig {
-    pub fn should_retry(&self, transient: bool) -> bool {
-        match self.strategy {
-            RetryStrategy::All => true,
-            RetryStrategy::None => false,
-            RetryStrategy::Partial => transient,
-        }
-    }
-
     pub fn delay_ms(&self, attempt: usize, retry_after_ms: Option<u64>) -> u64 {
         let requested = if self.exponential_backoff {
             let shift = attempt.saturating_sub(1).min(63) as u32;
