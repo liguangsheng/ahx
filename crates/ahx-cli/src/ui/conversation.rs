@@ -489,7 +489,8 @@ fn expanded_tool_text(
 
 fn tool_result_preview(message: &UiLine, source: &str, is_error: bool) -> Text<'static> {
     let tool = message.label.split_whitespace().next().unwrap_or_default();
-    if tool == "read" && !is_error {
+    // todo 的计划已经在面板里。
+    if matches!(tool, "read" | "todo") && !is_error {
         return Text::default();
     }
     if tool == "write"

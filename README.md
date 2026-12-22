@@ -17,7 +17,7 @@ cargo run --release -- \
 cargo run -- --base-url http://127.0.0.1:8000/v1 --model local-model
 ```
 
-工作区文件插件提供 `ls`、`read`、`grep`、`find`、`write`、`edit`，`plugins/ahx-shell` 提供 `bash`。默认工具与 Pi 相同：`read`、`bash`、`edit`、`write`。启用其余工具、或去掉默认工具时，用工具选择：
+工作区文件插件提供 `ls`、`read`、`grep`、`find`、`write`、`edit`，`plugins/ahx-shell` 提供 `bash`，`plugins/ahx-todo` 提供 `todo`（见[任务计划](#任务计划)）。默认工具与 Pi 相同：`read`、`bash`、`edit`、`write`。启用其余工具、或去掉默认工具时，用工具选择：
 
 ```sh
 ahx --tools '+grep,+find'  # 在默认选择上加入 grep 和 find
@@ -39,7 +39,7 @@ ahx --no-tools --tools +read  # 默认选择变为空，--tools 照常生效
 - `--exclude-tools` 没有增删语义，带 `+` / `-` 前缀的条目直接报错。
 - 求值顺序：默认选择（`defaultTools` 或内置默认）→ `--tools` → `--exclude-tools`。`--no-tools` 只清空默认选择，之后的 `--tools` 仍生效。
 - 每个工具是否可用只由最终工具选择决定。未选择的工具不会声明给模型；即使模型直接调用，也按未知工具拒绝。
-- 顺序同 Pi：白名单里的确切名字按给出的顺序排在前，随后是模式命中的工具（按 Pi 注册顺序 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls`）；`+名字` 追加到末尾，`-名字` 就地删除。
+- 顺序同 Pi：白名单里的确切名字按给出的顺序排在前，随后是模式命中的工具（按 Pi 注册顺序 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls`，插件工具在后）；`+名字` 追加到末尾，`-名字` 就地删除。
 - 旧设置键 `allowWrite` 与环境变量 `AHX_ALLOW_WRITE` 会启动时报错，并提示改用 `defaultTools` 或 `--tools`。
 - 未知的确切名字在启动时报错并指出名字，`--tools`、`--exclude-tools`、`defaultTools` 都检查；Pi 是静默忽略。模式不匹配任何工具不算错。
 - 不提供 Pi 的 `--no-builtin-tools` 和短参数 `-xt`、`-nt`。
@@ -283,7 +283,7 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 
 界面使用 `ratatui` + `ratatui-textarea`，深色风格，不依赖 Nerd Font。顶部不设标题栏；会话流占主要区域，输入框固定在底部，补全菜单出现在输入框下方。
 
-- **会话流**：用户与助手消息都按 Markdown 渲染，不显示重复的 `YOU` / `AHX` 前缀；消息与工具块之间留一行间隔。左侧色条区分用户、助手、thinking、工具和错误。thinking 默认可见并以斜体显示，`Ctrl-T` 隐藏时保留 `Thinking...` 占位。工具调用显示名称、关键参数、状态和耗时；结果按工具类型提供紧凑预览（read 默认折叠结果、write 展示最多 10 行内容、bash 显示末尾 5 行、grep/find/ls 显示前 15/20 行、edit 显示 diff 预览），`Ctrl-O` 展开或收起调用参数与完整结果。工具进度随事件更新。
+- **会话流**：用户与助手消息都按 Markdown 渲染，不显示重复的 `YOU` / `AHX` 前缀；消息与工具块之间留一行间隔。左侧色条区分用户、助手、thinking、工具和错误。thinking 默认可见并以斜体显示，`Ctrl-T` 隐藏时保留 `Thinking...` 占位。工具调用显示名称、关键参数、状态和耗时；结果按工具类型提供紧凑预览（read 和 todo 默认折叠结果、write 展示最多 10 行内容、bash 显示末尾 5 行、grep/find/ls 显示前 15/20 行、edit 显示 diff 预览），`Ctrl-O` 展开或收起调用参数与完整结果。工具进度随事件更新。
 - **输入框与状态**：输入框上边框左侧显示运行 spinner 和耗时（留两个空格；小于一分钟精确到 0.1 秒，之后按 d/h/m/s）；下方状态栏左对齐显示工作区路径、上下文窗口用量、模型和 thinking 档位，以及插件的标签；插件面板显示在输入框上方，最多占三分之一屏；每轮结束后在会话流中追加一条状态记录，包含结局、本地结束时间、持续时间、token 用量和轮数。状态记录只用于界面展示，不进入模型请求上下文。`↑` / `↓` 浏览输入历史并恢复草稿。以 `!` 开头的输入直接在当前 shell 执行，`!!` 执行但不进上下文；执行期间按 Esc 取消。忙时 Enter 排队为 steering，Tab 或 Alt+Enter 排队为 follow-up，空闲时 Tab 用于补全。队列显示在输入框上方，Alt+Up 取回排队文本；Esc 取消当前运行并把未送达文本放回输入框。忙时 `!` 命令仍等本轮结束后再写入日志。
 
 启动页显示 logo、工作区路径和生效的提示词来源。输入 `/` 弹出命令补全菜单，`F1` 打开快捷键表；插件列表用 `/plugins` 查看。
@@ -335,6 +335,22 @@ cargo run --release -- --no-motion
 切换保留已提交的会话历史，下一轮请求起使用新模型；请求进行中不能切换。端点只取 `settings.json` 中该模型的配置：`--provider`、`--base-url`、`--api-key`、`--api-key-env` 及对应环境变量只作用于启动模型，避免把密钥发往别的 provider。`--temperature`、`--max-tool-rounds`、`--timeout-seconds` 是会话级调优，切换后仍优先于 settings。不可用的模型只列出，不能切换；配置了 `apiKeyEnv` 而环境变量不存在时，切换后会提示。
 
 
+### 任务计划
+
+`todo` 让模型把较长的工作拆成分阶段的计划，行为照 Pi 的扩展 `@pi9/todo`。默认不启用，在设置里加上：
+
+```json
+{
+  "defaultTools": ["+todo"]
+}
+```
+
+- 计划显示在输入框上方：每个阶段一行，当前阶段展开正在做的事和未完成的任务。全部结束后保留 5 秒。
+- 计划随每次工具结果存进会话，`/tree` 切换分支、续接和分叉后显示对应的那一份。
+- 模型连续 8 次请求没有更新计划，或 4 次以上且输出已满 16000 token 时，提醒它一次，每轮最多 5 次。压缩后的第一次请求会补发完整计划。
+- 提醒和补发的计划以隐藏的 `custom_message` 写进会话，界面不显示，但仍占上下文。`@pi9/todo` 只拼进当次请求，不留记录。
+- 对照样本由 `node scripts/pi_todo_fixtures.mjs <@pi9/todo 目录> <Pi 的 node_modules 目录>` 生成；测试本身不依赖本机安装 Pi。
+
 ## 无界面运行
 
 无界面模式沿用同一套配置、工具和 Agent 组装，不进入终端会话，也不依赖 TUI。
@@ -383,6 +399,7 @@ crates/ahx-openai     OpenAI Chat Completions 兼容适配器，支持 JSON/SSE
 crates/ahx-cli        命令行入口与 fullscreen ratatui 前端
 plugins/ahx-workspace 工作区文件插件
 plugins/ahx-shell      bash 工具
+plugins/ahx-todo       todo 工具：分阶段的任务计划
 ```
 
 工作区路径仅作为相对路径的解析基准；文件工具使用普通文件系统，绝对路径和 `~/` 路径也可用。它不构成访问隔离边界。

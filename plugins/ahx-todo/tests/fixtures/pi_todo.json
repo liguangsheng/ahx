@@ -1,0 +1,2407 @@
+{
+ "source": "@pi9/todo 0.4.0",
+ "definition": {
+  "name": "todo",
+  "description": "Maintain a phased task plan for complex work with 3+ distinct steps.\nActions:\n  set(phases): Replace the entire plan; all tasks start `pending`.\n  add(phases): Add described tasks; preserve existing tasks and statuses.\n  transition(transitions, workingOn?): Set statuses and current work by exact phase and task names.\n  view(): Return the full plan with task descriptions.",
+  "promptSnippet": "Track multi-step work in a phased task plan",
+  "promptGuidelines": [
+   "When creating a todo plan, prefer a few broad phases with many concrete tasks; use smaller phases only for meaningful execution boundaries.",
+   "Transition the todo plan immediately as work starts, finishes and is verified, or is abandoned; never defer status transitions to the end.",
+   "Confine `in_progress` todo tasks to a single phase, and include an accurate `workingOn` summary in every transition that leaves any task `in_progress`.",
+   "As work evolves, mark stale todo tasks `cancelled` and use todo `add` for newly discovered tasks instead of expanding the scope of existing tasks"
+  ],
+  "parameters": {
+   "type": "object",
+   "required": [
+    "action"
+   ],
+   "properties": {
+    "action": {
+     "enum": [
+      "set",
+      "add",
+      "transition",
+      "view"
+     ],
+     "type": "string"
+    },
+    "phases": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "name",
+       "tasks"
+      ],
+      "properties": {
+       "name": {
+        "type": "string",
+        "description": "Unique phase name; 1–2 words."
+       },
+       "tasks": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "required": [
+          "name",
+          "description"
+         ],
+         "properties": {
+          "name": {
+           "type": "string",
+           "description": "Unique task name; ~5–10 words describing what, not how."
+          },
+          "description": {
+           "type": "string",
+           "description": "1–3 sentences expanding on the name with relevant context, constraints, or expected outcome."
+          }
+         },
+         "additionalProperties": false
+        },
+        "minItems": 1
+       }
+      },
+      "additionalProperties": false
+     },
+     "minItems": 1
+    },
+    "transitions": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "phase",
+       "task",
+       "status"
+      ],
+      "properties": {
+       "phase": {
+        "type": "string"
+       },
+       "task": {
+        "type": "string"
+       },
+       "status": {
+        "enum": [
+         "pending",
+         "in_progress",
+         "completed",
+         "cancelled"
+        ],
+        "type": "string",
+        "description": "Status to assign to the task."
+       }
+      },
+      "additionalProperties": false
+     },
+     "minItems": 1
+    },
+    "workingOn": {
+     "type": "string",
+     "description": "Concise summary of the current work."
+    }
+   },
+   "additionalProperties": false
+  }
+ },
+ "calls": {
+  "lifecycle": [
+   {
+    "input": {
+     "action": "view"
+    },
+    "text": "No todo tasks.",
+    "details": {
+     "action": "view",
+     "state": {
+      "phases": []
+     },
+     "changedTasks": []
+    }
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "Build",
+       "tasks": [
+        {
+         "name": "Write state",
+         "description": "Write state in detail"
+        },
+        {
+         "name": "Write tool",
+         "description": "Write tool in detail"
+        },
+        {
+         "name": "Wire host",
+         "description": "Wire host in detail"
+        }
+       ]
+      },
+      {
+       "name": "文档",
+       "tasks": [
+        {
+         "name": "更新 README",
+         "description": "更新 README in detail"
+        }
+       ]
+      }
+     ]
+    },
+    "text": "Todo: 4 pending\nBuild:\n  ○ Write state\n  ○ Write tool\n  ○ Wire host\n文档:\n  ○ 更新 README",
+    "details": {
+     "action": "set",
+     "state": {
+      "phases": [
+       {
+        "name": "Build",
+        "tasks": [
+         {
+          "name": "Write state",
+          "description": "Write state in detail",
+          "status": "pending"
+         },
+         {
+          "name": "Write tool",
+          "description": "Write tool in detail",
+          "status": "pending"
+         },
+         {
+          "name": "Wire host",
+          "description": "Wire host in detail",
+          "status": "pending"
+         }
+        ]
+       },
+       {
+        "name": "文档",
+        "tasks": [
+         {
+          "name": "更新 README",
+          "description": "更新 README in detail",
+          "status": "pending"
+         }
+        ]
+       }
+      ]
+     },
+     "changedTasks": [
+      {
+       "phase": "Build",
+       "task": "Write state"
+      },
+      {
+       "phase": "Build",
+       "task": "Write tool"
+      },
+      {
+       "phase": "Build",
+       "task": "Wire host"
+      },
+      {
+       "phase": "文档",
+       "task": "更新 README"
+      }
+     ]
+    }
+   },
+   {
+    "input": {
+     "action": "view"
+    },
+    "text": "Todo: 4 pending\nBuild:\n  ○ Write state — Write state in detail\n  ○ Write tool — Write tool in detail\n  ○ Wire host — Wire host in detail\n文档:\n  ○ 更新 README — 更新 README in detail",
+    "details": {
+     "action": "view",
+     "state": {
+      "phases": [
+       {
+        "name": "Build",
+        "tasks": [
+         {
+          "name": "Write state",
+          "description": "Write state in detail",
+          "status": "pending"
+         },
+         {
+          "name": "Write tool",
+          "description": "Write tool in detail",
+          "status": "pending"
+         },
+         {
+          "name": "Wire host",
+          "description": "Wire host in detail",
+          "status": "pending"
+         }
+        ]
+       },
+       {
+        "name": "文档",
+        "tasks": [
+         {
+          "name": "更新 README",
+          "description": "更新 README in detail",
+          "status": "pending"
+         }
+        ]
+       }
+      ]
+     },
+     "changedTasks": []
+    }
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Write state",
+       "status": "in_progress"
+      }
+     ],
+     "workingOn": "Writing the state module"
+    },
+    "text": "Todo: 1 active · 3 pending\nWorking on: Writing the state module\nBuild:\n  ○ Write state\n  ○ Write tool\n  ○ Wire host\n文档:\n  ○ 更新 README",
+    "details": {
+     "action": "transition",
+     "state": {
+      "phases": [
+       {
+        "name": "Build",
+        "tasks": [
+         {
+          "name": "Write state",
+          "description": "Write state in detail",
+          "status": "in_progress"
+         },
+         {
+          "name": "Write tool",
+          "description": "Write tool in detail",
+          "status": "pending"
+         },
+         {
+          "name": "Wire host",
+          "description": "Wire host in detail",
+          "status": "pending"
+         }
+        ]
+       },
+       {
+        "name": "文档",
+        "tasks": [
+         {
+          "name": "更新 README",
+          "description": "更新 README in detail",
+          "status": "pending"
+         }
+        ]
+       }
+      ],
+      "workingOn": "Writing the state module"
+     },
+     "changedTasks": [
+      {
+       "phase": "Build",
+       "task": "Write state"
+      }
+     ]
+    }
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Write state",
+       "status": "completed"
+      },
+      {
+       "phase": "Build",
+       "task": "Write tool",
+       "status": "in_progress"
+      }
+     ],
+     "workingOn": "Writing the tool"
+    },
+    "text": "Todo: 1 active · 2 pending · 1 completed\nWorking on: Writing the tool\nBuild:\n  ✓ Write state\n  ○ Write tool\n  ○ Wire host\n文档:\n  ○ 更新 README",
+    "details": {
+     "action": "transition",
+     "state": {
+      "phases": [
+       {
+        "name": "Build",
+        "tasks": [
+         {
+          "name": "Write state",
+          "description": "Write state in detail",
+          "status": "completed"
+         },
+         {
+          "name": "Write tool",
+          "description": "Write tool in detail",
+          "status": "in_progress"
+         },
+         {
+          "name": "Wire host",
+          "description": "Wire host in detail",
+          "status": "pending"
+         }
+        ]
+       },
+       {
+        "name": "文档",
+        "tasks": [
+         {
+          "name": "更新 README",
+          "description": "更新 README in detail",
+          "status": "pending"
+         }
+        ]
+       }
+      ],
+      "workingOn": "Writing the tool"
+     },
+     "changedTasks": [
+      {
+       "phase": "Build",
+       "task": "Write state"
+      },
+      {
+       "phase": "Build",
+       "task": "Write tool"
+      }
+     ]
+    }
+   },
+   {
+    "input": {
+     "action": "add",
+     "phases": [
+      {
+       "name": "Build",
+       "tasks": [
+        {
+         "name": "Fix lint",
+         "description": "Fix lint in detail"
+        }
+       ]
+      },
+      {
+       "name": "Release",
+       "tasks": [
+        {
+         "name": "Tag version",
+         "description": "Tag version in detail"
+        }
+       ]
+      }
+     ]
+    },
+    "text": "Todo: 1 active · 4 pending · 1 completed\nWorking on: Writing the tool\nBuild:\n  ✓ Write state\n  ○ Write tool\n  ○ Wire host\n  ○ Fix lint\n文档:\n  ○ 更新 README\nRelease:\n  ○ Tag version",
+    "details": {
+     "action": "add",
+     "state": {
+      "phases": [
+       {
+        "name": "Build",
+        "tasks": [
+         {
+          "name": "Write state",
+          "description": "Write state in detail",
+          "status": "completed"
+         },
+         {
+          "name": "Write tool",
+          "description": "Write tool in detail",
+          "status": "in_progress"
+         },
+         {
+          "name": "Wire host",
+          "description": "Wire host in detail",
+          "status": "pending"
+         },
+         {
+          "name": "Fix lint",
+          "description": "Fix lint in detail",
+          "status": "pending"
+         }
+        ]
+       },
+       {
+        "name": "文档",
+        "tasks": [
+         {
+          "name": "更新 README",
+          "description": "更新 README in detail",
+          "status": "pending"
+         }
+        ]
+       },
+       {
+        "name": "Release",
+        "tasks": [
+         {
+          "name": "Tag version",
+          "description": "Tag version in detail",
+          "status": "pending"
+         }
+        ]
+       }
+      ],
+      "workingOn": "Writing the tool"
+     },
+     "changedTasks": [
+      {
+       "phase": "Build",
+       "task": "Fix lint"
+      },
+      {
+       "phase": "Release",
+       "task": "Tag version"
+      }
+     ]
+    }
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Write tool",
+       "status": "completed"
+      },
+      {
+       "phase": "Build",
+       "task": "Wire host",
+       "status": "cancelled"
+      }
+     ]
+    },
+    "text": "Todo: 3 pending · 2 completed · 1 cancelled\nBuild:\n  ✓ Write state\n  ✓ Write tool\n  × Wire host\n  ○ Fix lint\n文档:\n  ○ 更新 README\nRelease:\n  ○ Tag version",
+    "details": {
+     "action": "transition",
+     "state": {
+      "phases": [
+       {
+        "name": "Build",
+        "tasks": [
+         {
+          "name": "Write state",
+          "description": "Write state in detail",
+          "status": "completed"
+         },
+         {
+          "name": "Write tool",
+          "description": "Write tool in detail",
+          "status": "completed"
+         },
+         {
+          "name": "Wire host",
+          "description": "Wire host in detail",
+          "status": "cancelled"
+         },
+         {
+          "name": "Fix lint",
+          "description": "Fix lint in detail",
+          "status": "pending"
+         }
+        ]
+       },
+       {
+        "name": "文档",
+        "tasks": [
+         {
+          "name": "更新 README",
+          "description": "更新 README in detail",
+          "status": "pending"
+         }
+        ]
+       },
+       {
+        "name": "Release",
+        "tasks": [
+         {
+          "name": "Tag version",
+          "description": "Tag version in detail",
+          "status": "pending"
+         }
+        ]
+       }
+      ]
+     },
+     "changedTasks": [
+      {
+       "phase": "Build",
+       "task": "Write tool"
+      },
+      {
+       "phase": "Build",
+       "task": "Wire host"
+      }
+     ]
+    }
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Fix lint",
+       "status": "cancelled"
+      },
+      {
+       "phase": "文档",
+       "task": "更新 README",
+       "status": "in_progress"
+      }
+     ],
+     "workingOn": "改写文档"
+    },
+    "text": "Todo: 1 active · 1 pending · 2 completed · 2 cancelled\nWorking on: 改写文档\nBuild:\n  ✓ Write state\n  ✓ Write tool\n  × Wire host\n  × Fix lint\n文档:\n  ○ 更新 README\nRelease:\n  ○ Tag version",
+    "details": {
+     "action": "transition",
+     "state": {
+      "phases": [
+       {
+        "name": "Build",
+        "tasks": [
+         {
+          "name": "Write state",
+          "description": "Write state in detail",
+          "status": "completed"
+         },
+         {
+          "name": "Write tool",
+          "description": "Write tool in detail",
+          "status": "completed"
+         },
+         {
+          "name": "Wire host",
+          "description": "Wire host in detail",
+          "status": "cancelled"
+         },
+         {
+          "name": "Fix lint",
+          "description": "Fix lint in detail",
+          "status": "cancelled"
+         }
+        ]
+       },
+       {
+        "name": "文档",
+        "tasks": [
+         {
+          "name": "更新 README",
+          "description": "更新 README in detail",
+          "status": "in_progress"
+         }
+        ]
+       },
+       {
+        "name": "Release",
+        "tasks": [
+         {
+          "name": "Tag version",
+          "description": "Tag version in detail",
+          "status": "pending"
+         }
+        ]
+       }
+      ],
+      "workingOn": "改写文档"
+     },
+     "changedTasks": [
+      {
+       "phase": "Build",
+       "task": "Fix lint"
+      },
+      {
+       "phase": "文档",
+       "task": "更新 README"
+      }
+     ]
+    }
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "文档",
+       "task": "更新 README",
+       "status": "completed"
+      },
+      {
+       "phase": "Release",
+       "task": "Tag version",
+       "status": "completed"
+      }
+     ]
+    },
+    "text": "Todo: 4 completed · 2 cancelled\nBuild:\n  ✓ Write state\n  ✓ Write tool\n  × Wire host\n  × Fix lint\n文档:\n  ✓ 更新 README\nRelease:\n  ✓ Tag version",
+    "details": {
+     "action": "transition",
+     "state": {
+      "phases": [
+       {
+        "name": "Build",
+        "tasks": [
+         {
+          "name": "Write state",
+          "description": "Write state in detail",
+          "status": "completed"
+         },
+         {
+          "name": "Write tool",
+          "description": "Write tool in detail",
+          "status": "completed"
+         },
+         {
+          "name": "Wire host",
+          "description": "Wire host in detail",
+          "status": "cancelled"
+         },
+         {
+          "name": "Fix lint",
+          "description": "Fix lint in detail",
+          "status": "cancelled"
+         }
+        ]
+       },
+       {
+        "name": "文档",
+        "tasks": [
+         {
+          "name": "更新 README",
+          "description": "更新 README in detail",
+          "status": "completed"
+         }
+        ]
+       },
+       {
+        "name": "Release",
+        "tasks": [
+         {
+          "name": "Tag version",
+          "description": "Tag version in detail",
+          "status": "completed"
+         }
+        ]
+       }
+      ]
+     },
+     "changedTasks": [
+      {
+       "phase": "文档",
+       "task": "更新 README"
+      },
+      {
+       "phase": "Release",
+       "task": "Tag version"
+      }
+     ]
+    }
+   },
+   {
+    "input": {
+     "action": "view"
+    },
+    "text": "Todo: 4 completed · 2 cancelled\nBuild:\n  ✓ Write state — Write state in detail\n  ✓ Write tool — Write tool in detail\n  × Wire host — Wire host in detail\n  × Fix lint — Fix lint in detail\n文档:\n  ✓ 更新 README — 更新 README in detail\nRelease:\n  ✓ Tag version — Tag version in detail",
+    "details": {
+     "action": "view",
+     "state": {
+      "phases": [
+       {
+        "name": "Build",
+        "tasks": [
+         {
+          "name": "Write state",
+          "description": "Write state in detail",
+          "status": "completed"
+         },
+         {
+          "name": "Write tool",
+          "description": "Write tool in detail",
+          "status": "completed"
+         },
+         {
+          "name": "Wire host",
+          "description": "Wire host in detail",
+          "status": "cancelled"
+         },
+         {
+          "name": "Fix lint",
+          "description": "Fix lint in detail",
+          "status": "cancelled"
+         }
+        ]
+       },
+       {
+        "name": "文档",
+        "tasks": [
+         {
+          "name": "更新 README",
+          "description": "更新 README in detail",
+          "status": "completed"
+         }
+        ]
+       },
+       {
+        "name": "Release",
+        "tasks": [
+         {
+          "name": "Tag version",
+          "description": "Tag version in detail",
+          "status": "completed"
+         }
+        ]
+       }
+      ]
+     },
+     "changedTasks": []
+    }
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "Next",
+       "tasks": [
+        {
+         "name": "Start over",
+         "description": "Start over in detail"
+        }
+       ]
+      }
+     ]
+    },
+    "text": "Todo: 1 pending\nNext:\n  ○ Start over",
+    "details": {
+     "action": "set",
+     "state": {
+      "phases": [
+       {
+        "name": "Next",
+        "tasks": [
+         {
+          "name": "Start over",
+          "description": "Start over in detail",
+          "status": "pending"
+         }
+        ]
+       }
+      ]
+     },
+     "changedTasks": [
+      {
+       "phase": "Next",
+       "task": "Start over"
+      }
+     ]
+    }
+   }
+  ],
+  "rejected_transitions": [
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Write state",
+       "status": "in_progress"
+      }
+     ],
+     "workingOn": "x"
+    },
+    "error": "Phase not found: Build. The todo plan is empty."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "Build",
+       "tasks": [
+        {
+         "name": "Write state",
+         "description": "Write state in detail"
+        },
+        {
+         "name": "Write tool",
+         "description": "Write tool in detail"
+        },
+        {
+         "name": "Wire host",
+         "description": "Wire host in detail"
+        }
+       ]
+      },
+      {
+       "name": "文档",
+       "tasks": [
+        {
+         "name": "更新 README",
+         "description": "更新 README in detail"
+        }
+       ]
+      }
+     ]
+    },
+    "text": "Todo: 4 pending\nBuild:\n  ○ Write state\n  ○ Write tool\n  ○ Wire host\n文档:\n  ○ 更新 README",
+    "details": {
+     "action": "set",
+     "state": {
+      "phases": [
+       {
+        "name": "Build",
+        "tasks": [
+         {
+          "name": "Write state",
+          "description": "Write state in detail",
+          "status": "pending"
+         },
+         {
+          "name": "Write tool",
+          "description": "Write tool in detail",
+          "status": "pending"
+         },
+         {
+          "name": "Wire host",
+          "description": "Wire host in detail",
+          "status": "pending"
+         }
+        ]
+       },
+       {
+        "name": "文档",
+        "tasks": [
+         {
+          "name": "更新 README",
+          "description": "更新 README in detail",
+          "status": "pending"
+         }
+        ]
+       }
+      ]
+     },
+     "changedTasks": [
+      {
+       "phase": "Build",
+       "task": "Write state"
+      },
+      {
+       "phase": "Build",
+       "task": "Write tool"
+      },
+      {
+       "phase": "Build",
+       "task": "Wire host"
+      },
+      {
+       "phase": "文档",
+       "task": "更新 README"
+      }
+     ]
+    }
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Write state",
+       "status": "in_progress"
+      }
+     ]
+    },
+    "error": "transition requires workingOn when tasks remain in_progress."
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Nope",
+       "task": "Write state",
+       "status": "in_progress"
+      }
+     ],
+     "workingOn": "x"
+    },
+    "error": "Phase not found: Nope.\n\nCurrent phases:\n- Build\n- 文档"
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Nope",
+       "status": "in_progress"
+      }
+     ],
+     "workingOn": "x"
+    },
+    "error": "Task not found: Build / Nope.\n\nCurrent tasks in Build:\n- Write state\n- Write tool\n- Wire host"
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Write state",
+       "status": "in_progress"
+      },
+      {
+       "phase": "Build",
+       "task": "Write state",
+       "status": "completed"
+      }
+     ],
+     "workingOn": "x"
+    },
+    "error": "Task may only be transitioned once per call: Build / Write state."
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Write state",
+       "status": "in_progress"
+      },
+      {
+       "phase": "文档",
+       "task": "更新 README",
+       "status": "in_progress"
+      }
+     ],
+     "workingOn": "x"
+    },
+    "error": "Invalid todo state: in_progress tasks span conflicting phases: Build and 文档."
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [],
+     "workingOn": "x"
+    },
+    "error": "transition requires at least one status change."
+   },
+   {
+    "input": {
+     "action": "transition",
+     "workingOn": "x"
+    },
+    "error": "transitions must be an array."
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Write state",
+       "status": "done"
+      }
+     ]
+    },
+    "error": "transitions[0].status must be one of: pending, in_progress, completed, cancelled."
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Write state"
+      }
+     ]
+    },
+    "error": "transitions[0].status must be one of: pending, in_progress, completed, cancelled."
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Write state",
+       "status": "pending",
+       "note": "x"
+      }
+     ]
+    },
+    "error": "transitions[0] does not accept field: note."
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Write state",
+       "status": "in_progress"
+      }
+     ],
+     "workingOn": " padded "
+    },
+    "error": "transition workingOn must not have leading or trailing whitespace."
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Write state",
+       "status": "in_progress"
+      }
+     ],
+     "workingOn": ""
+    },
+    "error": "transition workingOn must be a non-empty string."
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Write state",
+       "status": "pending"
+      }
+     ],
+     "workingOn": null
+    },
+    "error": "transition workingOn must be a non-empty string."
+   },
+   {
+    "input": {
+     "action": "transition",
+     "transitions": [
+      {
+       "phase": "Build",
+       "task": "Write state",
+       "status": "pending"
+      }
+     ],
+     "phases": []
+    },
+    "error": "transition does not accept field: phases."
+   },
+   {
+    "input": {
+     "action": "view"
+    },
+    "text": "Todo: 4 pending\nBuild:\n  ○ Write state — Write state in detail\n  ○ Write tool — Write tool in detail\n  ○ Wire host — Wire host in detail\n文档:\n  ○ 更新 README — 更新 README in detail",
+    "details": {
+     "action": "view",
+     "state": {
+      "phases": [
+       {
+        "name": "Build",
+        "tasks": [
+         {
+          "name": "Write state",
+          "description": "Write state in detail",
+          "status": "pending"
+         },
+         {
+          "name": "Write tool",
+          "description": "Write tool in detail",
+          "status": "pending"
+         },
+         {
+          "name": "Wire host",
+          "description": "Wire host in detail",
+          "status": "pending"
+         }
+        ]
+       },
+       {
+        "name": "文档",
+        "tasks": [
+         {
+          "name": "更新 README",
+          "description": "更新 README in detail",
+          "status": "pending"
+         }
+        ]
+       }
+      ]
+     },
+     "changedTasks": []
+    }
+   }
+  ],
+  "rejected_plans": [
+   {
+    "input": {},
+    "error": "Todo action must be one of: set, add, transition, view."
+   },
+   {
+    "input": {
+     "action": "remove"
+    },
+    "error": "Todo action must be one of: set, add, transition, view."
+   },
+   {
+    "input": {
+     "action": "set"
+    },
+    "error": "phases must be an array."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": []
+    },
+    "error": "phases must contain at least one phase."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": {}
+    },
+    "error": "phases must be an array."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      "x"
+     ]
+    },
+    "error": "phases[0] must be an object."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "A"
+      }
+     ]
+    },
+    "error": "phases[0].tasks must be an array."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "A",
+       "tasks": []
+      }
+     ]
+    },
+    "error": "phases[0].tasks must contain at least one task."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "A",
+       "tasks": [
+        1
+       ]
+      }
+     ]
+    },
+    "error": "phases[0].tasks[0] must be an object."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "A",
+       "tasks": [
+        {
+         "name": "one"
+        }
+       ]
+      }
+     ]
+    },
+    "error": "phases[0].tasks[0].description must be a non-empty string."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "",
+       "tasks": [
+        {
+         "name": "one",
+         "description": "one in detail"
+        }
+       ]
+      }
+     ]
+    },
+    "error": "phases[0].name must be a non-empty string."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": " A",
+       "tasks": [
+        {
+         "name": "one",
+         "description": "one in detail"
+        }
+       ]
+      }
+     ]
+    },
+    "error": "phases[0].name must not have leading or trailing whitespace."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "A",
+       "tasks": [
+        {
+         "name": " one",
+         "description": " one in detail"
+        }
+       ]
+      }
+     ]
+    },
+    "error": "phases[0].tasks[0].name must not have leading or trailing whitespace."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "A",
+       "tasks": [
+        {
+         "name": "one",
+         "description": "one in detail",
+         "status": "pending"
+        }
+       ]
+      }
+     ]
+    },
+    "error": "phases[0].tasks[0] does not accept field: status."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "A",
+       "tasks": [
+        {
+         "name": "one",
+         "description": "one in detail"
+        }
+       ],
+       "note": "x"
+      }
+     ]
+    },
+    "error": "phases[0] does not accept field: note."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "A",
+       "tasks": [
+        {
+         "name": "one",
+         "description": "one in detail"
+        }
+       ]
+      }
+     ],
+     "workingOn": "x"
+    },
+    "error": "set does not accept field: workingOn."
+   },
+   {
+    "input": {
+     "action": "view",
+     "phases": []
+    },
+    "error": "view does not accept field: phases."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "A",
+       "tasks": [
+        {
+         "name": "one",
+         "description": "one in detail"
+        },
+        {
+         "name": "one",
+         "description": "one in detail"
+        }
+       ]
+      }
+     ]
+    },
+    "error": "Duplicate task name in phase A: one."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "A",
+       "tasks": [
+        {
+         "name": "one",
+         "description": "one in detail"
+        }
+       ]
+      },
+      {
+       "name": "A",
+       "tasks": [
+        {
+         "name": "two",
+         "description": "two in detail"
+        }
+       ]
+      }
+     ]
+    },
+    "error": "Duplicate phase name: A."
+   },
+   {
+    "input": {
+     "action": "set",
+     "phases": [
+      {
+       "name": "A",
+       "tasks": [
+        {
+         "name": "one",
+         "description": "one in detail"
+        }
+       ]
+      },
+      {
+       "name": "B",
+       "tasks": [
+        {
+         "name": "one",
+         "description": "one in detail"
+        }
+       ]
+      }
+     ]
+    },
+    "text": "Todo: 2 pending\nA:\n  ○ one\nB:\n  ○ one",
+    "details": {
+     "action": "set",
+     "state": {
+      "phases": [
+       {
+        "name": "A",
+        "tasks": [
+         {
+          "name": "one",
+          "description": "one in detail",
+          "status": "pending"
+         }
+        ]
+       },
+       {
+        "name": "B",
+        "tasks": [
+         {
+          "name": "one",
+          "description": "one in detail",
+          "status": "pending"
+         }
+        ]
+       }
+      ]
+     },
+     "changedTasks": [
+      {
+       "phase": "A",
+       "task": "one"
+      },
+      {
+       "phase": "B",
+       "task": "one"
+      }
+     ]
+    }
+   },
+   {
+    "input": {
+     "action": "add",
+     "phases": [
+      {
+       "name": "A",
+       "tasks": [
+        {
+         "name": "one",
+         "description": "one in detail"
+        }
+       ]
+      }
+     ]
+    },
+    "error": "Duplicate task name in phase A: one."
+   },
+   {
+    "input": {
+     "action": "add",
+     "phases": [
+      {
+       "name": "A",
+       "tasks": [
+        {
+         "name": "two",
+         "description": "two in detail"
+        }
+       ]
+      },
+      {
+       "name": "A",
+       "tasks": [
+        {
+         "name": "three",
+         "description": "three in detail"
+        }
+       ]
+      }
+     ]
+    },
+    "error": "Duplicate phase name: A."
+   },
+   {
+    "input": {
+     "action": "add",
+     "phases": [
+      {
+       "name": "C",
+       "tasks": [
+        {
+         "name": "one",
+         "description": "one in detail"
+        }
+       ]
+      }
+     ]
+    },
+    "text": "Todo: 3 pending\nA:\n  ○ one\nB:\n  ○ one\nC:\n  ○ one",
+    "details": {
+     "action": "add",
+     "state": {
+      "phases": [
+       {
+        "name": "A",
+        "tasks": [
+         {
+          "name": "one",
+          "description": "one in detail",
+          "status": "pending"
+         }
+        ]
+       },
+       {
+        "name": "B",
+        "tasks": [
+         {
+          "name": "one",
+          "description": "one in detail",
+          "status": "pending"
+         }
+        ]
+       },
+       {
+        "name": "C",
+        "tasks": [
+         {
+          "name": "one",
+          "description": "one in detail",
+          "status": "pending"
+         }
+        ]
+       }
+      ]
+     },
+     "changedTasks": [
+      {
+       "phase": "C",
+       "task": "one"
+      }
+     ]
+    }
+   }
+  ]
+ },
+ "reminders": {
+  "no_plan": [
+   [
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    }
+   ]
+  ],
+  "by_turns_and_capped_per_run": [
+   [
+    {
+     "output": 100,
+     "calls": [
+      {
+       "action": "set",
+       "phases": [
+        {
+         "name": "Build",
+         "tasks": [
+          {
+           "name": "Write state",
+           "description": "Write state in detail"
+          },
+          {
+           "name": "Write tool",
+           "description": "Write tool in detail"
+          },
+          {
+           "name": "Wire host",
+           "description": "Wire host in detail"
+          }
+         ]
+        },
+        {
+         "name": "文档",
+         "tasks": [
+          {
+           "name": "更新 README",
+           "description": "更新 README in detail"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "action": "transition",
+       "transitions": [
+        {
+         "phase": "Build",
+         "task": "Write state",
+         "status": "in_progress"
+        }
+       ],
+       "workingOn": "Writing the state module"
+      }
+     ],
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": "<system-reminder>\nActive phase: Build\nCurrent work: Writing the state module\nOpen tasks in this phase:\n- [in_progress] Write state: Write state in detail\n- [pending] Write tool: Write tool in detail\n- [pending] Wire host: Wire host in detail\nCounts: 1 in_progress, 3 pending, 0 completed, 0 cancelled.\nReview and update the todo if task status has changed.\nDo not mention this reminder to the user.\n</system-reminder>"
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": "<system-reminder>\nActive phase: Build\nCurrent work: Writing the state module\nOpen tasks in this phase:\n- [in_progress] Write state: Write state in detail\n- [pending] Write tool: Write tool in detail\n- [pending] Wire host: Wire host in detail\nCounts: 1 in_progress, 3 pending, 0 completed, 0 cancelled.\nReview and update the todo if task status has changed.\nDo not mention this reminder to the user.\n</system-reminder>"
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": "<system-reminder>\nActive phase: Build\nCurrent work: Writing the state module\nOpen tasks in this phase:\n- [in_progress] Write state: Write state in detail\n- [pending] Write tool: Write tool in detail\n- [pending] Wire host: Wire host in detail\nCounts: 1 in_progress, 3 pending, 0 completed, 0 cancelled.\nReview and update the todo if task status has changed.\nDo not mention this reminder to the user.\n</system-reminder>"
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": "<system-reminder>\nActive phase: Build\nCurrent work: Writing the state module\nOpen tasks in this phase:\n- [in_progress] Write state: Write state in detail\n- [pending] Write tool: Write tool in detail\n- [pending] Wire host: Wire host in detail\nCounts: 1 in_progress, 3 pending, 0 completed, 0 cancelled.\nReview and update the todo if task status has changed.\nDo not mention this reminder to the user.\n</system-reminder>"
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": "<system-reminder>\nActive phase: Build\nCurrent work: Writing the state module\nOpen tasks in this phase:\n- [in_progress] Write state: Write state in detail\n- [pending] Write tool: Write tool in detail\n- [pending] Wire host: Wire host in detail\nCounts: 1 in_progress, 3 pending, 0 completed, 0 cancelled.\nReview and update the todo if task status has changed.\nDo not mention this reminder to the user.\n</system-reminder>"
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    }
+   ],
+   [
+    {
+     "output": 100,
+     "reminder": "<system-reminder>\nActive phase: Build\nCurrent work: Writing the state module\nOpen tasks in this phase:\n- [in_progress] Write state: Write state in detail\n- [pending] Write tool: Write tool in detail\n- [pending] Wire host: Wire host in detail\nCounts: 1 in_progress, 3 pending, 0 completed, 0 cancelled.\nReview and update the todo if task status has changed.\nDo not mention this reminder to the user.\n</system-reminder>"
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": "<system-reminder>\nActive phase: Build\nCurrent work: Writing the state module\nOpen tasks in this phase:\n- [in_progress] Write state: Write state in detail\n- [pending] Write tool: Write tool in detail\n- [pending] Wire host: Wire host in detail\nCounts: 1 in_progress, 3 pending, 0 completed, 0 cancelled.\nReview and update the todo if task status has changed.\nDo not mention this reminder to the user.\n</system-reminder>"
+    },
+    {
+     "output": 100,
+     "reminder": null
+    }
+   ]
+  ],
+  "by_output": [
+   [
+    {
+     "output": 100,
+     "calls": [
+      {
+       "action": "set",
+       "phases": [
+        {
+         "name": "Build",
+         "tasks": [
+          {
+           "name": "Write state",
+           "description": "Write state in detail"
+          },
+          {
+           "name": "Write tool",
+           "description": "Write tool in detail"
+          },
+          {
+           "name": "Wire host",
+           "description": "Wire host in detail"
+          }
+         ]
+        },
+        {
+         "name": "文档",
+         "tasks": [
+          {
+           "name": "更新 README",
+           "description": "更新 README in detail"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "action": "transition",
+       "transitions": [
+        {
+         "phase": "Build",
+         "task": "Write state",
+         "status": "in_progress"
+        }
+       ],
+       "workingOn": "Writing the state module"
+      }
+     ],
+     "reminder": null
+    },
+    {
+     "output": 9000,
+     "reminder": null
+    },
+    {
+     "output": 9000,
+     "reminder": null
+    },
+    {
+     "output": 9000,
+     "reminder": null
+    },
+    {
+     "output": 4000,
+     "reminder": null
+    },
+    {
+     "output": 4000,
+     "reminder": "<system-reminder>\nActive phase: Build\nCurrent work: Writing the state module\nOpen tasks in this phase:\n- [in_progress] Write state: Write state in detail\n- [pending] Write tool: Write tool in detail\n- [pending] Wire host: Wire host in detail\nCounts: 1 in_progress, 3 pending, 0 completed, 0 cancelled.\nReview and update the todo if task status has changed.\nDo not mention this reminder to the user.\n</system-reminder>"
+    },
+    {
+     "output": 4000,
+     "reminder": null
+    },
+    {
+     "output": 4000,
+     "reminder": null
+    },
+    {
+     "output": 4000,
+     "reminder": null
+    },
+    {
+     "output": 4000,
+     "reminder": "<system-reminder>\nActive phase: Build\nCurrent work: Writing the state module\nOpen tasks in this phase:\n- [in_progress] Write state: Write state in detail\n- [pending] Write tool: Write tool in detail\n- [pending] Wire host: Wire host in detail\nCounts: 1 in_progress, 3 pending, 0 completed, 0 cancelled.\nReview and update the todo if task status has changed.\nDo not mention this reminder to the user.\n</system-reminder>"
+    },
+    {
+     "output": 4000,
+     "reminder": null
+    },
+    {
+     "output": 4000,
+     "reminder": null
+    },
+    {
+     "output": 4000,
+     "reminder": null
+    },
+    {
+     "output": 4000,
+     "reminder": "<system-reminder>\nActive phase: Build\nCurrent work: Writing the state module\nOpen tasks in this phase:\n- [in_progress] Write state: Write state in detail\n- [pending] Write tool: Write tool in detail\n- [pending] Wire host: Wire host in detail\nCounts: 1 in_progress, 3 pending, 0 completed, 0 cancelled.\nReview and update the todo if task status has changed.\nDo not mention this reminder to the user.\n</system-reminder>"
+    },
+    {
+     "output": 4000,
+     "reminder": null
+    },
+    {
+     "output": 4000,
+     "reminder": null
+    }
+   ]
+  ],
+  "interaction_resets": [
+   [
+    {
+     "output": 100,
+     "calls": [
+      {
+       "action": "set",
+       "phases": [
+        {
+         "name": "Build",
+         "tasks": [
+          {
+           "name": "Write state",
+           "description": "Write state in detail"
+          },
+          {
+           "name": "Write tool",
+           "description": "Write tool in detail"
+          },
+          {
+           "name": "Wire host",
+           "description": "Wire host in detail"
+          }
+         ]
+        },
+        {
+         "name": "文档",
+         "tasks": [
+          {
+           "name": "更新 README",
+           "description": "更新 README in detail"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "action": "transition",
+       "transitions": [
+        {
+         "phase": "Build",
+         "task": "Write state",
+         "status": "in_progress"
+        }
+       ],
+       "workingOn": "Writing the state module"
+      }
+     ],
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "calls": [
+      {
+       "action": "view"
+      }
+     ],
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": "<system-reminder>\nActive phase: Build\nCurrent work: Writing the state module\nOpen tasks in this phase:\n- [in_progress] Write state: Write state in detail\n- [pending] Write tool: Write tool in detail\n- [pending] Wire host: Wire host in detail\nCounts: 1 in_progress, 3 pending, 0 completed, 0 cancelled.\nReview and update the todo if task status has changed.\nDo not mention this reminder to the user.\n</system-reminder>"
+    }
+   ]
+  ],
+  "compaction_supplies_the_plan": [
+   [
+    {
+     "output": 100,
+     "calls": [
+      {
+       "action": "set",
+       "phases": [
+        {
+         "name": "Build",
+         "tasks": [
+          {
+           "name": "Write state",
+           "description": "Write state in detail"
+          },
+          {
+           "name": "Write tool",
+           "description": "Write tool in detail"
+          },
+          {
+           "name": "Wire host",
+           "description": "Wire host in detail"
+          }
+         ]
+        },
+        {
+         "name": "文档",
+         "tasks": [
+          {
+           "name": "更新 README",
+           "description": "更新 README in detail"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "action": "transition",
+       "transitions": [
+        {
+         "phase": "Build",
+         "task": "Write state",
+         "status": "in_progress"
+        }
+       ],
+       "workingOn": "Writing the state module"
+      }
+     ],
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "compact": true,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": "<system-reminder source=\"todo-post-compaction\">\nTodo plan after compaction:\nCurrent work: Writing the state module\nBuild:\n  [in_progress] Write state: Write state in detail\n  [pending] Write tool: Write tool in detail\n  [pending] Wire host: Wire host in detail\n文档:\n  [pending] 更新 README: 更新 README in detail\nContinue using this plan and keep task statuses current.\nDo not mention this reminder to the user.\n</system-reminder>"
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": "<system-reminder>\nActive phase: Build\nCurrent work: Writing the state module\nOpen tasks in this phase:\n- [in_progress] Write state: Write state in detail\n- [pending] Write tool: Write tool in detail\n- [pending] Wire host: Wire host in detail\nCounts: 1 in_progress, 3 pending, 0 completed, 0 cancelled.\nReview and update the todo if task status has changed.\nDo not mention this reminder to the user.\n</system-reminder>"
+    }
+   ]
+  ],
+  "finished_plan": [
+   [
+    {
+     "output": 100,
+     "calls": [
+      {
+       "action": "set",
+       "phases": [
+        {
+         "name": "Build",
+         "tasks": [
+          {
+           "name": "Write state",
+           "description": "Write state in detail"
+          },
+          {
+           "name": "Write tool",
+           "description": "Write tool in detail"
+          },
+          {
+           "name": "Wire host",
+           "description": "Wire host in detail"
+          }
+         ]
+        },
+        {
+         "name": "文档",
+         "tasks": [
+          {
+           "name": "更新 README",
+           "description": "更新 README in detail"
+          }
+         ]
+        }
+       ]
+      },
+      {
+       "action": "transition",
+       "transitions": [
+        {
+         "phase": "Build",
+         "task": "Write state",
+         "status": "in_progress"
+        }
+       ],
+       "workingOn": "Writing the state module"
+      }
+     ],
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "calls": [
+      {
+       "action": "transition",
+       "transitions": [
+        {
+         "phase": "Build",
+         "task": "Write state",
+         "status": "completed"
+        },
+        {
+         "phase": "Build",
+         "task": "Write tool",
+         "status": "completed"
+        },
+        {
+         "phase": "Build",
+         "task": "Wire host",
+         "status": "completed"
+        },
+        {
+         "phase": "文档",
+         "task": "更新 README",
+         "status": "cancelled"
+        }
+       ]
+      }
+     ],
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "compact": true,
+     "reminder": null
+    },
+    {
+     "output": 100,
+     "reminder": "<system-reminder source=\"todo-post-compaction\">\nTodo plan after compaction:\nBuild:\n  [completed] Write state: Write state in detail\n  [completed] Write tool: Write tool in detail\n  [completed] Wire host: Wire host in detail\n文档:\n  [cancelled] 更新 README: 更新 README in detail\nContinue using this plan and keep task statuses current.\nDo not mention this reminder to the user.\n</system-reminder>"
+    },
+    {
+     "output": 100,
+     "reminder": null
+    }
+   ]
+  ]
+ }
+}

@@ -23,6 +23,7 @@ ahx-anthropic = { path = "crates/ahx-anthropic" }
 ahx-google = { path = "crates/ahx-google" }
 ahx-host = { path = "crates/ahx-host" }
 ahx-shell = { path = "plugins/ahx-shell" }
+ahx-todo = { path = "plugins/ahx-todo" }
 ahx-workspace = { path = "plugins/ahx-workspace" }
 async-trait = "0.1"
 anyhow = "1"

@@ -380,6 +380,29 @@ class Model(http.server.BaseHTTPRequestHandler):
         if user == "hangup smoke":
             command = "echo $$ > hangup.pid; exec sleep 60"
             choice = {"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "hangup", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": command})}}]}, "finish_reason": "tool_calls"}
+        elif user == "todo smoke":
+            results = [m["content"] for m in messages if m["role"] == "tool"]
+            task = lambda name: {"name": name, "description": f"{name} in detail"}
+            steps = [
+                {"action": "set", "phases": [
+                    {"name": "Build", "tasks": [task("Write state"), task("Write tool")]},
+                    {"name": "Docs", "tasks": [task("Update README")]},
+                ]},
+                {"action": "transition", "workingOn": "Writing the state module", "transitions": [
+                    {"phase": "Build", "task": "Write state", "status": "in_progress"},
+                ]},
+            ]
+            if len(results) < len(steps):
+                call = {"name": "todo", "arguments": json.dumps(steps[len(results)])}
+                choice = {"index": 0, "delta": {"tool_calls": [{"index": 0, "id": f"todo-{len(results)}", "type": "function", "function": call}]}, "finish_reason": "tool_calls"}
+            else:
+                assert results[-1].startswith("Todo: 1 active · 2 pending\nWorking on: Writing the state module"), results
+                choice = {"index": 0, "delta": {"content": "TODO_PLANNED"}, "finish_reason": "stop"}
+        elif user == "after todo compaction":
+            # 压缩后补发的计划写在会话里，并排在用户的话之前。
+            assert messages[-2]["role"] == "user" and "Todo plan after compaction:" in messages[-2]["content"], messages[-3:]
+            assert "[in_progress] Write state" in messages[-2]["content"], messages[-2]
+            choice = {"index": 0, "delta": {"content": "TODO_RESTORED"}, "finish_reason": "stop"}
         elif "context summarization assistant" in messages[0].get("content", ""):
             choice = {"index": 0, "delta": {"content": "## Goal\\nPreserve the smoke-test context."}, "finish_reason": "stop"}
         elif user in ("queue start", "queue abort"):
@@ -490,8 +513,7 @@ def startup_errors(binary, env, workspace):
         fails([], "defaultTools：未知工具 'nope'", home)
 
 
-def closing_terminal_ends_commands(command, env, workspace):
-    # 关闭终端后 ahx 应正常退出，并结束仍在执行的命令。
+def open_terminal(command, env):
     master, slave = pty.openpty()
     resize(slave, 120, 36)
 
@@ -499,9 +521,50 @@ def closing_terminal_ends_commands(command, env, workspace):
         os.setsid()
         fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
-    process = subprocess.Popen(command + ["hangup smoke"], stdin=slave, stdout=slave, stderr=slave,
-                               env=env, preexec_fn=setup)
+    process = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, env=env, preexec_fn=setup)
     os.close(slave)
+    return process, master
+
+
+def todo_panel_follows_the_session(command, env):
+    process, master = open_terminal(command + ["--tools", "+todo", "todo smoke"], env)
+    screen = Screen(120, 36)
+
+    def wait(label, ready):
+        deadline = time.monotonic() + 8
+        while not ready(screen.text):
+            assert time.monotonic() < deadline and process.poll() is None, f"等待 {label} 超时\n{screen.text}"
+            if select.select([master], [], [], 0.05)[0]:
+                screen.feed(os.read(master, 65536))
+
+    plan = ["1. Build · 0/2", "∼ Writing the state module", "● Write state", "○ Write tool", "2. Docs · 0/1"]
+    try:
+        wait("计划面板", lambda text: "TODO_PLANNED" in text and all(line in text for line in plan))
+        rows = screen.text.splitlines()
+        first = next(index for index, row in enumerate(rows) if plan[0] in row)
+        assert all(line in rows[first + offset] for offset, line in enumerate(plan)), rows
+        assert "╭" in rows[first + len(plan)], "面板应紧接在输入框上方"
+
+        os.write(master, b"/compact\r")
+        wait("压缩", lambda text: "[compaction] Compacted from" in text)
+        os.write(master, b"after todo compaction\r")
+        wait("压缩后的回复", lambda text: "TODO_RESTORED" in text)
+        assert "Todo plan after compaction" not in screen.text, "补发的计划不应显示在会话流里"
+
+        os.write(master, b"/new\r")
+        wait("新会话没有计划", lambda text: "Build" not in text and "已新建会话" in text)
+        os.write(master, b"\x03")
+        assert process.wait(timeout=5) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        os.close(master)
+
+
+def closing_terminal_ends_commands(command, env, workspace):
+    # 关闭终端后 ahx 应正常退出，并结束仍在执行的命令。
+    process, master = open_terminal(command + ["hangup smoke"], env)
     pid_file = Path(workspace, "hangup.pid")
     deadline = time.monotonic() + 10
     while not (pid_file.exists() and pid_file.read_text().endswith("\n")):
@@ -943,8 +1006,9 @@ def main():
                 "echo SMOKE_BASH_MARKER", "echo SMOKE_EXCLUDED_MARKER"
             }, bash_entries
             assert {message["excludeFromContext"] for message in bash_entries} == {False, True}, bash_entries
+            todo_panel_follows_the_session(launch + ["--no-session"], env)
             closing_terminal_ends_commands(launch + ["--no-session"], env, workspace)
-            print("PASS: 信任对话框、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、关闭终端时结束命令")
+            print("PASS: 信任对话框、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、关闭终端时结束命令")
     finally:
         if process and process.poll() is None:
             process.kill()

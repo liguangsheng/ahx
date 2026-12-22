@@ -477,6 +477,7 @@ fn registry(config: &config::Config, choice: &Choice<'_>) -> Result<(ToolRegistr
         config.shell_path.clone(),
         config.shell_command_prefix.clone(),
     ))?;
+    registry.register_plugin(ahx_todo::TodoPlugin::default())?;
     let selected = tools::select(registry.names(), &tools::DEFAULT_TOOLS, choice)?;
     registry.retain_ordered(&selected);
     Ok((registry, root))

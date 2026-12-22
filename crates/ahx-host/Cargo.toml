@@ -11,6 +11,7 @@ ahx-openai.workspace = true
 ahx-anthropic.workspace = true
 ahx-google.workspace = true
 ahx-shell.workspace = true
+ahx-todo.workspace = true
 ahx-workspace.workspace = true
 anyhow.workspace = true
 dirs.workspace = true

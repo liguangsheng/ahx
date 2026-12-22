@@ -530,6 +530,66 @@ fn sigint_cancels_print_turn_and_exits_nonzero() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("已中断"));
 }
 
+#[test]
+fn todo_is_opt_in_and_its_plan_is_saved_with_the_tool_result() {
+    let tool_names = |request: &Value| -> Vec<String> {
+        let tools = request["tools"].as_array().unwrap();
+        tools
+            .iter()
+            .map(|tool| tool["function"]["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let (home, workspace) = layout();
+    let defaults = ["read", "bash", "edit", "write"];
+
+    let server = MockServer::start(Scenario::TodoPlan);
+    invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--print", "--no-session", "plan"],
+        None,
+    );
+    assert_eq!(tool_names(&server.requests()[0]), defaults);
+
+    fs::write(
+        home.path().join("settings.json"),
+        r#"{"defaultTools":["+todo"]}"#,
+    )
+    .unwrap();
+    let server = MockServer::start(Scenario::TodoPlan);
+    let output = invoke(
+        &server,
+        home.path(),
+        workspace.path(),
+        &["--print", "plan"],
+        None,
+    );
+    assert_eq!(output.status.code(), Some(0));
+
+    let requests = server.requests();
+    assert_eq!(tool_names(&requests[0])[..4], defaults);
+    assert_eq!(tool_names(&requests[0])[4..], ["todo"]);
+    let system = requests[0]["messages"][0]["content"].as_str().unwrap();
+    assert!(system.contains("- todo: Track multi-step work in a phased task plan"));
+    assert_eq!(
+        requests[1]["messages"].as_array().unwrap().last().unwrap()["content"],
+        "Todo: 1 pending\nBuild:\n  ○ Write state"
+    );
+
+    let entries = read_session(&session_files(home.path())[0]);
+    let result = entries
+        .iter()
+        .find(|entry| entry["message"]["role"] == "toolResult")
+        .unwrap();
+    assert_eq!(
+        result["message"]["details"]["state"],
+        json!({"phases":[{"name":"Build", "tasks":[
+            {"name":"Write state", "description":"The plan rules.", "status":"pending"}
+        ]}]})
+    );
+}
+
 fn send_signal(signal: &str, pid: &str) -> bool {
     std::process::Command::new("kill")
         .args([signal, pid])

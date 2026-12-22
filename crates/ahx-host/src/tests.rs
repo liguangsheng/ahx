@@ -66,7 +66,9 @@ fn tool_selection_keeps_pi_order() {
     assert_eq!(pick(&["gr*", "read"]), ["read", "grep"]);
     assert_eq!(
         pick(&["*"]),
-        ["read", "bash", "edit", "write", "grep", "find", "ls"]
+        [
+            "read", "bash", "edit", "write", "grep", "find", "ls", "todo"
+        ]
     );
 
     let defaults = vec!["-bash".to_owned()];
@@ -96,7 +98,9 @@ fn unselected_tools_stay_registered_but_hidden() {
     assert!(chosen.get("find").is_none());
     assert_eq!(
         chosen.names(),
-        ["ls", "read", "grep", "write", "edit", "find", "bash"]
+        [
+            "ls", "read", "grep", "write", "edit", "find", "bash", "todo"
+        ]
     );
 
     let typo = vec!["nope".to_owned()];

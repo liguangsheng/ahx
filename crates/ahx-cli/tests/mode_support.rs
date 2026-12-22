@@ -29,6 +29,7 @@ pub enum Scenario {
     Thinking,
     Hold,
     LongCommand,
+    TodoPlan,
 }
 
 pub struct MockServer {
@@ -160,6 +161,20 @@ fn serve(
             };
             vec![tool_call_event(request_index, text)]
         }
+        Scenario::TodoPlan if request_index == 0 => vec![json!({
+            "choices":[{"index":0,"finish_reason":"tool_calls","delta":{"tool_calls":[{
+                "index":0, "id":"call-todo", "type":"function",
+                "function":{
+                    "name":"todo",
+                    "arguments":json!({"action":"set", "phases":[
+                        {"name":"Build", "tasks":[{"name":"Write state", "description":"The plan rules."}]}
+                    ]}).to_string()
+                }
+            }]}}]
+        })],
+        Scenario::TodoPlan => vec![json!({
+            "choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]
+        })],
         Scenario::LongCommand => vec![json!({
             "choices":[{"index":0,"finish_reason":"tool_calls","delta":{"tool_calls":[{
                 "index":0, "id":"call-long", "type":"function",
