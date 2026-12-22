@@ -19,6 +19,7 @@ version = "0.1.0"
 rust-version = "1.88"
 
 [workspace.dependencies]
+ahx-ask = { path = "plugins/ahx-ask" }
 ahx-core = { path = "crates/ahx-core" }
 ahx-diff = { path = "crates/ahx-diff" }
 ahx-openai = { path = "crates/ahx-openai" }

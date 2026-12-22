@@ -17,7 +17,7 @@ cargo run --release -- \
 cargo run -- --base-url http://127.0.0.1:8000/v1 --model local-model
 ```
 
-内置工具有 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls`，插件提供 `todo`（见[任务计划](#任务计划)）。默认工具与 Pi 相同：`read`、`bash`、`edit`、`write`。启用其余工具、或去掉默认工具时，用工具选择：
+内置工具有 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls`，插件提供 `todo`（见[任务计划](#任务计划)）和 `ask_user_question`（见[向用户提问](#向用户提问)）。默认工具与 Pi 相同：`read`、`bash`、`edit`、`write`。启用其余工具、或去掉默认工具时，用工具选择：
 
 ```sh
 ahx --tools '+grep,+find'  # 在默认选择上加入 grep 和 find
@@ -391,6 +391,25 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 - 提醒和补发的计划以隐藏的 `custom_message` 写进会话，界面不显示，但仍占上下文。`@pi9/todo` 只拼进当次请求，不留记录。
 - 对照样本由 `node scripts/pi_todo_fixtures.mjs <@pi9/todo 目录> <Pi 的 node_modules 目录>` 生成；测试本身不依赖本机安装 Pi。
 
+### 向用户提问
+
+`ask_user_question` 让模型在拿不准时列出选项问你，而不是自己猜，行为照 Pi 的扩展 `@juicesharp/rpiv-ask-user-question`。默认不启用，在设置里加上：
+
+```json
+{
+  "defaultTools": ["+ask_user_question"]
+}
+```
+
+- 一次最多四个问题，每题一页，最后一页核对并提交。选项可以带预览（草图、代码），窗口宽 100 列以上时显示在右边。
+- `↑↓` 移动，`Enter` 选定，数字键直接选；多选题用 `Space` 或 `Enter` 勾选。`Tab` 切换题目。
+- 最后一行可以自己写回答：`Shift-Enter` 换行，`Ctrl-G` 用外部编辑器写。`n` 给回答加备注。
+- `Esc` 放弃回答，模型会知道你没有答，这一轮继续；再按一次 `Esc` 才中断这一轮。
+- 回答时可以照常滚动对话；`Ctrl-]` 把对话框收成一行。
+- 弹出时响一声铃，没有时限。正在打字时会等你停下再弹出，免得手上的键被当成回答。等你的时间不计入这一轮的用时。
+- 打印和 JSON 模式没有人能回答，不提供这个工具。
+- 对照样本由 `node scripts/pi_ask_fixtures.mjs <@juicesharp/rpiv-ask-user-question 目录> <Pi 的 node_modules 目录>` 生成。
+
 ## 无界面运行
 
 无界面模式沿用同一套配置、工具和 Agent 组装，不进入终端会话，也不依赖 TUI。
@@ -440,6 +459,7 @@ crates/ahx-openai     OpenAI Chat Completions 兼容适配器，支持 JSON/SSE
 crates/ahx-tools      内置工具：read、bash、edit、write、grep、find、ls，以及输入框的 !命令
 crates/ahx-cli        命令行入口与 fullscreen ratatui 前端
 plugins/ahx-todo      todo 工具：分阶段的任务计划
+plugins/ahx-ask       ask_user_question 工具：把拿不准的地方列成选项问用户
 ```
 
 `plugins/` 只放去掉后不影响基本使用的功能，`/plugins` 列出的也只有它们；读写文件和执行命令属于基本功能，放在 `crates/`。
@@ -492,6 +512,8 @@ registry.register_plugin(MyPlugin)?;
 | `view()` | 界面每次刷新 | 状态栏标签和输入框上方的面板；只给内容和语气，颜色由前端决定 |
 
 这几个方法同步调用，只应读写内存；插件和它的工具通过 `Arc` 共用状态。插件消息对模型是一条 user 消息。
+
+工具执行时可以用 `ToolContext::ask` 向用户提问并等待回答，前端从 `Agent::questions()` 取问题、交回答案。这样的工具要让 `Tool::needs_user` 返回 `true`，没有界面时宿主就不提供它。
 
 插件边界是静态 Rust ABI：后续扩展直接增加 workspace member crate，并在宿主显式注册。没有运行时扫描、`libloading`、脚本执行或隐式权限提升。
 

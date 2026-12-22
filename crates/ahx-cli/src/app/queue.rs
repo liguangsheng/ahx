@@ -42,10 +42,10 @@ impl App {
         let agent = Arc::clone(&self.agent);
         let events = self.event_tx.clone();
         let thinking_level = self.thinking_level;
+        let timer = events::Timer::start(self.questions.clone());
         self.turn_task = Some(tokio::spawn(async move {
             let mut agent = agent.lock().await;
             agent.set_thinking_level(thinking_level);
-            let started = Instant::now();
             if let Some(result) = agent
                 .run_queued(cancellation, |event| {
                     let _ = events.send(event);
@@ -55,7 +55,7 @@ impl App {
                 let entry = agent.record_turn_status(
                     events::turn_outcome_label(&result.end_reason).into(),
                     events::local_timestamp(),
-                    started.elapsed().as_millis() as u64,
+                    timer.millis(),
                     result.usage.total_tokens,
                     result.rounds,
                 );

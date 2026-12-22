@@ -1,0 +1,1779 @@
+{
+ "tool": {
+  "name": "ask_user_question",
+  "description": "Ask the user one or more structured questions during execution. Use when you need to:\n1. Gather user preferences or requirements\n2. Clarify ambiguous instructions\n3. Get decisions on implementation choices as you work\n4. Offer choices to the user about what direction to take\n\nUsage notes:\n- Users can type a custom answer via the automatically appended \"Type something.\" row on every question or press Esc to abandon the questionnaire. Do NOT author \"Other\" or \"Type something.\" labels yourself — reserved labels are rejected at runtime.\n- Use multiSelect: true when multiple answers are valid. The \"Type something.\" row is available on every question, including when options carry a `preview`; in preview mode it expands to the full pane width while typing so the custom answer is not cramped into the narrow options column.\n- If you recommend a specific option, make that the first option in the list and add \"(Recommended)\" at the end of the label.\n\nPreview feature:\nUse the optional `preview` field on options when presenting concrete artifacts that users need to visually compare:\n- ASCII mockups of UI layouts or components\n- Code snippets showing different implementations\n- Diagram variations\n- Configuration examples\n\nPreview content is rendered as markdown in a monospace box. Multi-line text with newlines is supported. When any option has a preview, the UI switches to a side-by-side layout with a vertical option list on the left and preview on the right. Do not use previews for simple preference questions where labels and descriptions suffice. Note: previews are only supported for single-select questions (not multiSelect).",
+  "parameters": {
+   "type": "object",
+   "required": [
+    "questions"
+   ],
+   "properties": {
+    "questions": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "question",
+       "header",
+       "options"
+      ],
+      "properties": {
+       "question": {
+        "type": "string",
+        "description": "The complete question to ask the user. Should be clear, specific, and end with a question mark. Example: \"Which library should we use for date formatting?\" If multiSelect is true, phrase it accordingly, e.g. \"Which features do you want to enable?\""
+       },
+       "header": {
+        "type": "string",
+        "maxLength": 16,
+        "description": "MAX 16 CHARACTERS — hard limit, requests over the limit are rejected. Very short chip/tag shown next to the question. Examples: \"Auth method\", \"Library\", \"Approach\"."
+       },
+       "options": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "required": ["label", "description"],
+         "properties": {
+          "label": {
+           "type": "string",
+           "maxLength": 60,
+           "description": "MAX 60 CHARACTERS — hard limit, requests over the limit are rejected. The display text for this option that the user will see and select. Should be concise (1-5 words) and clearly describe the choice."
+          },
+          "description": {
+           "type": "string",
+           "description": "Explanation of what this option means or what will happen if chosen. Useful for providing context about trade-offs or implications."
+          },
+          "preview": {
+           "type": "string",
+           "description": "Optional preview content rendered when this option is focused. Use for mockups, code snippets, or visual comparisons that help users compare options. See the tool description for the expected content format."
+          }
+         }
+        },
+        "minItems": 2,
+        "maxItems": 4,
+        "description": "The available choices for this question. Must have 2-4 options. Each option should be a distinct, mutually exclusive choice (unless multiSelect is enabled). The 'Type something.' row is appended automatically — do NOT author it."
+       },
+       "multiSelect": {
+        "type": "boolean",
+        "default": false,
+        "description": "Set to true to allow the user to select multiple options instead of just one. Use when choices are not mutually exclusive."
+       }
+      }
+     },
+     "minItems": 1,
+     "maxItems": 4,
+     "description": "Questions to ask the user (1-4 questions)"
+    }
+   }
+  },
+  "snippet": "Ask the user up to 4 structured questions (2-4 options each) when requirements are ambiguous",
+  "guidelines": [
+   "Use ask_user_question whenever the user's request is underspecified and you cannot proceed without concrete decisions — you can ask up to 4 questions per invocation.",
+   "Each question MUST have 2-4 options. Every option requires a concise label (1-5 words) and a description explaining what the choice means or its trade-offs. The user can additionally type a custom answer via the automatically appended \"Type something.\" row on every question, or press Esc to abandon the questionnaire. Do NOT author \"Other\" or \"Type something.\" labels yourself — reserved labels are rejected at runtime.",
+   "Set multiSelect: true when multiple answers are valid. Provide an options[].preview markdown string when an option benefits from richer side-by-side context (mockups, code snippets, diagrams, configs) — single-select only. The \"Type something.\" row is appended to every question; in preview mode it expands to the full pane width while typing so the custom answer is not cramped into the narrow options column. If you recommend a specific option, make that the first option and append \"(Recommended)\" to its label.",
+   "Do not stack multiple ask_user_question calls back-to-back — group all clarifying questions into one invocation."
+  ]
+ },
+ "calls": [
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "用哪种缓存策略？",
+      "header": "Cache",
+      "options": [
+       {
+        "label": "LRU (Recommended)",
+        "description": "淘汰最久没用的，命中率高"
+       },
+       {
+        "label": "TTL",
+        "description": "到期就删，写起来最简单，但是热点数据也会被一起删掉，需要另外处理；expired entries are removed lazily on read"
+       },
+       {
+        "label": "不缓存",
+        "description": "每次都重新读取"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       2
+      ],
+      "text": null,
+      "note": null
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"用哪种缓存策略？\"=\"不缓存\". You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "用哪种缓存策略？",
+      "kind": "option",
+      "answer": "不缓存"
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "用哪种缓存策略？",
+      "header": "Cache",
+      "options": [
+       {
+        "label": "LRU (Recommended)",
+        "description": "淘汰最久没用的，命中率高"
+       },
+       {
+        "label": "TTL",
+        "description": "到期就删，写起来最简单，但是热点数据也会被一起删掉，需要另外处理；expired entries are removed lazily on read"
+       },
+       {
+        "label": "不缓存",
+        "description": "每次都重新读取"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       1
+      ],
+      "text": null,
+      "note": null
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"用哪种缓存策略？\"=\"TTL\". You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "用哪种缓存策略？",
+      "kind": "option",
+      "answer": "TTL"
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "用哪种缓存策略？",
+      "header": "Cache",
+      "options": [
+       {
+        "label": "LRU (Recommended)",
+        "description": "淘汰最久没用的，命中率高"
+       },
+       {
+        "label": "TTL",
+        "description": "到期就删，写起来最简单，但是热点数据也会被一起删掉，需要另外处理；expired entries are removed lazily on read"
+       },
+       {
+        "label": "不缓存",
+        "description": "每次都重新读取"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [],
+      "text": "两级缓存 with write-through\n第二行",
+      "note": null
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"用哪种缓存策略？\"=\"两级缓存 with write-through\n第二行\". You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "用哪种缓存策略？",
+      "kind": "custom",
+      "answer": "两级缓存 with write-through\n第二行"
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "用哪种缓存策略？",
+      "header": "Cache",
+      "options": [
+       {
+        "label": "LRU (Recommended)",
+        "description": "淘汰最久没用的，命中率高"
+       },
+       {
+        "label": "TTL",
+        "description": "到期就删，写起来最简单，但是热点数据也会被一起删掉，需要另外处理；expired entries are removed lazily on read"
+       },
+       {
+        "label": "不缓存",
+        "description": "每次都重新读取"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [],
+      "text": "短",
+      "note": null
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"用哪种缓存策略？\"=\"短\". You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "用哪种缓存策略？",
+      "kind": "custom",
+      "answer": "短"
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "用哪种缓存策略？",
+      "header": "Cache",
+      "options": [
+       {
+        "label": "LRU (Recommended)",
+        "description": "淘汰最久没用的，命中率高"
+       },
+       {
+        "label": "TTL",
+        "description": "到期就删，写起来最简单，但是热点数据也会被一起删掉，需要另外处理；expired entries are removed lazily on read"
+       },
+       {
+        "label": "不缓存",
+        "description": "每次都重新读取"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     null
+    ],
+    "note": null,
+    "cancelled": true
+   },
+   "text": "User declined to answer questions",
+   "details": {
+    "answers": [],
+    "cancelled": true
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "用哪种缓存策略？",
+      "header": "Cache",
+      "options": [
+       {
+        "label": "LRU (Recommended)",
+        "description": "淘汰最久没用的，命中率高"
+       },
+       {
+        "label": "TTL",
+        "description": "到期就删，写起来最简单，但是热点数据也会被一起删掉，需要另外处理；expired entries are removed lazily on read"
+       },
+       {
+        "label": "不缓存",
+        "description": "每次都重新读取"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       1
+      ],
+      "text": null,
+      "note": "只在开发环境用\n第二行"
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"用哪种缓存策略？\"=\"TTL\". user notes: 只在开发环境用\n第二行. You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "用哪种缓存策略？",
+      "kind": "option",
+      "answer": "TTL",
+      "notes": "只在开发环境用\n第二行"
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "用哪种缓存策略？",
+      "header": "Cache",
+      "options": [
+       {
+        "label": "LRU (Recommended)",
+        "description": "淘汰最久没用的，命中率高"
+       },
+       {
+        "label": "TTL",
+        "description": "到期就删，写起来最简单，但是热点数据也会被一起删掉，需要另外处理；expired entries are removed lazily on read"
+       },
+       {
+        "label": "不缓存",
+        "description": "每次都重新读取"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       0
+      ],
+      "text": null,
+      "note": null
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"用哪种缓存策略？\"=\"LRU (Recommended)\". You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "用哪种缓存策略？",
+      "kind": "option",
+      "answer": "LRU (Recommended)"
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "界面用哪种布局？",
+      "header": "Layout",
+      "options": [
+       {
+        "label": "左右分栏",
+        "description": "列表在左，内容在右",
+        "preview": "```\n┌──────┬────────────┐\n│ list │ content    │\n│      │            │\n└──────┴────────────┘\n```"
+       },
+       {
+        "label": "上下分栏",
+        "description": "列表在上",
+        "preview": "## 上下分栏\n\n- 列表占三成\n- 内容占七成，**可以拖动**\n\n```rust\nlet split = 0.3;\n```"
+       },
+       {
+        "label": "不分栏",
+        "description": "一次只看一个"
+       }
+      ]
+     },
+     {
+      "question": "要哪些功能？",
+      "header": "Features",
+      "multiSelect": true,
+      "options": [
+       {
+        "label": "搜索",
+        "description": "全文搜索"
+       },
+       {
+        "label": "导出",
+        "description": "导出成 CSV 和 JSON，两种格式都要能再导入回来，字段顺序保持不变，大文件分批写"
+       },
+       {
+        "label": "统计",
+        "description": "按月汇总"
+       }
+      ]
+     },
+     {
+      "question": "什么时候发布？",
+      "header": "Release",
+      "options": [
+       {
+        "label": "现在",
+        "description": "今天就发"
+       },
+       {
+        "label": "下周",
+        "description": "等测试跑完"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       1
+      ],
+      "text": null,
+      "note": null
+     },
+     {
+      "chosen": [
+       0,
+       1
+      ],
+      "text": "自己写的",
+      "note": null
+     },
+     {
+      "chosen": [
+       0
+      ],
+      "text": null,
+      "note": null
+     }
+    ],
+    "note": "整体备注",
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"界面用哪种布局？\"=\"上下分栏\". selected preview: ## 上下分栏\n\n- 列表占三成\n- 内容占七成，**可以拖动**\n\n```rust\nlet split = 0.3;\n```. \"要哪些功能？\"=\"搜索, 导出, 自己写的\". \"什么时候发布？\"=\"现在\". global note: 整体备注. You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "界面用哪种布局？",
+      "kind": "option",
+      "answer": "上下分栏",
+      "preview": "## 上下分栏\n\n- 列表占三成\n- 内容占七成，**可以拖动**\n\n```rust\nlet split = 0.3;\n```"
+     },
+     {
+      "questionIndex": 1,
+      "question": "要哪些功能？",
+      "kind": "multi",
+      "answer": "自己写的",
+      "selected": ["搜索", "导出"]
+     },
+     {
+      "questionIndex": 2,
+      "question": "什么时候发布？",
+      "kind": "option",
+      "answer": "现在"
+     }
+    ],
+    "cancelled": false,
+    "globalNote": "整体备注"
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "界面用哪种布局？",
+      "header": "Layout",
+      "options": [
+       {
+        "label": "左右分栏",
+        "description": "列表在左，内容在右",
+        "preview": "```\n┌──────┬────────────┐\n│ list │ content    │\n│      │            │\n└──────┴────────────┘\n```"
+       },
+       {
+        "label": "上下分栏",
+        "description": "列表在上",
+        "preview": "## 上下分栏\n\n- 列表占三成\n- 内容占七成，**可以拖动**\n\n```rust\nlet split = 0.3;\n```"
+       },
+       {
+        "label": "不分栏",
+        "description": "一次只看一个"
+       }
+      ]
+     },
+     {
+      "question": "什么时候发布？",
+      "header": "Release",
+      "options": [
+       {
+        "label": "现在",
+        "description": "今天就发"
+       },
+       {
+        "label": "下周",
+        "description": "等测试跑完"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       2
+      ],
+      "text": null,
+      "note": null
+     },
+     {
+      "chosen": [
+       1
+      ],
+      "text": null,
+      "note": null
+     }
+    ],
+    "note": null,
+    "cancelled": true
+   },
+   "text": "User declined to answer questions",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "界面用哪种布局？",
+      "kind": "option",
+      "answer": "不分栏"
+     },
+     {
+      "questionIndex": 1,
+      "question": "什么时候发布？",
+      "kind": "option",
+      "answer": "下周"
+     }
+    ],
+    "cancelled": true
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "界面用哪种布局？",
+      "header": "Layout",
+      "options": [
+       {
+        "label": "左右分栏",
+        "description": "列表在左，内容在右",
+        "preview": "```\n┌──────┬────────────┐\n│ list │ content    │\n│      │            │\n└──────┴────────────┘\n```"
+       },
+       {
+        "label": "上下分栏",
+        "description": "列表在上",
+        "preview": "## 上下分栏\n\n- 列表占三成\n- 内容占七成，**可以拖动**\n\n```rust\nlet split = 0.3;\n```"
+       },
+       {
+        "label": "不分栏",
+        "description": "一次只看一个"
+       }
+      ]
+     },
+     {
+      "question": "什么时候发布？",
+      "header": "Release",
+      "options": [
+       {
+        "label": "现在",
+        "description": "今天就发"
+       },
+       {
+        "label": "下周",
+        "description": "等测试跑完"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     null,
+     null
+    ],
+    "note": null,
+    "cancelled": true
+   },
+   "text": "User declined to answer questions",
+   "details": {
+    "answers": [],
+    "cancelled": true
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "界面用哪种布局？",
+      "header": "Layout",
+      "options": [
+       {
+        "label": "左右分栏",
+        "description": "列表在左，内容在右",
+        "preview": "```\n┌──────┬────────────┐\n│ list │ content    │\n│      │            │\n└──────┴────────────┘\n```"
+       },
+       {
+        "label": "上下分栏",
+        "description": "列表在上",
+        "preview": "## 上下分栏\n\n- 列表占三成\n- 内容占七成，**可以拖动**\n\n```rust\nlet split = 0.3;\n```"
+       },
+       {
+        "label": "不分栏",
+        "description": "一次只看一个"
+       }
+      ]
+     },
+     {
+      "question": "什么时候发布？",
+      "header": "Release",
+      "options": [
+       {
+        "label": "现在",
+        "description": "今天就发"
+       },
+       {
+        "label": "下周",
+        "description": "等测试跑完"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     null,
+     null
+    ],
+    "note": null,
+    "cancelled": true
+   },
+   "text": "User declined to answer questions",
+   "details": {
+    "answers": [],
+    "cancelled": true
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "界面用哪种布局？",
+      "header": "Layout",
+      "options": [
+       {
+        "label": "左右分栏",
+        "description": "列表在左，内容在右",
+        "preview": "```\n┌──────┬────────────┐\n│ list │ content    │\n│      │            │\n└──────┴────────────┘\n```"
+       },
+       {
+        "label": "上下分栏",
+        "description": "列表在上",
+        "preview": "## 上下分栏\n\n- 列表占三成\n- 内容占七成，**可以拖动**\n\n```rust\nlet split = 0.3;\n```"
+       },
+       {
+        "label": "不分栏",
+        "description": "一次只看一个"
+       }
+      ]
+     },
+     {
+      "question": "什么时候发布？",
+      "header": "Release",
+      "options": [
+       {
+        "label": "现在",
+        "description": "今天就发"
+       },
+       {
+        "label": "下周",
+        "description": "等测试跑完"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     null,
+     null
+    ],
+    "note": null,
+    "cancelled": true
+   },
+   "text": "User declined to answer questions",
+   "details": {
+    "answers": [],
+    "cancelled": true
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "这个问题的文字很长，会在窄窗口里折成好几行：which of the following migration strategies should we use for the production database?",
+      "header": "Migration",
+      "options": [
+       {
+        "label": "Blue-green deployment with an online backfill",
+        "description": "两套环境并行，切换时没有停机时间，但是需要双倍的存储空间和一段时间的双写"
+       },
+       {
+        "label": "Expand and contract",
+        "description": "先加新列，再迁移数据，最后删旧列；每一步都可以回滚"
+       },
+       {
+        "label": "停机迁移",
+        "description": "最简单，凌晨停机半小时"
+       },
+       {
+        "label": "Do nothing",
+        "description": "维持现状"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       3
+      ],
+      "text": null,
+      "note": null
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"这个问题的文字很长，会在窄窗口里折成好几行：which of the following migration strategies should we use for the production database?\"=\"Do nothing\". You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "这个问题的文字很长，会在窄窗口里折成好几行：which of the following migration strategies should we use for the production database?",
+      "kind": "option",
+      "answer": "Do nothing"
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "这个问题的文字很长，会在窄窗口里折成好几行：which of the following migration strategies should we use for the production database?",
+      "header": "Migration",
+      "options": [
+       {
+        "label": "Blue-green deployment with an online backfill",
+        "description": "两套环境并行，切换时没有停机时间，但是需要双倍的存储空间和一段时间的双写"
+       },
+       {
+        "label": "Expand and contract",
+        "description": "先加新列，再迁移数据，最后删旧列；每一步都可以回滚"
+       },
+       {
+        "label": "停机迁移",
+        "description": "最简单，凌晨停机半小时"
+       },
+       {
+        "label": "Do nothing",
+        "description": "维持现状"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       0
+      ],
+      "text": null,
+      "note": "一\n二\n三"
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"这个问题的文字很长，会在窄窗口里折成好几行：which of the following migration strategies should we use for the production database?\"=\"Blue-green deployment with an online backfill\". user notes: 一\n二\n三. You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "这个问题的文字很长，会在窄窗口里折成好几行：which of the following migration strategies should we use for the production database?",
+      "kind": "option",
+      "answer": "Blue-green deployment with an online backfill",
+      "notes": "一\n二\n三"
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "要哪些功能？",
+      "header": "Features",
+      "multiSelect": true,
+      "options": [
+       {
+        "label": "搜索",
+        "description": "全文搜索"
+       },
+       {
+        "label": "导出",
+        "description": "导出成 CSV 和 JSON，两种格式都要能再导入回来，字段顺序保持不变，大文件分批写"
+       },
+       {
+        "label": "统计",
+        "description": "按月汇总"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       0
+      ],
+      "text": null,
+      "note": null
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"要哪些功能？\"=\"搜索\". You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "要哪些功能？",
+      "kind": "multi",
+      "answer": null,
+      "selected": [
+       "搜索"
+      ]
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "要哪些功能？",
+      "header": "Features",
+      "multiSelect": true,
+      "options": [
+       {
+        "label": "搜索",
+        "description": "全文搜索"
+       },
+       {
+        "label": "导出",
+        "description": "导出成 CSV 和 JSON，两种格式都要能再导入回来，字段顺序保持不变，大文件分批写"
+       },
+       {
+        "label": "统计",
+        "description": "按月汇总"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [],
+      "text": null,
+      "note": null
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"要哪些功能？\"=\"(no input)\". You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "要哪些功能？",
+      "kind": "multi",
+      "answer": null,
+      "selected": []
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "要哪些功能？",
+      "header": "Features",
+      "multiSelect": true,
+      "options": [
+       {
+        "label": "搜索",
+        "description": "全文搜索"
+       },
+       {
+        "label": "导出",
+        "description": "导出成 CSV 和 JSON，两种格式都要能再导入回来，字段顺序保持不变，大文件分批写"
+       },
+       {
+        "label": "统计",
+        "description": "按月汇总"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       0,
+       2
+      ],
+      "text": "都要\n尽快",
+      "note": "急"
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"要哪些功能？\"=\"搜索, 统计, 都要\n尽快\". user notes: 急. You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "要哪些功能？",
+      "kind": "multi",
+      "answer": "都要\n尽快",
+      "selected": ["搜索", "统计"],
+      "notes": "急"
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "用哪种缓存策略？",
+      "header": "Cache",
+      "options": [
+       {
+        "label": "LRU (Recommended)",
+        "description": "淘汰最久没用的，命中率高"
+       },
+       {
+        "label": "TTL",
+        "description": "到期就删，写起来最简单，但是热点数据也会被一起删掉，需要另外处理；expired entries are removed lazily on read"
+       },
+       {
+        "label": "不缓存",
+        "description": "每次都重新读取"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     null
+    ],
+    "note": null,
+    "cancelled": true
+   },
+   "text": "User declined to answer questions",
+   "details": {
+    "answers": [],
+    "cancelled": true
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "用哪种缓存策略？",
+      "header": "Cache",
+      "options": [
+       {
+        "label": "LRU (Recommended)",
+        "description": "淘汰最久没用的，命中率高"
+       },
+       {
+        "label": "TTL",
+        "description": "到期就删，写起来最简单，但是热点数据也会被一起删掉，需要另外处理；expired entries are removed lazily on read"
+       },
+       {
+        "label": "不缓存",
+        "description": "每次都重新读取"
+       }
+      ]
+     },
+     {
+      "question": "什么时候发布？",
+      "header": "Release",
+      "options": [
+       {
+        "label": "现在",
+        "description": "今天就发"
+       },
+       {
+        "label": "下周",
+        "description": "等测试跑完"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       1
+      ],
+      "text": null,
+      "note": null
+     },
+     null
+    ],
+    "note": null,
+    "cancelled": true
+   },
+   "text": "User declined to answer questions",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "用哪种缓存策略？",
+      "kind": "option",
+      "answer": "TTL"
+     }
+    ],
+    "cancelled": true
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "用哪种缓存策略？",
+      "header": "Cache",
+      "options": [
+       {
+        "label": "LRU (Recommended)",
+        "description": "淘汰最久没用的，命中率高"
+       },
+       {
+        "label": "TTL",
+        "description": "到期就删，写起来最简单，但是热点数据也会被一起删掉，需要另外处理；expired entries are removed lazily on read"
+       },
+       {
+        "label": "不缓存",
+        "description": "每次都重新读取"
+       }
+      ]
+     },
+     {
+      "question": "什么时候发布？",
+      "header": "Release",
+      "options": [
+       {
+        "label": "现在",
+        "description": "今天就发"
+       },
+       {
+        "label": "下周",
+        "description": "等测试跑完"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     null,
+     null
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User declined to answer questions",
+   "details": {
+    "answers": [],
+    "cancelled": true
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "用哪种缓存策略？",
+      "header": "Cache",
+      "options": [
+       {
+        "label": "LRU (Recommended)",
+        "description": "淘汰最久没用的，命中率高"
+       },
+       {
+        "label": "TTL",
+        "description": "到期就删，写起来最简单，但是热点数据也会被一起删掉，需要另外处理；expired entries are removed lazily on read"
+       },
+       {
+        "label": "不缓存",
+        "description": "每次都重新读取"
+       }
+      ]
+     },
+     {
+      "question": "什么时候发布？",
+      "header": "Release",
+      "options": [
+       {
+        "label": "现在",
+        "description": "今天就发"
+       },
+       {
+        "label": "下周",
+        "description": "等测试跑完"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       0
+      ],
+      "text": null,
+      "note": null
+     },
+     null
+    ],
+    "note": null,
+    "cancelled": true
+   },
+   "text": "User declined to answer questions",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "用哪种缓存策略？",
+      "kind": "option",
+      "answer": "LRU (Recommended)"
+     }
+    ],
+    "cancelled": true
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "用哪种缓存策略？",
+      "header": "Cache",
+      "options": [
+       {
+        "label": "LRU (Recommended)",
+        "description": "淘汰最久没用的，命中率高"
+       },
+       {
+        "label": "TTL",
+        "description": "到期就删，写起来最简单，但是热点数据也会被一起删掉，需要另外处理；expired entries are removed lazily on read"
+       },
+       {
+        "label": "不缓存",
+        "description": "每次都重新读取"
+       }
+      ]
+     },
+     {
+      "question": "什么时候发布？",
+      "header": "Release",
+      "options": [
+       {
+        "label": "现在",
+        "description": "今天就发"
+       },
+       {
+        "label": "下周",
+        "description": "等测试跑完"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     null,
+     null
+    ],
+    "note": "都不合适",
+    "cancelled": false
+   },
+   "text": "User has answered your questions: unanswered: \"用哪种缓存策略？\", \"什么时候发布？\". global note: 都不合适. You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [],
+    "cancelled": false,
+    "globalNote": "都不合适",
+    "unanswered": [
+     0,
+     1
+    ]
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "用哪个版本？",
+      "header": "",
+      "options": [
+       {
+        "label": "长的",
+        "description": "三十行",
+        "preview": "```rust\nlet value_0 = compute(0); // 第 0 行\nlet value_1 = compute(1); // 第 1 行\nlet value_2 = compute(2); // 第 2 行\nlet value_3 = compute(3); // 第 3 行\nlet value_4 = compute(4); // 第 4 行\nlet value_5 = compute(5); // 第 5 行\nlet value_6 = compute(6); // 第 6 行\nlet value_7 = compute(7); // 第 7 行\nlet value_8 = compute(8); // 第 8 行\nlet value_9 = compute(9); // 第 9 行\nlet value_10 = compute(10); // 第 10 行\nlet value_11 = compute(11); // 第 11 行\nlet value_12 = compute(12); // 第 12 行\nlet value_13 = compute(13); // 第 13 行\nlet value_14 = compute(14); // 第 14 行\nlet value_15 = compute(15); // 第 15 行\nlet value_16 = compute(16); // 第 16 行\nlet value_17 = compute(17); // 第 17 行\nlet value_18 = compute(18); // 第 18 行\nlet value_19 = compute(19); // 第 19 行\nlet value_20 = compute(20); // 第 20 行\nlet value_21 = compute(21); // 第 21 行\nlet value_22 = compute(22); // 第 22 行\nlet value_23 = compute(23); // 第 23 行\nlet value_24 = compute(24); // 第 24 行\nlet value_25 = compute(25); // 第 25 行\nlet value_26 = compute(26); // 第 26 行\nlet value_27 = compute(27); // 第 27 行\nlet value_28 = compute(28); // 第 28 行\nlet value_29 = compute(29); // 第 29 行\n```"
+       },
+       {
+        "label": "短的",
+        "description": "一行",
+        "preview": "`let value = 1;`"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       0
+      ],
+      "text": null,
+      "note": null
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"用哪个版本？\"=\"长的\". selected preview: ```rust\nlet value_0 = compute(0); // 第 0 行\nlet value_1 = compute(1); // 第 1 行\nlet value_2 = compute(2); // 第 2 行\nlet value_3 = compute(3); // 第 3 行\nlet value_4 = compute(4); // 第 4 行\nlet value_5 = compute(5); // 第 5 行\nlet value_6 = compute(6); // 第 6 行\nlet value_7 = compute(7); // 第 7 行\nlet value_8 = compute(8); // 第 8 行\nlet value_9 = compute(9); // 第 9 行\nlet value_10 = compute(10); // 第 10 行\nlet value_11 = compute(11); // 第 11 行\nlet value_12 = compute(12); // 第 12 行\nlet value_13 = compute(13); // 第 13 行\nlet value_14 = compute(14); // 第 14 行\nlet value_15 = compute(15); // 第 15 行\nlet value_16 = compute(16); // 第 16 行\nlet value_17 = compute(17); // 第 17 行\nlet value_18 = compute(18); // 第 18 行\nlet value_19 = compute(19); // 第 19 行\nlet value_20 = compute(20); // 第 20 行\nlet value_21 = compute(21); // 第 21 行\nlet value_22 = compute(22); // 第 22 行\nlet value_23 = compute(23); // 第 23 行\nlet value_24 = compute(24); // 第 24 行\nlet value_25 = compute(25); // 第 25 行\nlet value_26 = compute(26); // 第 26 行\nlet value_27 = compute(27); // 第 27 行\nlet value_28 = compute(28); // 第 28 行\nlet value_29 = compute(29); // 第 29 行\n```. You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "用哪个版本？",
+      "kind": "option",
+      "answer": "长的",
+      "preview": "```rust\nlet value_0 = compute(0); // 第 0 行\nlet value_1 = compute(1); // 第 1 行\nlet value_2 = compute(2); // 第 2 行\nlet value_3 = compute(3); // 第 3 行\nlet value_4 = compute(4); // 第 4 行\nlet value_5 = compute(5); // 第 5 行\nlet value_6 = compute(6); // 第 6 行\nlet value_7 = compute(7); // 第 7 行\nlet value_8 = compute(8); // 第 8 行\nlet value_9 = compute(9); // 第 9 行\nlet value_10 = compute(10); // 第 10 行\nlet value_11 = compute(11); // 第 11 行\nlet value_12 = compute(12); // 第 12 行\nlet value_13 = compute(13); // 第 13 行\nlet value_14 = compute(14); // 第 14 行\nlet value_15 = compute(15); // 第 15 行\nlet value_16 = compute(16); // 第 16 行\nlet value_17 = compute(17); // 第 17 行\nlet value_18 = compute(18); // 第 18 行\nlet value_19 = compute(19); // 第 19 行\nlet value_20 = compute(20); // 第 20 行\nlet value_21 = compute(21); // 第 21 行\nlet value_22 = compute(22); // 第 22 行\nlet value_23 = compute(23); // 第 23 行\nlet value_24 = compute(24); // 第 24 行\nlet value_25 = compute(25); // 第 25 行\nlet value_26 = compute(26); // 第 26 行\nlet value_27 = compute(27); // 第 27 行\nlet value_28 = compute(28); // 第 28 行\nlet value_29 = compute(29); // 第 29 行\n```"
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "一\r\n二",
+      "header": "He\rad",
+      "options": [
+       {
+        "label": "a\rb",
+        "description": "c\rd",
+        "preview": "x\r\ny"
+       },
+       {
+        "label": "z",
+        "description": ""
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       0
+      ],
+      "text": null,
+      "note": null
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"一\n二\"=\"ab\". selected preview: x\ny. You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "一\n二",
+      "kind": "option",
+      "answer": "ab",
+      "preview": "x\ny"
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": "[{\"question\":\"什么时候发布？\",\"header\":\"Release\",\"options\":[{\"label\":\"现在\",\"description\":\"今天就发\"},{\"label\":\"下周\",\"description\":\"等测试跑完\"}]}]"
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       0
+      ],
+      "text": null,
+      "note": null
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"什么时候发布？\"=\"现在\". You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "什么时候发布？",
+      "kind": "option",
+      "answer": "现在"
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     "{\"question\":\"什么时候发布？\",\"header\":\"Release\",\"options\":[\"{\\\"label\\\":\\\"现在\\\",\\\"description\\\":\\\"今天就发\\\"}\",\"{\\\"label\\\":\\\"下周\\\",\\\"description\\\":\\\"等测试跑完\\\"}\"]}"
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       1
+      ],
+      "text": null,
+      "note": null
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"什么时候发布？\"=\"下周\". You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "什么时候发布？",
+      "kind": "option",
+      "answer": "下周"
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "没有标签",
+      "options": [
+       {
+        "label": "甲"
+       },
+       {
+        "label": "乙"
+       }
+      ]
+     },
+     {
+      "question": "也没有",
+      "options": [
+       {
+        "label": "丙"
+       },
+       {
+        "label": "丁"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": {
+    "answers": [
+     {
+      "chosen": [
+       0
+      ],
+      "text": null,
+      "note": null
+     },
+     {
+      "chosen": [
+       1
+      ],
+      "text": null,
+      "note": null
+     }
+    ],
+    "note": null,
+    "cancelled": false
+   },
+   "text": "User has answered your questions: \"没有标签\"=\"甲\". \"也没有\"=\"丁\". You can now continue with the user's answers in mind.",
+   "details": {
+    "answers": [
+     {
+      "questionIndex": 0,
+      "question": "没有标签",
+      "kind": "option",
+      "answer": "甲"
+     },
+     {
+      "questionIndex": 1,
+      "question": "也没有",
+      "kind": "option",
+      "answer": "丁"
+     }
+    ],
+    "cancelled": false
+   }
+  },
+  {
+   "args": {
+    "questions": []
+   },
+   "reply": null,
+   "text": "Error: At least one question is required",
+   "details": {
+    "answers": [],
+    "cancelled": true,
+    "error": "no_questions"
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "1",
+      "header": "H",
+      "options": [
+       {
+        "label": "一",
+        "description": "1"
+       },
+       {
+        "label": "二",
+        "description": "2"
+       }
+      ]
+     },
+     {
+      "question": "2",
+      "header": "H",
+      "options": [
+       {
+        "label": "一",
+        "description": "1"
+       },
+       {
+        "label": "二",
+        "description": "2"
+       }
+      ]
+     },
+     {
+      "question": "3",
+      "header": "H",
+      "options": [
+       {
+        "label": "一",
+        "description": "1"
+       },
+       {
+        "label": "二",
+        "description": "2"
+       }
+      ]
+     },
+     {
+      "question": "4",
+      "header": "H",
+      "options": [
+       {
+        "label": "一",
+        "description": "1"
+       },
+       {
+        "label": "二",
+        "description": "2"
+       }
+      ]
+     },
+     {
+      "question": "5",
+      "header": "H",
+      "options": [
+       {
+        "label": "一",
+        "description": "1"
+       },
+       {
+        "label": "二",
+        "description": "2"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": null,
+   "text": "Error: At most 4 questions are allowed per invocation",
+   "details": {
+    "answers": [],
+    "cancelled": true,
+    "error": "too_many_questions"
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "同一个",
+      "header": "H",
+      "options": [
+       {
+        "label": "一",
+        "description": "1"
+       },
+       {
+        "label": "二",
+        "description": "2"
+       }
+      ]
+     },
+     {
+      "question": "同一个",
+      "header": "H",
+      "options": [
+       {
+        "label": "一",
+        "description": "1"
+       },
+       {
+        "label": "二",
+        "description": "2"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": null,
+   "text": "Error: Question text must be unique within an invocation",
+   "details": {
+    "answers": [],
+    "cancelled": true,
+    "error": "duplicate_question"
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "只有一项",
+      "header": "H",
+      "options": [
+       {
+        "label": "一",
+        "description": "1"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": null,
+   "text": "Error: Each question requires at least 2 options",
+   "details": {
+    "answers": [],
+    "cancelled": true,
+    "error": "empty_options"
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "保留的名字",
+      "header": "H",
+      "options": [
+       {
+        "label": "Other",
+        "description": "x"
+       },
+       {
+        "label": "Other",
+        "description": "y"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": null,
+   "text": "Error: Option label is reserved (Other, Type something., Next)",
+   "details": {
+    "answers": [],
+    "cancelled": true,
+    "error": "reserved_label"
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "保留的名字",
+      "header": "H",
+      "options": [
+       {
+        "label": "一",
+        "description": "1"
+       },
+       {
+        "label": "Type something.",
+        "description": "y"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": null,
+   "text": "Error: Option label is reserved (Other, Type something., Next)",
+   "details": {
+    "answers": [],
+    "cancelled": true,
+    "error": "reserved_label"
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "保留的名字",
+      "header": "H",
+      "options": [
+       {
+        "label": "Next\r",
+        "description": "1"
+       },
+       {
+        "label": "二",
+        "description": "2"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": null,
+   "text": "Error: Option label is reserved (Other, Type something., Next)",
+   "details": {
+    "answers": [],
+    "cancelled": true,
+    "error": "reserved_label"
+   }
+  },
+  {
+   "args": {
+    "questions": [
+     {
+      "question": "重复的选项",
+      "header": "H",
+      "options": [
+       {
+        "label": "一",
+        "description": "1"
+       },
+       {
+        "label": "一",
+        "description": "2"
+       }
+      ]
+     }
+    ]
+   },
+   "reply": null,
+   "text": "Error: Option labels must be unique within a question",
+   "details": {
+    "answers": [],
+    "cancelled": true,
+    "error": "duplicate_option_label"
+   }
+  }
+ ]
+}

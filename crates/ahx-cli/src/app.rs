@@ -1,3 +1,6 @@
+mod ask;
+#[cfg(test)]
+mod ask_tests;
 mod commands;
 mod complete;
 #[cfg(test)]
@@ -24,6 +27,7 @@ pub(crate) mod tree;
 #[cfg(test)]
 mod tree_tests;
 
+pub(crate) use ask::AskDialog;
 pub(crate) use complete::Completion;
 pub(crate) use dialog::{Dialog, ModelPicker, PAGE, ThinkingPicker, window};
 pub(crate) use sessions::SessionPicker;
@@ -39,8 +43,8 @@ use crate::{
 };
 use ahx_host::{
     Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage,
-    ImageContent, Message, ModelCatalog, PluginView, Plugins, QueueSnapshot, SessionStore, Shell,
-    ThinkingLevel, TurnEndReason, Usage,
+    ImageContent, Message, ModelCatalog, PluginView, Plugins, Questions, QueueSnapshot,
+    SessionStore, Shell, ThinkingLevel, TurnEndReason, Usage,
 };
 use ratatui::{layout::Rect, text::Line};
 use std::{
@@ -146,10 +150,14 @@ pub(crate) struct App {
     /// 指针停在对话区右边缘。
     hovering: bool,
     pub(crate) detour: Option<Detour>,
+    /// 要响一声铃，由主循环执行。
+    pub(crate) bell: bool,
     pub(crate) should_quit: bool,
     /// 上一次按 Ctrl-C 和 Esc 的时间，用来识别连按两次。
     last_interrupt: Option<Instant>,
     last_escape: Option<Instant>,
+    /// 上一次在输入框里打字的时间。
+    last_typed: Option<Instant>,
 
     pub(crate) expand_tools: bool,
     pub(crate) hide_thinking: bool,
@@ -178,12 +186,15 @@ pub(crate) struct App {
     pub(crate) busy: bool,
     run_active: bool,
     turn_started: Option<Duration>,
+    /// 本轮开始前已经累计等了用户多久，算用时要去掉之后等的部分。
+    waited_before: Duration,
     compacting: Option<String>,
     retrying: Option<Retry>,
     /// 当前这条回复已经流式显示过内容，收到完整消息时不再重复。
     streamed: bool,
     agent_queue: AgentQueue,
     pub(crate) queued_messages: QueueSnapshot,
+    questions: Questions,
 
     pub(crate) shell: Shell,
     /// 正在执行的 `!` 命令。
@@ -213,6 +224,7 @@ impl App {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         Self {
             agent_queue: agent.queue_handle(),
+            questions: agent.questions(),
             plugin_views: agent.plugins().views(),
             plugin_source: agent.plugins(),
             queued_messages: QueueSnapshot::default(),
@@ -241,9 +253,11 @@ impl App {
             scrolled_at: None,
             hovering: false,
             detour: None,
+            bell: false,
             should_quit: false,
             last_interrupt: None,
             last_escape: None,
+            last_typed: None,
             expand_tools: false,
             hide_thinking: false,
             external_editor: None,
@@ -264,6 +278,7 @@ impl App {
             busy: false,
             run_active: false,
             turn_started: None,
+            waited_before: Duration::ZERO,
             compacting: None,
             retrying: None,
             streamed: false,
@@ -330,15 +345,31 @@ impl App {
         self.busy.then_some(Activity::Working)
     }
 
+    /// 本轮用了多久，等用户回答提问的时间不算。
     pub(crate) fn elapsed(&self) -> Duration {
-        self.turn_started.map_or(Duration::ZERO, |started| {
-            self.motion.now.saturating_sub(started)
-        })
+        let Some(started) = self.turn_started else {
+            return Duration::ZERO;
+        };
+        let waited = self.questions.waited().saturating_sub(self.waited_before);
+        self.motion
+            .now
+            .saturating_sub(started)
+            .saturating_sub(waited)
+    }
+
+    /// 正在编辑的输入框：主输入框，或者提问对话框里自己写的回答。
+    pub(crate) fn editing(&mut self) -> &mut Editor {
+        match &mut self.dialog {
+            Some(Dialog::Ask(ask)) => &mut ask.own,
+            _ => &mut self.editor,
+        }
     }
 
     /// 需要持续重画：有东西在转，或者有短暂显示的内容还没消失。
     pub(crate) fn animating(&self) -> bool {
-        self.busy
+        // 提问对话框盖住了转圈的那一行，等上几小时也不用一直重画。
+        let asking = matches!(self.dialog, Some(Dialog::Ask(_)));
+        (self.busy && (!asking || self.transcript.ticking()))
             || self.shell_run.is_some()
             || self.flash.is_some()
             || self.just_scrolled()

@@ -98,7 +98,12 @@ pub(super) fn with_cursor(text: &str, column: usize, style: Style) -> Line<'stat
 }
 
 /// `─── ↑ 3 more ───`，没有隐藏的行时是整条横线。
-fn scroll_border(arrow: char, hidden: usize, width: usize, color: Style) -> Line<'static> {
+pub(super) fn scroll_border(
+    arrow: char,
+    hidden: usize,
+    width: usize,
+    color: Style,
+) -> Line<'static> {
     let label = format!(" {arrow} {hidden} more ");
     let size = text_width(&label);
     if hidden == 0 || size + 2 > width {

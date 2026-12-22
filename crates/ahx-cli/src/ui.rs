@@ -1,5 +1,6 @@
 //! 全屏界面的绘制：上面是滚动的对话区，下面依次是排队消息、插件面板、输入框或选择器、页脚。
 
+mod ask;
 mod chat;
 mod composer;
 mod dialogs;
@@ -49,7 +50,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
         size
     };
     let footer_height = take(footer.len(), 1);
-    let (input, menu) = input_lines(app, screen);
+    let (input, menu) = input_lines(app, screen, screen.height - 1 - footer_height);
     let input_height = take(input.height(), 3);
     let menu_height = take(menu.len(), 0);
     let queue_height = take(queue.len(), 0);
@@ -137,8 +138,8 @@ impl Input {
     }
 }
 
-/// 选择器和补全菜单的内容；两者不会同时出现。
-fn input_lines(app: &mut App, screen: Rect) -> (Input, Vec<Line<'static>>) {
+/// 选择器和补全菜单的内容；两者不会同时出现。`room` 是最多能占的行数。
+fn input_lines(app: &mut App, screen: Rect, room: u16) -> (Input, Vec<Line<'static>>) {
     let width = usize::from(screen.width);
     // 列表按屏幕高度收缩，标题、搜索框和边线占去约 10 行。
     let rows = usize::from(screen.height / 2).saturating_sub(5).max(3);
@@ -162,6 +163,7 @@ fn input_lines(app: &mut App, screen: Rect) -> (Input, Vec<Line<'static>>) {
             let height = usize::from(screen.height) * 4 / 5;
             tree::panel(picker, &app.theme, width, height)
         }
+        Some(Dialog::Ask(ask)) => ask::panel(ask, &app.theme, screen, room),
         None => {
             let height = composer::height(app, screen.width, screen.height);
             let menu = app

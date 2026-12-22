@@ -87,6 +87,41 @@ fn tool_blocks_match_pi() {
     }
 }
 
+/// 样本由 `scripts/pi_ask_fixtures.mjs` 驱动参考扩展生成。
+#[test]
+fn questions_and_answers_match_the_extension() {
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../tests/fixtures/pi_ask.json")).unwrap();
+    let theme = Theme::markers();
+    for case in fixture["receipts"].as_array().unwrap() {
+        let output = case["text"].as_str().map(|text| ToolOutput {
+            text: text.to_owned(),
+            details: case["details"].clone(),
+        });
+        let call = ToolCall {
+            id: "id".into(),
+            name: "ask_user_question".into(),
+            arguments: case["args"].clone(),
+            status: if output.is_some() {
+                ToolStatus::Done
+            } else {
+                ToolStatus::Running
+            },
+            output,
+            started: None,
+            took: None,
+        };
+        let width = usize::try_from(case["width"].as_u64().unwrap()).unwrap();
+        let env = Env {
+            expanded: case["expanded"] == true,
+            ..env(&theme, width)
+        };
+        let ours = draw(vec![Item::Tool(Box::new(call))], &env);
+        let what = format!("{width} 列 {}", case["args"]);
+        assert_same(&ours, &case["lines"], &what);
+    }
+}
+
 #[test]
 fn shell_blocks_match_pi() {
     let fixture = blocks();

@@ -12,4 +12,4 @@ pub(crate) use diff::render as render_diff;
 pub(crate) use highlight::{Highlighter, language_of, warm_up};
 pub(crate) use markdown::{Format, Markdown};
 pub(crate) use plain::plain;
-pub(crate) use wrap::{breaks_anywhere, line_width, truncate, width, wrap};
+pub(crate) use wrap::{breaks_anywhere, line_width, truncate, width, wrap, wrap_spans};

@@ -91,7 +91,8 @@ impl App {
 
     fn turn_wheel(&mut self, column: u16, row: u16, direction: isize, fast: bool) {
         let rows = self.wheel.rows(direction, Instant::now());
-        if self.dialog.is_some() {
+        let asking = matches!(self.dialog, Some(Dialog::Ask(_)));
+        if self.dialog.is_some() && !asking {
             self.dialog_wheel(direction);
         } else if self.regions.menu.contains((column, row).into())
             && let Some(menu) = &mut self.completion

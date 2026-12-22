@@ -11,6 +11,7 @@ use crossterm::{
         KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
+    style::Print,
     terminal::{
         BeginSynchronizedUpdate, EndSynchronizedUpdate, EnterAlternateScreen, LeaveAlternateScreen,
         SetTitle, disable_raw_mode, enable_raw_mode,
@@ -80,6 +81,11 @@ impl Session {
     pub(crate) fn set_title(&self, title: &str) {
         let title: String = title.chars().filter(|c| !c.is_control()).collect();
         let _ = execute!(io::stdout(), SetTitle(title));
+    }
+
+    /// 响铃；终端怎么提醒由它自己的设置决定。
+    pub(crate) fn ring(&self) {
+        let _ = execute!(io::stdout(), Print('\x07'));
     }
 
     /// 暂时把终端还给别的程序。

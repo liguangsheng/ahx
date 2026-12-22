@@ -3,11 +3,11 @@
 
 use super::draw;
 use crate::{
-    app::App,
+    app::{App, AskDialog, Dialog},
     test_support::{self, assistant, reply, thought, tool_result, user},
     transcript::Item,
 };
-use ahx_host::{AgentEvent, Message, StopReason};
+use ahx_host::{AgentEvent, Message, Question, QuestionOption, StopReason};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -93,6 +93,9 @@ fn key(random: &mut Random) -> Event {
         Char('a'),
         Char(' '),
         Char('👍'),
+        Char('n'),
+        Char('1'),
+        Char('3'),
     ];
     let control = [
         Char('a'),
@@ -110,6 +113,8 @@ fn key(random: &mut Random) -> Event {
         Char('j'),
         Char('v'),
         Char('x'),
+        Char('g'),
+        Char(']'),
         Left,
         Right,
         Up,
@@ -147,7 +152,7 @@ fn mouse(random: &mut Random, width: u16, height: u16) -> Event {
 /// 收到模型或工具的下一段内容。
 fn arrive(random: &mut Random, app: &mut App, serial: usize) {
     let id = format!("call-{}", serial / 3);
-    let event = match random.below(8) {
+    let event = match random.below(9) {
         0 => AgentEvent::TextDelta(text(random, 6)),
         1 => AgentEvent::ThinkingDelta(text(random, 6)),
         2 => added(user(&text(random, 20))),
@@ -166,12 +171,40 @@ fn arrive(random: &mut Random, app: &mut App, serial: usize) {
             let content = vec![thought(&text(random, 9))];
             added(Message::Assistant(assistant(content, StopReason::Aborted)))
         }
-        _ => {
+        7 => {
             app.transcript.push(Item::warning(text(random, 9)));
+            return;
+        }
+        _ => {
+            if app.dialog.is_none() {
+                let asked = questions(random);
+                app.dialog = Some(Dialog::Ask(Box::new(AskDialog::new(0, &asked))));
+            }
             return;
         }
     };
     app.apply_event(event);
+}
+
+fn questions(random: &mut Random) -> Vec<Question> {
+    (0..=random.below(4))
+        .map(|_| {
+            let previewed = random.below(2) == 0;
+            let options = (0..random.below(6))
+                .map(|_| QuestionOption {
+                    label: text(random, 4),
+                    description: text(random, 12),
+                    preview: (previewed && random.below(3) > 0).then(|| text(random, 40)),
+                })
+                .collect();
+            Question {
+                header: text(random, 3),
+                text: text(random, 20),
+                options,
+                multiple: random.below(3) == 0,
+            }
+        })
+        .collect()
 }
 
 fn added(message: Message) -> AgentEvent {
@@ -179,7 +212,16 @@ fn added(message: Message) -> AgentEvent {
 }
 
 fn call(random: &mut Random, call_id: String) -> AgentEvent {
-    let tools = ["read", "bash", "edit", "write", "grep", "todo", "other"];
+    let tools = [
+        "read",
+        "bash",
+        "edit",
+        "write",
+        "grep",
+        "todo",
+        "ask_user_question",
+        "other",
+    ];
     AgentEvent::ToolCallStarted {
         call_id,
         name: random.pick(&tools).into(),
@@ -190,6 +232,7 @@ fn call(random: &mut Random, call_id: String) -> AgentEvent {
             "pattern": text(random, 2),
             "edits": [{"oldText": text(random, 4), "newText": text(random, 4)}],
             "action": "set",
+            "questions": [{"header": text(random, 2), "question": text(random, 9)}, text(random, 2)],
         }),
     }
 }

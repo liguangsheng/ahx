@@ -28,6 +28,28 @@ pub(super) fn turn_outcome_label(reason: &TurnEndReason) -> &'static str {
     }
 }
 
+/// 计一轮用了多久，等用户回答提问的时间不算。
+pub(super) struct Timer {
+    started: Instant,
+    questions: Questions,
+    waited: Duration,
+}
+
+impl Timer {
+    pub(super) fn start(questions: Questions) -> Self {
+        Self {
+            started: Instant::now(),
+            waited: questions.waited(),
+            questions,
+        }
+    }
+
+    pub(super) fn millis(&self) -> u64 {
+        let waited = self.questions.waited().saturating_sub(self.waited);
+        self.started.elapsed().saturating_sub(waited).as_millis() as u64
+    }
+}
+
 impl App {
     pub(crate) fn start_turn(&mut self, prompt: String, images: Vec<ImageContent>) {
         if self.busy {
@@ -37,10 +59,10 @@ impl App {
         let agent = Arc::clone(&self.agent);
         let events = self.event_tx.clone();
         let thinking_level = self.thinking_level;
+        let timer = Timer::start(self.questions.clone());
         self.turn_task = Some(tokio::spawn(async move {
             let mut agent = agent.lock().await;
             agent.set_thinking_level(thinking_level);
-            let started = Instant::now();
             let result = agent
                 .run_turn_with_images(&prompt, images, cancellation, |event| {
                     let _ = events.send(event);
@@ -49,7 +71,7 @@ impl App {
             let entry = agent.record_turn_status(
                 turn_outcome_label(&result.end_reason).into(),
                 local_timestamp(),
-                started.elapsed().as_millis() as u64,
+                timer.millis(),
                 result.usage.total_tokens,
                 result.rounds,
             );
@@ -63,6 +85,7 @@ impl App {
         self.cancel_token = Some(cancellation.clone());
         self.busy = true;
         self.turn_started = Some(self.motion.now);
+        self.waited_before = self.questions.waited();
         self.streamed = false;
         cancellation
     }

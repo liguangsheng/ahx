@@ -1,5 +1,7 @@
 //! 工具调用块：标题、输出和状态底色，各工具的写法同 Pi 的 renderers。
 
+mod ask;
+
 use super::{
     Env,
     block::{Block, EXPAND_KEY},
@@ -74,6 +76,7 @@ impl ToolCall {
             "grep" => painter.grep(),
             "find" => painter.find(),
             "ls" => painter.ls(),
+            "ask_user_question" => painter.ask(),
             "todo" if !painter.todo() => return Vec::new(),
             "todo" => {}
             _ => painter.other(),

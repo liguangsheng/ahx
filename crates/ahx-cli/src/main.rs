@@ -621,6 +621,10 @@ async fn run_loop(
                 let was_animating = app.animating();
                 app.tick();
                 dirty |= app.poll_plugins();
+                dirty |= app.poll_questions();
+                if std::mem::take(&mut app.bell) {
+                    session.ring();
+                }
                 dirty |= app.poll_shell().await;
                 dirty |= app.poll_background().await;
                 dirty |= app.reap_task().await;
@@ -648,11 +652,11 @@ async fn run_loop(
                     session.pause()?;
                     println!("Launching external editor: {command}");
                     println!("ahx will resume when the editor exits.");
-                    let draft = app.editor.expanded();
+                    let draft = app.editing().expanded();
                     let edited = signals.lend(files::edit(&command, &draft)).await;
                     session.resume()?;
                     match edited {
-                        Ok(text) => app.editor.set_text(&text),
+                        Ok(text) => app.editing().set_text(&text),
                         Err(error) => app.transcript.status(error.to_string()),
                     }
                 }

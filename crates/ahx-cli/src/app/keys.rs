@@ -38,7 +38,7 @@ impl App {
             self.interrupt();
             return;
         }
-        if self.completion_key(key) {
+        if self.completion_key(key) || self.scroll_key(key) {
             return;
         }
         match key.code {
@@ -63,13 +63,6 @@ impl App {
             KeyCode::F(1) => self.show_hotkeys(),
 
             KeyCode::Up if alt => self.restore_queue(),
-            KeyCode::Up if ctrl => self.jump_to_prompt(-1),
-            KeyCode::Down if ctrl => self.jump_to_prompt(1),
-            KeyCode::Home if ctrl => self.transcript.scroll_to_start(),
-            KeyCode::End if ctrl => self.transcript.scroll_to_end(),
-            KeyCode::PageUp if !ctrl => self.scroll_page(-1),
-            KeyCode::PageDown if !ctrl => self.scroll_page(1),
-
             KeyCode::Tab => self.tab(),
             KeyCode::Enter if alt && self.busy => self.queue_follow_up(),
             KeyCode::Enter if alt => self.submit_input().await,
@@ -77,7 +70,24 @@ impl App {
         }
     }
 
+    /// 滚动对话区的键；回答提问时也能用。返回是否认识这个键。
+    pub(super) fn scroll_key(&mut self, key: KeyEvent) -> bool {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Up if ctrl && !alt => self.jump_to_prompt(-1),
+            KeyCode::Down if ctrl => self.jump_to_prompt(1),
+            KeyCode::Home if ctrl => self.transcript.scroll_to_start(),
+            KeyCode::End if ctrl => self.transcript.scroll_to_end(),
+            KeyCode::PageUp if !ctrl => self.scroll_page(-1),
+            KeyCode::PageDown if !ctrl => self.scroll_page(1),
+            _ => return false,
+        }
+        true
+    }
+
     async fn edit(&mut self, key: KeyEvent) {
+        self.last_typed = Some(Instant::now());
         match self.editor.handle(key) {
             Outcome::Submit => self.submit_input().await,
             Outcome::Changed => self.refresh_completion(),
@@ -172,7 +182,7 @@ impl App {
     }
 
     /// 编辑器依次取设置、VISUAL、EDITOR，都没有时用 nano。
-    fn edit_externally(&mut self) {
+    pub(super) fn edit_externally(&mut self) {
         let command = self
             .external_editor
             .clone()

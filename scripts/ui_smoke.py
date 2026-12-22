@@ -405,6 +405,25 @@ class Model(http.server.BaseHTTPRequestHandler):
             assert messages[-2]["role"] == "user" and "Todo plan after compaction:" in messages[-2]["content"], messages[-3:]
             assert "[in_progress] Write state" in messages[-2]["content"], messages[-2]
             choice = {"index": 0, "delta": {"content": "TODO_RESTORED"}, "finish_reason": "stop"}
+        elif user in ("ask smoke", "ask again"):
+            replies = [m["content"] for m in messages if m["role"] == "tool"]
+            if len(replies) < (1 if user == "ask smoke" else 2):
+                option = lambda label, **more: {"label": label, "description": f"{label} in detail", **more}
+                questions = [
+                    {"question": "Which layout?", "header": "Layout", "options": [
+                        option("Columns", preview="```\nCOLUMNS_SKETCH\n```"), option("Rows", preview="ROWS_SKETCH")]},
+                    {"question": "Which features?", "header": "Features", "multiSelect": True, "options": [option("Search"), option("Export")]},
+                ]
+                call = {"name": "ask_user_question", "arguments": json.dumps({"questions": questions})}
+                choice = {"index": 0, "delta": {"tool_calls": [{"index": 0, "id": f"ask-{len(replies)}", "type": "function", "function": call}]}, "finish_reason": "tool_calls"}
+            else:
+                expected = {
+                    "ask smoke": 'User has answered your questions: "Which layout?"="Rows". selected preview: ROWS_SKETCH. '
+                                 '"Which features?"="Search, my own". You can now continue with the user\'s answers in mind.',
+                    "ask again": "User declined to answer questions",
+                }[user]
+                assert replies[-1] == expected, replies
+                choice = {"index": 0, "delta": {"content": f"{user} done"}, "finish_reason": "stop"}
         elif "context summarization assistant" in messages[0].get("content", ""):
             choice = {"index": 0, "delta": {"content": "## Goal\\nPreserve the smoke-test context."}, "finish_reason": "stop"}
         elif user in ("queue start", "queue abort"):
@@ -545,9 +564,9 @@ def open_terminal(command, env):
     return process, master
 
 
-def todo_panel_follows_the_session(command, env):
-    process, master = open_terminal(command + ["--tools", "+todo", "todo smoke"], env)
-    screen = Screen(120, 36)
+def watch(process, master):
+    """返回画面、到目前为止的原始输出，以及等画面满足条件的函数。"""
+    screen, output = Screen(120, 36), bytearray()
 
     def wait(label, ready):
         deadline = time.monotonic() + 8
@@ -555,9 +574,45 @@ def todo_panel_follows_the_session(command, env):
             assert time.monotonic() < deadline and process.poll() is None, f"等待 {label} 超时\n{screen.text}"
             if select.select([master], [], [], 0.05)[0]:
                 chunk = os.read(master, 65536)
+                output.extend(chunk)
                 answer(master, chunk)
                 screen.feed(chunk)
 
+    return screen, output, wait
+
+
+def questions_wait_for_the_user(command, env):
+    process, master = open_terminal(command + ["--tools", "+ask_user_question", "ask smoke"], env)
+    screen, output, wait = watch(process, master)
+    try:
+        wait("提问对话框", lambda text: "Which layout?" in text and "COLUMNS_SKETCH" in text)
+        # 设置标题等转义序列也以 BEL 结尾，去掉之后还有的才是响铃。
+        assert b"\x07" in re.sub(rb"\x1b\][^\x07\x1b]*(\x07|\x1b\\\\)", b"", output), "弹出时应响铃"
+        os.write(master, b"\x1b[B")
+        wait("预览跟着光标", lambda text: "ROWS_SKETCH" in text and "COLUMNS_SKETCH" not in text)
+        os.write(master, b"2")
+        wait("下一题", lambda text: "Which features?" in text and "■ Layout" in text)
+        os.write(master, b"13my own\t")
+        wait("提交页", lambda text: "Ready to submit your answers?" in text and "→ Search, my own" in text)
+        os.write(master, b"\r")
+        wait("交回答案", lambda text: "ask smoke done" in text and "Ask Layout · Features" in text)
+
+        os.write(master, b"ask again\r")
+        wait("再次提问", lambda text: "□ Layout" in text)
+        os.write(master, b"\x1b")
+        wait("放弃回答", lambda text: "ask again done" in text and "✗ no answer" in text)
+        os.write(master, b"\x04")
+        assert process.wait(timeout=5) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        os.close(master)
+
+
+def todo_panel_follows_the_session(command, env):
+    process, master = open_terminal(command + ["--tools", "+todo", "todo smoke"], env)
+    screen, _, wait = watch(process, master)
     plan = ["1. Build · 0/2", "∼ Writing the state module", "● Write state", "○ Write tool", "2. Docs · 0/1"]
     try:
         wait("计划面板", lambda text: "TODO_PLANNED" in text and all(line in text for line in plan))
@@ -1055,8 +1110,9 @@ def main():
             }, bash_entries
             assert {message["excludeFromContext"] for message in bash_entries} == {False, True}, bash_entries
             todo_panel_follows_the_session(launch + ["--no-session"], env)
+            questions_wait_for_the_user(launch + ["--no-session"], env)
             closing_terminal_ends_commands(launch + ["--no-session"], env, workspace)
-            print("PASS: 信任对话框、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、关闭终端时结束命令")
+            print("PASS: 信任对话框、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、关闭终端时结束命令")
     finally:
         if process and process.poll() is None:
             process.kill()

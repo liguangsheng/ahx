@@ -131,6 +131,13 @@ impl Transcript {
         self.entries.iter().map(|entry| &entry.item)
     }
 
+    /// 这一轮里有工具在计时，要不断重画。
+    pub(crate) fn ticking(&self) -> bool {
+        let turn = self.items().rev();
+        let mut turn = turn.take_while(|item| !matches!(item, Item::User(_)));
+        turn.any(|item| matches!(item, Item::Tool(call) if call.ticking()))
+    }
+
     pub(crate) fn clear(&mut self) {
         *self = Self {
             height: self.height,

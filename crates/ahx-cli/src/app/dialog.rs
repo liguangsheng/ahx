@@ -10,6 +10,7 @@ pub(crate) enum Dialog {
     Thinking(ThinkingPicker),
     Sessions(SessionPicker),
     Tree(TreePicker),
+    Ask(Box<AskDialog>),
 }
 
 /// matches 是目录下标，已按显示顺序排好。
@@ -70,12 +71,17 @@ impl App {
             Some(Dialog::Thinking(_)) => self.thinking_picker_key(key),
             Some(Dialog::Sessions(_)) => self.session_picker_key(key).await,
             Some(Dialog::Tree(_)) => self.tree_picker_key(key).await,
+            Some(Dialog::Ask(_)) => self.ask_key(key),
             None => {}
         }
     }
 
-    /// 粘贴到搜索框。
+    /// 粘贴到搜索框，或者提问对话框里正在写的地方。
     pub(super) fn dialog_paste(&mut self, text: &str) {
+        if let Some(Dialog::Ask(ask)) = &mut self.dialog {
+            ask.paste(text);
+            return;
+        }
         let text = text.replace(['\r', '\n'], " ");
         match &mut self.dialog {
             Some(Dialog::Model(picker)) => {
@@ -87,7 +93,7 @@ impl App {
                 picker.selected = 0;
             }
             Some(Dialog::Tree(picker)) => picker.search_for(&text),
-            Some(Dialog::Thinking(_)) | None => {}
+            Some(Dialog::Thinking(_) | Dialog::Ask(_)) | None => {}
         }
     }
 
@@ -104,7 +110,7 @@ impl App {
                 let total = picker.visible().len();
                 (&mut picker.selected, total)
             }
-            None => return,
+            Some(Dialog::Ask(_)) | None => return,
         };
         *selected = selected
             .saturating_add_signed(delta)

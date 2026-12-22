@@ -4,8 +4,8 @@ use crate::{
 };
 use ahx_core::{
     Agent, AgentConfig, AssistantMessage, CompletionRequest, ContentBlock, Entry, EntryPayload,
-    Message, Model, ModelError, StopReason, TextSink, ToolRegistry, ToolResultMessage, Usage,
-    UserMessage, async_trait,
+    Message, Model, ModelError, Questions, StopReason, TextSink, ToolRegistry, ToolResultMessage,
+    Usage, UserMessage, async_trait,
 };
 use ahx_host::{ModelCatalog, StartupOptions, TrustDecider, TrustDecision, TrustPrompt, prepare};
 use anyhow::Result;
@@ -46,13 +46,16 @@ impl TrustDecider for NoTrust {
 }
 
 pub(crate) fn app() -> App {
-    let mut app = App::new(
-        Agent::new(IdleModel, ToolRegistry::new(), AgentConfig::default()),
-        "/workspace/ahx".into(),
-        true,
-    );
+    app_and_questions().0
+}
+
+/// 界面，以及工具向它提问的通道。
+pub(crate) fn app_and_questions() -> (App, Questions) {
+    let agent = Agent::new(IdleModel, ToolRegistry::new(), AgentConfig::default());
+    let questions = agent.questions();
+    let mut app = App::new(agent, "/workspace/ahx".into(), true);
     app.motion.now = Duration::from_secs(1);
-    app
+    (app, questions)
 }
 
 pub(crate) async fn catalog() -> ModelCatalog {

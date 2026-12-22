@@ -148,6 +148,21 @@ pub(crate) fn wrap(line: &Line<'_>, limit: usize) -> Vec<Line<'static>> {
     rows
 }
 
+/// 折行放下一段可能带 `\n` 的文字，每个 `\n` 都另起一行。
+pub(crate) fn wrap_spans(spans: &[Span<'static>], limit: usize) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::default()];
+    for span in spans {
+        for (index, part) in span.content.split('\n').enumerate() {
+            if index > 0 {
+                lines.push(Line::default());
+            }
+            let last = lines.last_mut().expect("starts with one line");
+            last.push_span(Span::styled(part.to_owned(), span.style));
+        }
+    }
+    lines.iter().flat_map(|line| wrap(line, limit)).collect()
+}
+
 /// 超宽时截断并接上 `ellipsis`；省略号不带样式，同 Pi。
 pub(crate) fn truncate(line: &Line<'_>, limit: usize, ellipsis: &'static str) -> Line<'static> {
     let cells = cells(line);

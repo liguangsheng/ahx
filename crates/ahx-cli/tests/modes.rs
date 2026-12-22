@@ -530,6 +530,25 @@ fn sigint_cancels_print_turn_and_exits_nonzero() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("已中断"));
 }
 
+/// 打印和 JSON 模式没有人能回答，启用了提问也不提供给模型。
+#[test]
+fn questions_are_not_offered_without_an_interface() {
+    let (home, workspace) = layout();
+    fs::write(
+        home.path().join("settings.json"),
+        r#"{"defaultTools":["+ask_user_question"]}"#,
+    )
+    .unwrap();
+    for mode in [&["--print"][..], &["--mode", "json"]] {
+        let server = MockServer::start(Scenario::Success);
+        let arguments = [mode, &["--no-session", "hello"]].concat();
+        let output = invoke(&server, home.path(), workspace.path(), &arguments, None);
+        assert_eq!(output.status.code(), Some(0));
+        let request = server.requests()[0].to_string();
+        assert!(request.contains("\"bash\"") && !request.contains("ask_user_question"));
+    }
+}
+
 #[test]
 fn todo_is_opt_in_and_its_plan_is_saved_with_the_tool_result() {
     let tool_names = |request: &Value| -> Vec<String> {

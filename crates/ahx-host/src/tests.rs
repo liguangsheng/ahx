@@ -12,7 +12,7 @@ fn config(workspace: &std::path::Path) -> config::Config {
 
 fn declared(choice: &Choice<'_>) -> Vec<String> {
     let dir = tempfile::tempdir().unwrap();
-    let (registry, _) = registry(&config(dir.path()), choice).unwrap();
+    let (registry, _) = registry(&config(dir.path()), choice, true).unwrap();
     registry
         .definitions()
         .iter()
@@ -22,7 +22,7 @@ fn declared(choice: &Choice<'_>) -> Vec<String> {
 
 fn declared_json(choice: &Choice<'_>) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
-    let (registry, _) = registry(&config(dir.path()), choice).unwrap();
+    let (registry, _) = registry(&config(dir.path()), choice, true).unwrap();
     registry
         .definitions()
         .iter()
@@ -67,7 +67,15 @@ fn tool_selection_keeps_pi_order() {
     assert_eq!(
         pick(&["*"]),
         [
-            "read", "bash", "edit", "write", "grep", "find", "ls", "todo"
+            "read",
+            "bash",
+            "edit",
+            "write",
+            "grep",
+            "find",
+            "ls",
+            "todo",
+            "ask_user_question"
         ]
     );
 
@@ -93,19 +101,27 @@ fn tool_selection_keeps_pi_order() {
 #[test]
 fn unselected_tools_stay_registered_but_hidden() {
     let dir = tempfile::tempdir().unwrap();
-    let (chosen, _) = registry(&config(dir.path()), &Choice::default()).unwrap();
+    let (chosen, _) = registry(&config(dir.path()), &Choice::default(), true).unwrap();
     assert!(chosen.get("grep").is_none());
     assert!(chosen.get("find").is_none());
     assert_eq!(
         chosen.names(),
         [
-            "ls", "read", "grep", "write", "edit", "find", "bash", "todo"
+            "ls",
+            "read",
+            "grep",
+            "write",
+            "edit",
+            "find",
+            "bash",
+            "todo",
+            "ask_user_question"
         ]
     );
 
     // 读写文件和执行命令是基本功能，不算插件。
     let plugins: Vec<_> = chosen.manifests().iter().map(|item| &item.name).collect();
-    assert_eq!(plugins, ["todo"]);
+    assert_eq!(plugins, ["todo", "ask"]);
 
     let typo = vec!["nope".to_owned()];
     let error = registry(
@@ -114,10 +130,31 @@ fn unselected_tools_stay_registered_but_hidden() {
             tools: Some(&typo),
             ..Choice::default()
         },
+        true,
     )
     .err()
     .unwrap();
     assert!(error.to_string().contains("'nope'"), "{error}");
+}
+
+#[test]
+fn tools_that_wait_for_the_user_need_an_interface() {
+    let dir = tempfile::tempdir().unwrap();
+    let extra = vec!["+todo".to_owned(), "+ask_user_question".to_owned()];
+    let choice = Choice {
+        default_tools: Some(&extra),
+        ..Choice::default()
+    };
+    let offered = |interactive| {
+        let (registry, _) = registry(&config(dir.path()), &choice, interactive).unwrap();
+        let definitions = registry.definitions().iter();
+        definitions
+            .map(|definition| definition.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let basic = ["read", "bash", "edit", "write", "todo"];
+    assert_eq!(offered(false), basic);
+    assert_eq!(offered(true), [&basic[..], &["ask_user_question"]].concat());
 }
 
 fn write_prompt_files(root: &std::path::Path, files: Option<&Value>) {
@@ -162,7 +199,7 @@ fn render_prompt_case(
         tools: selected.as_deref(),
         ..Choice::default()
     };
-    let (registry, _) = registry(&config(workspace), &choice).unwrap();
+    let (registry, _) = registry(&config(workspace), &choice, true).unwrap();
     let sources = crate::prompt::Sources {
         system: system_prompt,
         append: &append,

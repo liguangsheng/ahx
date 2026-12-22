@@ -10,6 +10,7 @@ ahx-core.workspace = true
 ahx-openai.workspace = true
 ahx-anthropic.workspace = true
 ahx-google.workspace = true
+ahx-ask.workspace = true
 ahx-todo.workspace = true
 ahx-tools.workspace = true
 anyhow.workspace = true
