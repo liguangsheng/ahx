@@ -1,6 +1,7 @@
 mod app;
 mod files;
 mod motion;
+mod signals;
 mod startup;
 mod terminal;
 #[cfg(test)]
@@ -18,6 +19,7 @@ use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use crossterm::event::EventStream;
 use futures::StreamExt;
 use serde_json::Value;
+use signals::ExitSignals;
 use std::{
     io::{self, BufWriter, IsTerminal, Read, Write},
     path::PathBuf,
@@ -346,10 +348,10 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     } else {
         app.start_next_initial_prompt();
     }
-    let result = run_loop(&mut session, &mut app, &mut input).await;
+    let mut signals = ExitSignals::listen().context("监听退出信号失败")?;
+    let result = run_loop(&mut session, &mut app, &mut input, &mut signals).await;
     app.shutdown().await;
-    result?;
-    Ok(ExitCode::SUCCESS)
+    Ok(result?.map_or(ExitCode::SUCCESS, ExitCode::from))
 }
 
 async fn run_print(options: StartupOptions, messages: Vec<InitialPrompt>) -> Result<ExitCode> {
@@ -364,12 +366,13 @@ async fn run_print(options: StartupOptions, messages: Vec<InitialPrompt>) -> Res
         eprintln!("Warning: {warning}");
     }
     let mut agent = prepared.agent;
+    let mut signals = ExitSignals::listen().context("监听退出信号失败")?;
     let mut final_text = String::new();
     let mut end_reason = TurnEndReason::Completed;
-    let mut interrupted = false;
+    let mut interrupted = None;
     for prompt in messages {
         let mut assistant_text = String::new();
-        let (result, was_interrupted) = run_turn_with_interrupt(&mut agent, &prompt, |event| {
+        let (result, signal) = run_turn_with_signals(&mut agent, &prompt, &mut signals, |event| {
             match &event {
                 AgentEvent::RetryStarted {
                     attempt,
@@ -393,11 +396,11 @@ async fn run_print(options: StartupOptions, messages: Vec<InitialPrompt>) -> Res
                 assistant_text = message.text();
             }
         })
-        .await?;
+        .await;
         final_text = assistant_text;
         end_reason = result.end_reason;
-        if was_interrupted {
-            interrupted = true;
+        if signal.is_some() {
+            interrupted = signal;
             end_reason = TurnEndReason::Interrupted;
             break;
         }
@@ -432,10 +435,11 @@ async fn run_json(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resu
     write_json_line(&mut stdout, &prepared.session_header)?;
 
     let mut encoder = JsonEventEncoder::default();
-    let mut interrupted = false;
+    let mut signals = ExitSignals::listen().context("监听退出信号失败")?;
+    let mut interrupted = None;
     for prompt in messages {
         let mut output_error = None;
-        let (_result, was_interrupted) = run_turn_with_interrupt(&mut agent, &prompt, |event| {
+        let (_result, signal) = run_turn_with_signals(&mut agent, &prompt, &mut signals, |event| {
             if output_error.is_some() {
                 return;
             }
@@ -446,28 +450,26 @@ async fn run_json(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resu
                 }
             }
         })
-        .await?;
+        .await;
         if let Some(error) = output_error {
             return Err(error);
         }
-        if was_interrupted {
-            interrupted = true;
+        if signal.is_some() {
+            interrupted = signal;
             break;
         }
     }
     stdout.flush()?;
-    Ok(if interrupted {
-        ExitCode::from(130)
-    } else {
-        ExitCode::SUCCESS
-    })
+    Ok(interrupted.map_or(ExitCode::SUCCESS, ExitCode::from))
 }
 
-async fn run_turn_with_interrupt(
+/// 运行一轮；收到退出信号时取消并等它收尾，同时返回对应的退出码。
+async fn run_turn_with_signals(
     agent: &mut Agent,
     prompt: &InitialPrompt,
+    signals: &mut ExitSignals,
     emit: impl FnMut(AgentEvent) + Send,
-) -> Result<(ahx_host::TurnResult, bool)> {
+) -> (ahx_host::TurnResult, Option<u8>) {
     let cancellation = CancellationToken::new();
     let turn = agent.run_turn_with_images(
         &prompt.content,
@@ -478,19 +480,18 @@ async fn run_turn_with_interrupt(
     tokio::pin!(turn);
     tokio::select! {
         biased;
-        signal = tokio::signal::ctrl_c() => {
-            signal.context("监听 SIGINT 失败")?;
+        code = signals.recv() => {
             cancellation.cancel();
-            Ok((turn.await, true))
+            (turn.await, Some(code))
         }
-        result = &mut turn => Ok((result, false)),
+        result = &mut turn => (result, None),
     }
 }
 
-fn print_exit_code(reason: &TurnEndReason, interrupted: bool) -> ExitCode {
-    if interrupted {
+fn print_exit_code(reason: &TurnEndReason, interrupted: Option<u8>) -> ExitCode {
+    if let Some(code) = interrupted {
         eprintln!("已中断");
-        return ExitCode::from(130);
+        return ExitCode::from(code);
     }
     match reason {
         TurnEndReason::Completed => ExitCode::SUCCESS,
@@ -556,11 +557,18 @@ fn prompt_source_label(source: &PromptSource) -> String {
     }
 }
 
-async fn run_loop(session: &mut Session, app: &mut App, input: &mut EventStream) -> Result<()> {
+/// 收到退出信号时返回对应的退出码，用户主动退出时返回 None。
+async fn run_loop(
+    session: &mut Session,
+    app: &mut App,
+    input: &mut EventStream,
+    signals: &mut ExitSignals,
+) -> Result<Option<u8>> {
     let mut next_frame = Instant::now();
     let mut dirty = true;
     while !app.should_quit {
         tokio::select! {
+            code = signals.recv() => return Ok(Some(code)),
             incoming = input.next() => {
                 let Some(event) = incoming else { break };
                 app.handle_event(event?).await;
@@ -591,7 +599,7 @@ async fn run_loop(session: &mut Session, app: &mut App, input: &mut EventStream)
             next_frame = next_frame.min(Instant::now() + Duration::from_millis(33));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]

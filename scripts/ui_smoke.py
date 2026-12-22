@@ -377,7 +377,10 @@ class Model(http.server.BaseHTTPRequestHandler):
             self.server.slow_started.set()
             self.server.release.wait(15)
             return
-        if "context summarization assistant" in messages[0].get("content", ""):
+        if user == "hangup smoke":
+            command = "echo $$ > hangup.pid; exec sleep 60"
+            choice = {"index": 0, "delta": {"tool_calls": [{"index": 0, "id": "hangup", "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": command})}}]}, "finish_reason": "tool_calls"}
+        elif "context summarization assistant" in messages[0].get("content", ""):
             choice = {"index": 0, "delta": {"content": "## Goal\\nPreserve the smoke-test context."}, "finish_reason": "stop"}
         elif user in ("queue start", "queue abort"):
             marker = "QUEUE_ABORT_WAIT" if user == "queue abort" else "QUEUE_TOOL_WAIT"
@@ -485,6 +488,43 @@ def startup_errors(binary, env, workspace):
     with tempfile.TemporaryDirectory(prefix="ahx-home-") as home:
         Path(home, "settings.json").write_text('{"defaultTools": ["nope"]}\n')
         fails([], "defaultTools：未知工具 'nope'", home)
+
+
+def closing_terminal_ends_commands(command, env, workspace):
+    # 关闭终端后 ahx 应正常退出，并结束仍在执行的命令。
+    master, slave = pty.openpty()
+    resize(slave, 120, 36)
+
+    def setup():
+        os.setsid()
+        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+    process = subprocess.Popen(command + ["hangup smoke"], stdin=slave, stdout=slave, stderr=slave,
+                               env=env, preexec_fn=setup)
+    os.close(slave)
+    pid_file = Path(workspace, "hangup.pid")
+    deadline = time.monotonic() + 10
+    while not (pid_file.exists() and pid_file.read_text().endswith("\n")):
+        assert time.monotonic() < deadline and process.poll() is None, "命令没有启动"
+        if select.select([master], [], [], 0.05)[0]:
+            os.read(master, 65536)
+    command_pid = int(pid_file.read_text())
+    os.close(master)
+    process.wait(timeout=8)
+
+    def alive():
+        try:
+            os.kill(command_pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+
+    deadline = time.monotonic() + 2
+    while alive() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    if alive():
+        os.kill(command_pid, signal.SIGKILL)
+        raise AssertionError("终端关闭后命令仍在运行")
 
 
 def main():
@@ -621,11 +661,13 @@ def main():
             env = {k: v for k, v in os.environ.items() if not k.startswith("AHX_")}
             env.update(TERM="xterm-256color", COLORTERM="truecolor", HOME=ahx_home, AHX_HOME=ahx_home)
             startup_errors(binary, env, workspace)
-            process = subprocess.Popen([
+            launch = [
                 str(binary), "--base-url", f"http://127.0.0.1:{server.server_port}/v1",
                 "--model", "smoke-model", "--api-key", "smoke-test",
-                "--workspace", workspace, "--no-motion", "launch prompt",
-            ], stdin=slave, stdout=slave, stderr=slave, env=env, preexec_fn=setup_terminal)
+                "--workspace", workspace, "--no-motion",
+            ]
+            process = subprocess.Popen(launch + ["launch prompt"], stdin=slave, stdout=slave,
+                                       stderr=slave, env=env, preexec_fn=setup_terminal)
             os.close(slave)
             slave = -1
             expect("信任此目录")
@@ -901,7 +943,8 @@ def main():
                 "echo SMOKE_BASH_MARKER", "echo SMOKE_EXCLUDED_MARKER"
             }, bash_entries
             assert {message["excludeFromContext"] for message in bash_entries} == {False, True}, bash_entries
-            print("PASS: 信任对话框、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复")
+            closing_terminal_ends_commands(launch + ["--no-session"], env, workspace)
+            print("PASS: 信任对话框、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、帮助、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、关闭终端时结束命令")
     finally:
         if process and process.poll() is None:
             process.kill()

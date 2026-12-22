@@ -28,6 +28,7 @@ pub enum Scenario {
     ToolOnly,
     Thinking,
     Hold,
+    LongCommand,
 }
 
 pub struct MockServer {
@@ -159,6 +160,15 @@ fn serve(
             };
             vec![tool_call_event(request_index, text)]
         }
+        Scenario::LongCommand => vec![json!({
+            "choices":[{"index":0,"finish_reason":"tool_calls","delta":{"tool_calls":[{
+                "index":0, "id":"call-long", "type":"function",
+                "function":{
+                    "name":"bash",
+                    "arguments":json!({"command":"echo $$ > command.pid; exec sleep 60"}).to_string()
+                }
+            }]}}]
+        })],
         Scenario::Flaky503 | Scenario::RetryAfter503 | Scenario::Rate429 => vec![json!({
             "choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}],
             "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}

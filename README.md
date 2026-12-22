@@ -358,7 +358,7 @@ ahx --mode json "检查工具调用" > events.jsonl
 
 位置参数是消息；用 `--` 可以让以 `-` 开头的消息停止选项解析。`--print` 和 `--mode json` 总是选择无界面路径。没有显式选择模式时，只要 stdin 或 stdout 任一不是终端，就使用打印模式；两者都是终端时，`ahx "消息"` 进入全屏界面并自动提交首条消息。打印或 JSON 模式既没有消息参数也没有 stdin 内容时会报错。
 
-打印模式的 stdout 只有最后一条 assistant 回复文本；警告和错误写 stderr。出错、中断、长度截断和工具轮数上限都会返回非零退出码，其中长度截断仍输出已收到的文本。JSON 模式的 stdout 是以 LF 结尾的 JSONL：首行为 `session`，随后是 `agent_start`、消息和工具生命周期事件，最后是 `agent_end`；assistant 出错或中断只体现在事件中，不单独导致非零退出码。收到 SIGINT 会协作式取消当前运行，按正常事件规则收尾后以非零码退出。
+打印模式的 stdout 只有最后一条 assistant 回复文本；警告和错误写 stderr。出错、中断、长度截断和工具轮数上限都会返回非零退出码，其中长度截断仍输出已收到的文本。JSON 模式的 stdout 是以 LF 结尾的 JSONL：首行为 `session`，随后是 `agent_start`、消息和工具生命周期事件，最后是 `agent_end`；assistant 出错或中断只体现在事件中，不单独导致非零退出码。收到 SIGINT、SIGTERM 或 SIGHUP 会协作式取消当前运行，结束正在执行的命令，按正常事件规则收尾后以 130、143、129 退出；用 `nohup` 启动时忽略 SIGHUP。全屏界面对这三个信号同样正常退出，关闭终端不会留下仍在运行的命令。
 
 无界面模式不能弹出项目文件信任对话框：`--approve` / `--no-approve` 优先；否则使用已保存决定。没有保存决定时，`defaultProjectTrust: "always"` 才加载项目 `.ahx` 提示词，`ask` 和 `never` 跳过并向 stderr 发出提示。
 
@@ -369,6 +369,7 @@ ahx --mode json "检查工具调用" > events.jsonl
 - 首行 header 形如 `{"type":"session","version":3,"id":"…","timestamp":"…","cwd":"…"}`；之后每个条目一行，带 8 位十六进制 `id`、`parentId` 和 ISO 8601 `timestamp`，连成一条链。文件名由 header 时间戳（`:`、`.` 换成 `-`）和会话 id 组成。
 - 条目类型：`message`（user、assistant、toolResult、bashExecution，以及会话开始时记录系统提示词的 system 消息）、`model_change`、`thinking_level_change`、`compaction`、`context_edit`、`compaction_failure`（压缩失败的原因，不进入模型上下文）。
 - 每条写完立即刷盘；进程被 kill -9 后，已写出的行仍可逐行解析。
+- 不认识的条目（例如由更新的版本写入）会跳过，其前后的历史照常接续。
 - 打印、JSON、全屏三种模式默认都落盘；`--no-session` 只留在内存，`--session-dir <DIR>` 改存放位置。运行 `ahx -c`（等同 `--continue`）继续当前工作目录最近的会话；全屏交互下 `ahx -r` 打开会话选择器，`--session <PATH|ID>` 指定会话。JSON 模式的首条 `session` 记录与文件 header 是同一个对象。
 - `/compact [指令]` 生成结构化摘要并保留最近上下文；`compaction` 可配置自动压缩的 `enabled`、`reserveTokens`、`keepRecentTokens`。压缩只追加检查点，不删除原始条目。
 - 没有有效回复时，上下文占用会把系统提示词一起估算；有模型用量后以用量为准。

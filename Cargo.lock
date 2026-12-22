@@ -23,6 +23,7 @@ dependencies = [
  "crossterm",
  "dirs",
  "futures",
+ "libc",
  "ratatui",
  "ratatui-textarea",
  "serde_json",

@@ -530,6 +530,87 @@ fn sigint_cancels_print_turn_and_exits_nonzero() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("已中断"));
 }
 
+fn send_signal(signal: &str, pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args([signal, pid])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ready() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn exit_signals_end_the_running_command_and_set_the_exit_code() {
+    for (signal, mode, code) in [
+        ("-TERM", "--print", 143),
+        ("-HUP", "--print", 129),
+        ("-TERM", "--mode=json", 143),
+        ("-INT", "--mode=json", 130),
+    ] {
+        let server = MockServer::start(Scenario::LongCommand);
+        let (home, workspace) = layout();
+        let child = command(&server, home.path(), workspace.path())
+            .args([mode, "start a long command"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid_file = workspace.path().join("command.pid");
+        wait_until("command started", || {
+            fs::read_to_string(&pid_file).is_ok_and(|pid| pid.ends_with('\n'))
+        });
+        let command_pid = fs::read_to_string(&pid_file).unwrap().trim().to_owned();
+        assert!(send_signal("-0", &command_pid), "command is running");
+
+        assert!(send_signal(signal, &child.id().to_string()));
+        let output = child.wait_with_output().unwrap();
+
+        assert_eq!(output.status.code(), Some(code), "{signal} {mode}");
+        wait_until("command ended", || !send_signal("-0", &command_pid));
+    }
+}
+
+#[test]
+fn hangup_is_ignored_when_started_with_nohup() {
+    let server = MockServer::start(Scenario::Hold);
+    let (home, workspace) = layout();
+    let ahx = command(&server, home.path(), workspace.path());
+    let mut nohup = std::process::Command::new("sh");
+    nohup
+        .args(["-c", "trap '' HUP; exec \"$0\" \"$@\""])
+        .arg(ahx.get_program())
+        .args(ahx.get_args())
+        .args(["--print", "keep running"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (name, value) in ahx.get_envs() {
+        match value {
+            Some(value) => nohup.env(name, value),
+            None => nohup.env_remove(name),
+        };
+    }
+    let mut child = nohup.spawn().unwrap();
+    wait_until("model request started", || !server.requests().is_empty());
+
+    let pid = child.id().to_string();
+    assert!(send_signal("-HUP", &pid));
+    thread::sleep(Duration::from_millis(300));
+    assert!(child.try_wait().unwrap().is_none(), "still running");
+
+    assert!(send_signal("-TERM", &pid));
+    assert_eq!(child.wait().unwrap().code(), Some(143));
+}
+
 #[test]
 fn retry_events_skip_failed_replies_and_reset_after_success() {
     let server = MockServer::start(Scenario::Flaky503);

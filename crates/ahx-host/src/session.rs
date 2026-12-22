@@ -398,6 +398,8 @@ fn load_session_entries(raw: Vec<Value>) -> anyhow::Result<LoadedSession> {
     )?;
     let cwd = PathBuf::from(header["cwd"].as_str().unwrap_or_default());
     let mut all_entries = Vec::new();
+    // 不认识的条目 → 它最近的已知祖先。跳过它们，但父子链不能断，否则之前的历史会丢失。
+    let mut skipped = std::collections::HashMap::new();
     let mut name = None;
     for raw_entry in raw.iter().skip(1) {
         if raw_entry["type"] == "session_info" {
@@ -407,8 +409,16 @@ fn load_session_entries(raw: Vec<Value>) -> anyhow::Result<LoadedSession> {
                 .filter(|name| !name.is_empty())
                 .map(str::to_owned);
         }
-        if let Some(entry) = parse_entry(raw_entry) {
+        let known_ancestor = |parent: Option<String>| match &parent {
+            Some(id) => skipped.get(id).cloned().unwrap_or(parent),
+            None => None,
+        };
+        if let Some(mut entry) = parse_entry(raw_entry) {
+            entry.parent_id = known_ancestor(entry.parent_id);
             all_entries.push(entry);
+        } else if let Some(id) = raw_entry["id"].as_str() {
+            let parent = known_ancestor(raw_entry["parentId"].as_str().map(str::to_owned));
+            skipped.insert(id.to_owned(), parent);
         }
     }
     let entries = all_entries;
@@ -1103,6 +1113,50 @@ mod tests {
         assert_eq!(encoded["type"], "turn_status");
         let decoded = parse_entry(&encoded).unwrap();
         assert_eq!(decoded, original);
+    }
+
+    #[test]
+    fn unknown_entries_are_skipped_without_losing_earlier_history() {
+        let user = |id: &str, parent: Option<&str>, text: &str| {
+            json!({
+                "type":"message", "id":id, "parentId":parent, "timestamp":"2026-12-22T00:00:00.000Z",
+                "message":{"role":"user", "content":text}
+            })
+        };
+        // 例如由更新的版本写入：开头一条、中间连续两条都不认识，另有一条已知类型但缺字段。
+        let unknown = |id: &str, parent: Option<&str>| {
+            json!({
+                "type":"future", "id":id, "parentId":parent, "timestamp":"2026-12-22T00:00:00.000Z"
+            })
+        };
+        let loaded = load_session_entries(vec![
+            json!({"type":"session", "id":uuid::Uuid::now_v7().to_string(), "cwd":"/tmp"}),
+            unknown("00000001", None),
+            user("00000002", Some("00000001"), "first"),
+            unknown("00000003", Some("00000002")),
+            unknown("00000004", Some("00000003")),
+            user("00000005", Some("00000004"), "second"),
+            json!({
+                "type":"model_change", "id":"00000006", "parentId":"00000005",
+                "timestamp":"2026-12-22T00:00:00.000Z"
+            }),
+            user("00000007", Some("00000006"), "third"),
+        ])
+        .unwrap();
+
+        let branch = active_branch(&loaded.entries);
+        let links: Vec<_> = branch
+            .iter()
+            .map(|entry| (entry.id.as_str(), entry.parent_id.as_deref()))
+            .collect();
+        assert_eq!(
+            links,
+            [
+                ("00000002", None),
+                ("00000005", Some("00000002")),
+                ("00000007", Some("00000005")),
+            ]
+        );
     }
 
     #[test]
