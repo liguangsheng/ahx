@@ -137,6 +137,14 @@ pub(crate) fn body(config: &AnthropicConfig, request: CompletionRequest<'_>) -> 
     if config.thinking.reasoning {
         if request.thinking_level == ThinkingLevel::Off {
             body["thinking"] = json!({"type":"disabled"});
+        } else if config.thinking.adaptive {
+            // 思考块只在产生它的那段历史里有效。压缩、换工具之后对不上的，让服务端丢掉，否则整个请求报错。
+            body["thinking"] = json!({
+                "type":"adaptive",
+                "display":"summarized",
+                "block_binding":{"prefix_mismatch_behavior":"drop_block"}
+            });
+            body["output_config"] = json!({"effort":effort(config, request.thinking_level)});
         } else {
             let budget = thinking_budget(config, request.thinking_level)
                 .min(max_tokens.saturating_sub(1024));
@@ -150,12 +158,23 @@ pub(crate) fn body(config: &AnthropicConfig, request: CompletionRequest<'_>) -> 
         }
     }
 
-    let thinking_enabled = body["thinking"]["type"] == "enabled";
+    let thinking_enabled = matches!(
+        body["thinking"]["type"].as_str(),
+        Some("enabled" | "adaptive")
+    );
     if !thinking_enabled && let Some(temperature) = request.temperature {
         body["temperature"] = json!(temperature);
     }
 
     body
+}
+
+/// Claude 的 effort 从 low 起，没有 minimal。
+fn effort(config: &AnthropicConfig, level: ThinkingLevel) -> String {
+    let value = config.thinking.provider_value(level);
+    value
+        .filter(|value| value != ThinkingLevel::Minimal.as_str())
+        .unwrap_or_else(|| ThinkingLevel::Low.to_string())
 }
 
 fn thinking_budget(config: &AnthropicConfig, level: ThinkingLevel) -> u64 {

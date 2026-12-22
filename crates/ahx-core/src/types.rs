@@ -91,6 +91,8 @@ pub struct ThinkingSettings {
     pub reasoning: bool,
     /// `Some(value)` sends the provider value; `None` means the configured level is hidden.
     pub level_map: BTreeMap<ThinkingLevel, Option<String>>,
+    /// 模型自己决定想多久，档位作为 effort 发送（Claude 4.6 及以后）；否则按 token 预算。
+    pub adaptive: bool,
     pub format: ThinkingFormat,
     pub supports_reasoning_effort: bool,
     pub requires_reasoning_content_on_assistant_messages: bool,
@@ -101,6 +103,7 @@ impl Default for ThinkingSettings {
         Self {
             reasoning: false,
             level_map: BTreeMap::new(),
+            adaptive: false,
             format: ThinkingFormat::OpenAi,
             supports_reasoning_effort: true,
             requires_reasoning_content_on_assistant_messages: false,

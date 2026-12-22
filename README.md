@@ -189,6 +189,24 @@ provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示
 
 `defaultThinkingLevel` 默认是 `medium`。`--thinking <level>` 为本次运行选择档位，非法值会报错；模型不支持所选档位时，AHX 收敛到最近的受支持档位并提示。交互界面可输入 `/thinking` 打开档位选择，或用 `/thinking high` 直接切换；`Shift+Tab` 在当前模型支持的档位间循环。模型级 `reasoning` 默认 `false`；`thinkingLevelMap` 接受字符串或 `false`（隐藏档位）。未配置的 `off` 到 `high` 使用同名值，`xhigh`、`max` 只有显式映射字符串后才可选。provider 和模型都可设 `compat`，模型级覆盖 provider 级；目前支持 `thinkingFormat: "openai"`（默认）与 `"zai"`、`supportsReasoningEffort`（默认 `true`）及 `requiresReasoningContentOnAssistantMessages`（默认 `false`）。其他 thinking 格式的模型仍列在 `/model` 中，但标为不可用。
 
+Claude 4.6 及以后的模型自己决定想多久，按 effort 档位调节：在 `compat` 里打开 `forceAdaptiveThinking`（同 Pi），`thinkingLevelMap` 写档位名。更早的 Claude 模型按 token 预算思考，不开这个开关，`xhigh`、`max` 写数字，例如 `"max": "32000"`；写成档位名时模型会标为不可用。例如：
+
+```json
+"claude-opus-5-6": {
+  "model": "claude-opus-5-6",
+  "contextWindow": 1000000,
+  "maxTokens": 128000,
+  "input": ["text", "image"],
+  "reasoning": true,
+  "thinkingLevelMap": { "off": false, "minimal": false, "xhigh": "xhigh", "max": "max" },
+  "compat": { "forceAdaptiveThinking": true }
+}
+```
+
+- 思考也占 `maxTokens`，它省略时是 `16384`，高档位容易把回复截断。
+- Opus 5.6、Fable 5.2 这类较新的模型不能关闭思考，把 `off` 写成 `false`。
+- 它们的思考还只在产生它的那段历史里有效：压缩、更换工具或修改 `AGENTS.md` 之后，旧思考由服务端丢弃，对话照常继续。
+
 `contextWindow` 是模型级元数据，省略时为 `128000`；不会作为 `maxTokens` 发给服务端。`input` 是模型接受的输入模态；默认没有 image 能力，视觉模型需显式设置 `"input": ["text", "image"]`，否则 AHX 会在本地拒绝图片请求，避免把图像发给不支持的端点。例如，在模型条目中添加：
 
 ```json

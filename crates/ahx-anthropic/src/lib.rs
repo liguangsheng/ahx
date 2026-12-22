@@ -14,6 +14,9 @@ use std::time::Duration;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
+const BETA_HEADER: &str = "anthropic-beta";
+/// 请求里写 `thinking.block_binding` 需要它。
+const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 
 pub struct AnthropicConfig {
     pub base_url: String,
@@ -184,6 +187,11 @@ impl Model for Anthropic {
                 self.config.provider
             )));
         }
+        let body = self.body(request);
+        let mut headers = self.config.headers.clone();
+        if body["thinking"].get("block_binding").is_some() {
+            add_beta(&mut headers, THINKING_BINDING_BETA);
+        }
         let mut post = self
             .client
             .post(self.endpoint.clone())
@@ -191,18 +199,18 @@ impl Model for Anthropic {
             .header(header::CONTENT_TYPE, "application/json")
             .header(header::ACCEPT, "application/json")
             .header("anthropic-dangerous-direct-browser-access", "true")
-            .json(&self.body(request));
+            .json(&body);
         if let Some(api_key) = api_key {
             post = post.header("x-api-key", api_key);
         }
-        let response = post
-            .headers(self.config.headers.clone())
-            .send()
-            .await
-            .map_err(|error| ModelError::RetryableRequest {
-                message: format!("Anthropic request failed: {error}"),
-                retry_after_ms: None,
-            })?;
+        let response =
+            post.headers(headers)
+                .send()
+                .await
+                .map_err(|error| ModelError::RetryableRequest {
+                    message: format!("Anthropic request failed: {error}"),
+                    retry_after_ms: None,
+                })?;
         let status = response.status();
         if !status.is_success() {
             let retry_after_ms = retry_after_ms(response.headers().get(header::RETRY_AFTER));
@@ -242,6 +250,21 @@ impl Model for Anthropic {
             reply.push(&event.data, on_delta)?;
         }
         reply.finish()
+    }
+}
+
+/// 几个 beta 写在同一个头里，用逗号隔开；设置里已经配了的保留。
+fn add_beta(headers: &mut header::HeaderMap, beta: &str) {
+    let configured = headers.get_all(BETA_HEADER).iter();
+    let mut betas: Vec<String> = configured
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty() && name != beta)
+        .collect();
+    betas.push(beta.to_owned());
+    if let Ok(value) = header::HeaderValue::from_str(&betas.join(",")) {
+        headers.insert(BETA_HEADER, value);
     }
 }
 

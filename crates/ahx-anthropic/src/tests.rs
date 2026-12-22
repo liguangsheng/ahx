@@ -192,6 +192,74 @@ async fn request_and_stream_match_pi_node_fixture() {
     );
 }
 
+/// 除了 block_binding，写法同 Pi 1.11.0 打开 forceAdaptiveThinking 时发出的请求。
+#[tokio::test]
+async fn adaptive_models_send_the_level_as_effort() {
+    let (url, captured) = serve(
+        200,
+        &[("content-type", "text/event-stream")],
+        sse_body(false),
+    );
+    let mut config = config(url);
+    config.thinking.adaptive = true;
+    config
+        .thinking
+        .level_map
+        .insert(ThinkingLevel::Max, Some("max".into()));
+    let configured = header::HeaderValue::from_static("first, second");
+    config.headers.insert("anthropic-beta", configured);
+    let messages = [Message::User(UserMessage {
+        content: "hi".into(),
+    })];
+    let request = CompletionRequest {
+        thinking_level: ThinkingLevel::Max,
+        temperature: Some(0.5),
+        ..request(&messages, &[])
+    };
+    let adapter = Anthropic::new(config).unwrap();
+    adapter.complete(request, &mut |_| {}).await.unwrap();
+
+    let captured = captured.recv().unwrap();
+    assert_eq!(
+        captured.body["thinking"],
+        json!({
+            "type":"adaptive",
+            "display":"summarized",
+            "block_binding":{"prefix_mismatch_behavior":"drop_block"}
+        })
+    );
+    assert_eq!(captured.body["output_config"], json!({"effort":"max"}));
+    assert!(captured.body.get("temperature").is_none());
+    assert_eq!(
+        captured.headers["anthropic-beta"],
+        "first,second,thinking-binding-controls-2026-08-01"
+    );
+}
+
+#[test]
+fn adaptive_models_start_at_low_and_can_turn_thinking_off() {
+    let mut config = config("http://127.0.0.1".into());
+    config.thinking.adaptive = true;
+    let messages = [Message::User(UserMessage {
+        content: "hi".into(),
+    })];
+    let body = |thinking_level| {
+        let request = CompletionRequest {
+            thinking_level,
+            ..request(&messages, &[])
+        };
+        request::body(&config, request)
+    };
+    assert_eq!(
+        body(ThinkingLevel::Minimal)["output_config"]["effort"],
+        "low"
+    );
+    assert_eq!(body(ThinkingLevel::High)["output_config"]["effort"], "high");
+    let off = body(ThinkingLevel::Off);
+    assert_eq!(off["thinking"], json!({"type":"disabled"}));
+    assert!(off.get("output_config").is_none());
+}
+
 #[test]
 fn image_user_content_uses_anthropic_base64_blocks() {
     let messages = [Message::UserWithImages {

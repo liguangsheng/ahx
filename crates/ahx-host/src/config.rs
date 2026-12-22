@@ -182,6 +182,7 @@ pub(crate) struct ProviderSettings {
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct CompatSettings {
     pub(crate) thinking_format: Option<String>,
+    pub(crate) force_adaptive_thinking: Option<bool>,
     pub(crate) supports_developer_role: Option<bool>,
     pub(crate) supports_reasoning_effort: Option<bool>,
     pub(crate) requires_reasoning_content_on_assistant_messages: Option<bool>,
@@ -461,7 +462,8 @@ impl Settings {
             .thinking_level
             .or(configured_thinking_level)
             .unwrap_or_default();
-        let (thinking, thinking_problem) = resolve_thinking(&provider_settings, &model_settings)?;
+        let (thinking, thinking_problem) =
+            resolve_thinking(&provider_settings, &model_settings, &api)?;
         let no_motion = overrides.no_motion.or(self.no_motion).unwrap_or(false);
         let retry = self.retry.resolve()?;
 
@@ -584,7 +586,7 @@ impl Config {
     // 登记与运行分开：清单可以完整对齐 Pi，但协议不匹配时不能把请求发到错误端点。
     pub(crate) fn ensure_supported_api(&self) -> Result<()> {
         if let Some(problem) = &self.thinking_problem {
-            bail!("模型 {} 的 thinking 格式不可用：{problem}", self.model_name);
+            bail!("模型 {} 的 thinking 设置不可用：{problem}", self.model_name);
         }
         if !matches!(
             self.api.as_str(),
@@ -609,6 +611,7 @@ impl Config {
 fn resolve_thinking(
     provider: &ProviderSettings,
     model: &ModelSettings,
+    api: &str,
 ) -> Result<(ThinkingSettings, Option<String>)> {
     let format = model
         .compat
@@ -642,27 +645,55 @@ fn resolve_thinking(
             level_map.insert(level, value);
         }
     }
-    Ok((
-        ThinkingSettings {
-            reasoning: model.reasoning,
-            level_map,
-            format,
-            supports_reasoning_effort: model
+    let thinking = ThinkingSettings {
+        reasoning: model.reasoning,
+        level_map,
+        adaptive: model
+            .compat
+            .force_adaptive_thinking
+            .or(provider.compat.force_adaptive_thinking)
+            .unwrap_or(false),
+        format,
+        supports_reasoning_effort: model
+            .compat
+            .supports_reasoning_effort
+            .or(provider.compat.supports_reasoning_effort)
+            .unwrap_or(true),
+        requires_reasoning_content_on_assistant_messages: model
+            .compat
+            .requires_reasoning_content_on_assistant_messages
+            .or(provider
                 .compat
-                .supports_reasoning_effort
-                .or(provider.compat.supports_reasoning_effort)
-                .unwrap_or(true),
-            requires_reasoning_content_on_assistant_messages: model
-                .compat
-                .requires_reasoning_content_on_assistant_messages
-                .or(provider
-                    .compat
-                    .requires_reasoning_content_on_assistant_messages)
-                .unwrap_or(false),
-        },
-        problem,
-    ))
+                .requires_reasoning_content_on_assistant_messages)
+            .unwrap_or(false),
+    };
+    let problem = problem.or_else(|| {
+        let claude = api == ANTHROPIC_API;
+        claude.then(|| missing_budget(&thinking)).flatten()
+    });
+    Ok((thinking, problem))
 }
+
+/// 按 token 预算思考的 Claude 模型，映射值要写数字。写成 "max" 这样的名字发不出去，
+/// 不提示的话，界面显示 max，实际和 high 一样。
+fn missing_budget(thinking: &ThinkingSettings) -> Option<String> {
+    if !thinking.reasoning || thinking.adaptive {
+        return None;
+    }
+    thinking.level_map.iter().find_map(|(level, value)| {
+        let value = value.as_deref()?;
+        // off 不用预算；minimal 到 high 写自己的名字时用内置的预算。
+        let usable = *level == ThinkingLevel::Off
+            || value.parse::<u64>().is_ok()
+            || (*level <= ThinkingLevel::High && value == level.as_str());
+        (!usable).then(|| {
+            format!(
+                "thinkingLevelMap.{level} 是 \"{value}\"，按 token 预算思考时要写数字；模型按 effort 思考时（Claude 4.6 及以后），在 compat 里加 \"forceAdaptiveThinking\": true"
+            )
+        })
+    })
+}
+
 fn reject_removed_write_env(value: Option<std::ffi::OsString>) -> Result<()> {
     if value.is_some() {
         bail!(
@@ -1306,6 +1337,43 @@ mod tests {
         let config = settings.resolve(Overrides::default()).unwrap();
         let error = config.ensure_supported_api().unwrap_err().to_string();
         assert!(error.contains("thinking_format 'vendor'"));
+    }
+
+    #[test]
+    fn claude_levels_are_either_token_budgets_or_efforts() {
+        let resolve = |map: &str, compat: &str| {
+            let model = format!(r#"{{ "reasoning": true, "thinkingLevelMap": {map} }}"#);
+            let settings: Settings = serde_json::from_str(&format!(
+                r#"{{
+    "defaultProvider": "claude",
+    "defaultModel": "reasoner",
+    "providers": {{
+        "claude": {{
+            "api": "anthropic-messages",
+            "baseUrl": "http://gateway",
+            "compat": {compat},
+            "models": {{ "reasoner": {model} }}
+        }}
+    }}
+}}"#
+            ))
+            .unwrap();
+            settings.resolve(Overrides::default()).unwrap()
+        };
+        let names = r#"{ "off": "none", "minimal": false, "low": "low", "max": "max" }"#;
+        let error = resolve(names, "{}").ensure_supported_api().unwrap_err();
+        let error = error.to_string();
+        assert!(
+            error.contains(r#"thinkingLevelMap.max 是 "max""#),
+            "{error}"
+        );
+        assert!(error.contains("forceAdaptiveThinking"), "{error}");
+
+        let adaptive = resolve(names, r#"{ "forceAdaptiveThinking": true }"#);
+        assert!(adaptive.thinking.adaptive);
+        adaptive.ensure_supported_api().unwrap();
+        let budgets = resolve(r#"{ "high": "32000", "max": "64000" }"#, "{}");
+        budgets.ensure_supported_api().unwrap();
     }
 
     #[test]
