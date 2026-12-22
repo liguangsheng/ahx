@@ -343,7 +343,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
             .plugins()
             .manifests()
             .into_iter()
-            .map(|plugin| plugin.name)
+            .map(|plugin| format!("{} v{}", plugin.name, plugin.version))
             .collect(),
     };
     let mut app = App::new(prepared.agent, prepared.workspace, prepared.no_motion);

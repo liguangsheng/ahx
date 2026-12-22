@@ -84,7 +84,7 @@ async fn the_header_lists_what_was_loaded_and_expands() {
     app.show_entries(&[]);
     assert!(!Screen::of(&mut app, 100, 40).contains("[Plugins]"));
 
-    app.header.plugins.push("todo".into());
+    app.header.plugins.push("todo v0.1.0".into());
     app.show_entries(&[]);
     let from_tools = |screen: &Screen, count: usize| {
         let (_, row) = screen.find("[Tools]");
@@ -93,7 +93,7 @@ async fn the_header_lists_what_was_loaded_and_expands() {
     let screen = Screen::of(&mut app, 100, 40);
     assert_eq!(
         from_tools(&screen, 5),
-        "[Tools]|  read, bash, todo||[Plugins]|  todo"
+        "[Tools]|  read, bash, todo||[Plugins]|  todo v0.1.0"
     );
     assert!(screen.rows()[1].starts_with(" ahx v"), "{}", screen.text());
     assert_eq!(screen.cell("[Context]").fg, color(&app, Token::MdHeading));
@@ -105,7 +105,7 @@ async fn the_header_lists_what_was_loaded_and_expands() {
     assert!(screen.contains(" alt+enter to queue follow-up"));
     assert_eq!(
         from_tools(&screen, 7),
-        "[Tools]|  read|  bash|  todo||[Plugins]|  todo"
+        "[Tools]|  read|  bash|  todo||[Plugins]|  todo v0.1.0"
     );
 }
 

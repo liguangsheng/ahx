@@ -51,7 +51,7 @@ pub(crate) enum Item {
 pub(crate) struct Header {
     pub(crate) context: Vec<String>,
     pub(crate) skills: Vec<String>,
-    /// 模型能用的工具，和启用的插件。
+    /// 模型能用的工具，和启用的插件，例如 "todo v0.1.0"。
     pub(crate) tools: Vec<String>,
     pub(crate) plugins: Vec<String>,
 }
