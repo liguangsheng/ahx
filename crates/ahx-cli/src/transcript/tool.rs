@@ -1,34 +1,39 @@
-//! 工具调用块：标题、输出和状态底色，各工具的写法同 Pi 的 renderers。
+//! 工具调用。平时一步一行，写做了什么、结果如何；展开后下面接完整的内容。
+//!
+//! ```text
+//! Read src/main.rs:5-7
+//! Edit src/config.rs  +1 −1
+//! $ cargo test  test result: ok. 12 passed        8.2s
+//! ```
+
+mod body;
+mod title;
 
 use super::{
-    Env,
-    block::{Block, EXPAND_KEY},
+    Env, Place, Presence,
+    block::{Block, Gutter},
+    item::{Drawn, lit, rail},
 };
 use crate::{
-    text::{Highlighter, language_of, line_width, plain, render_diff, truncate, wrap_spans},
+    text::{line_width, plain, width},
     theme::{Theme, Token},
 };
 use ahx_host::{
     tool_view,
-    view::{Call, Lead, Output, Part, Row},
+    view::{Call, Output, Part, Record, Role, Stage},
 };
-use ratatui::text::{Line, Span};
+use ratatui::{
+    style::Style,
+    text::{Line, Span},
+};
 use serde_json::Value;
 use std::{
     path::Path,
     time::{Duration, Instant},
 };
 
-/// 读这些文件时只写文件名，不当作普通读取。
-const RESOURCE_FILES: [&str; 5] = [
-    "AGENTS.override.md",
-    "AGENTS.md",
-    "AGENTS.MD",
-    "CLAUDE.md",
-    "CLAUDE.MD",
-];
-
-const DEFAULT_LIMIT_BYTES: u64 = 50 * 1024;
+/// 用时不到这么久的不写。
+pub(super) const SLOW: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ToolStatus {
@@ -56,39 +61,112 @@ pub(crate) struct ToolOutput {
     pub(crate) details: Value,
 }
 
+/// 一次调用改了哪个文件、增删各多少行。
+pub(super) struct Change {
+    pub(super) path: String,
+    pub(super) added: usize,
+    pub(super) removed: usize,
+}
+
 impl ToolCall {
-    /// 需要每秒刷新用时。
-    pub(super) fn ticking(&self) -> bool {
-        self.status == ToolStatus::Running && self.name == "bash" && self.started.is_some()
+    pub(crate) fn fail(&mut self, reason: &str) {
+        self.status = ToolStatus::Failed;
+        self.output = Some(ToolOutput {
+            text: reason.to_owned(),
+            details: Value::Null,
+        });
     }
 
-    pub(super) fn render(&self, env: &Env<'_>) -> Vec<Line<'static>> {
-        let mut block = Block::new(env.theme, env.width);
-        let mut painter = Painter {
-            call: self,
-            env,
-            expanded: env.expanded,
-            block: &mut block,
+    pub(super) fn presence(&self) -> Presence {
+        let Some(view) = tool_view(&self.name) else {
+            return Presence::Shown;
         };
-        match self.name.as_str() {
-            "bash" => painter.bash(),
-            "read" => painter.read(),
-            "write" => painter.write(),
-            "edit" => painter.edit(),
-            "grep" => painter.grep(),
-            "find" => painter.find(),
-            "ls" => painter.ls(),
-            name => match tool_view(name).map(|view| view(&self.call(env.expanded))) {
-                Some(Some(rows)) => painter.given(&rows),
-                Some(None) => return Vec::new(),
-                None => painter.other(),
-            },
+        match view(&self.call(false)) {
+            None => Presence::Empty,
+            Some(record) if record.stage == Stage::Answered => Presence::Lasting,
+            Some(_) => Presence::Shown,
         }
-        block.filled(match self.status {
-            ToolStatus::Running => Token::ToolPendingBg,
-            ToolStatus::Done => Token::ToolSuccessBg,
-            ToolStatus::Failed => Token::ToolErrorBg,
+    }
+
+    /// 正在执行；停下来等用户的不算。
+    pub(super) fn running(&self) -> bool {
+        let waiting = |view: ahx_host::view::ToolView| {
+            view(&self.call(false)).is_some_and(|record| record.stage == Stage::Waiting)
+        };
+        self.status == ToolStatus::Running && !tool_view(&self.name).is_some_and(waiting)
+    }
+
+    /// 改文件的工具成功后改了多少。
+    pub(super) fn change(&self) -> Option<Change> {
+        if self.status != ToolStatus::Done {
+            return None;
+        }
+        let (added, removed) = match self.name.as_str() {
+            "write" => {
+                let content = self.argument("content")?.trim_end_matches('\n');
+                let lines = content.split('\n').count();
+                (if content.is_empty() { 0 } else { lines }, 0)
+            }
+            "edit" => {
+                let diff = self.detail("diff").as_str()?;
+                let count = |sign| diff.lines().filter(|line| line.starts_with(sign)).count();
+                (count('+'), count('-'))
+            }
+            _ => return None,
+        };
+        Some(Change {
+            path: self.argument("path")?.to_owned(),
+            added,
+            removed,
         })
+    }
+
+    pub(super) fn draw(&self, env: &Env<'_>, place: Place) -> Drawn {
+        let theme = env.theme;
+        let mut block = Block::new(theme, env.width);
+        let painter = Painter { call: self, env };
+        let record = match tool_view(&self.name) {
+            Some(view) => match view(&self.call(env.expanded)) {
+                Some(record) => Some(record),
+                None => return Drawn::default(),
+            },
+            None => None,
+        };
+
+        // 等用户花的时间不算工具的。
+        let own = |record: &Record| record.stage == Stage::Step;
+        let time = self.time().filter(|_| record.as_ref().is_none_or(own));
+        // 用时和前面的字至少隔两列。
+        let reserved = time.as_ref().map_or(0, |time| width(time) + 2);
+        let room = block.width().saturating_sub(reserved).max(1);
+        let title = painter.title(record.as_ref());
+        let mut rows = title.rows(room, env.expanded, theme).into_iter();
+        let first = rows.next().unwrap_or_default();
+        let lit = lit(&first);
+        let first = with_time(first, time, block.width(), theme);
+        block.rows([first]).rows(rows);
+
+        block.nested(|inner| match &record {
+            Some(record) => painter.given(inner, &record.rows[1..]),
+            None if env.expanded => painter.body(inner),
+            None => {}
+        });
+        let gutter = match self.status {
+            _ if !place.railed => Gutter::blank(),
+            ToolStatus::Failed => Gutter::rail(theme.fg(Token::Error)),
+            _ => Gutter::rail(rail(theme)),
+        };
+        lit.over(block, &gutter)
+    }
+
+    fn time(&self) -> Option<String> {
+        match (self.took, self.started) {
+            (Some(took), _) => (took >= SLOW).then(|| duration(took)),
+            (None, Some(started)) if self.status == ToolStatus::Running => {
+                ticking(started.elapsed())
+            }
+            _ => None,
+        }
     }
 
     /// 交给插件看的样子。
@@ -119,514 +197,68 @@ impl ToolCall {
     }
 }
 
-struct Painter<'a, 'b> {
+struct Painter<'a> {
     call: &'a ToolCall,
     env: &'a Env<'a>,
-    expanded: bool,
-    block: &'a mut Block<'b>,
 }
 
-impl Painter<'_, '_> {
-    fn theme(&self) -> &Theme {
-        self.env.theme
-    }
-
-    fn span(&self, text: impl Into<String>, token: Token) -> Span<'static> {
-        Span::styled(plain(&text.into()), self.theme().fg(token))
-    }
-
-    fn title(&self, text: &str) -> Span<'static> {
-        Span::styled(plain(text), self.theme().bold(Token::ToolTitle))
-    }
-
-    fn invalid(&self) -> Span<'static> {
-        self.span("[invalid arg]", Token::Error)
-    }
-
-    /// 路径，家目录写成 `~`；没给时用 `fallback`，也没有就写 `...`。
-    fn path(&self, fallback: &str) -> Span<'static> {
-        match self.call.argument("path") {
-            None => self.invalid(),
-            Some("") if fallback.is_empty() => self.span("...", Token::ToolOutput),
-            Some("") => self.span(fallback, Token::Accent),
-            Some(path) => self.span(self.env.shorten(path), Token::Accent),
+impl Painter<'_> {
+    /// 标题平时比回答暗一档，展开后与下面的内容区分开。
+    fn tone(&self) -> Token {
+        if self.env.expanded {
+            Token::Text
+        } else {
+            Token::Muted
         }
     }
 
-    fn output(&self) -> String {
-        self.call
-            .output
-            .as_ref()
-            .map(|output| plain(&output.text))
-            .unwrap_or_default()
+    fn span(&self, text: impl Into<String>, token: Token) -> Span<'static> {
+        Span::styled(plain(&text.into()), self.env.theme.fg(token))
     }
 
     fn failed(&self) -> bool {
         self.call.status == ToolStatus::Failed
     }
 
-    fn warning(&mut self, parts: &[String], separator: &str) {
-        if !parts.is_empty() {
-            let text = format!("[{}]", parts.join(separator));
-            self.block.text(&text, Token::Warning);
-        }
-    }
-
-    /// 输出的前 `limit` 行；展开时全部列出。
-    fn first_lines(&mut self, text: &str, limit: usize) {
-        let lines: Vec<&str> = text.split('\n').collect();
-        let shown = if self.expanded {
-            lines.len()
-        } else {
-            lines.len().min(limit)
-        };
-        let styled = lines[..shown]
-            .iter()
-            .map(|line| Line::from(self.span(*line, Token::ToolOutput)))
-            .collect();
-        self.block.head(styled, lines.len() - shown, None);
-    }
-
-    fn truncated_by_size(&self) -> Option<String> {
-        let truncation = self.call.detail("truncation");
-        (truncation["truncated"] == true).then(|| {
-            let bytes = truncation["maxBytes"]
-                .as_u64()
-                .unwrap_or(DEFAULT_LIMIT_BYTES);
-            format!("{} limit", size(bytes))
-        })
-    }
-
-    fn bash(&mut self) {
-        let mut lines: Vec<Line<'static>> = match self.call.argument("command") {
-            None => vec![Line::from(vec![self.title("$ "), self.invalid()])],
-            Some("") => vec![Line::from(vec![
-                self.title("$ "),
-                self.span("...", Token::ToolOutput),
-            ])],
-            Some(command) => format!("$ {command}")
-                .split('\n')
-                .map(|line| Line::from(self.title(line)))
-                .collect(),
-        };
-        if let Some(timeout) = number(&self.call.arguments["timeout"]).filter(|value| *value != 0.0)
-            && let Some(last) = lines.last_mut()
-        {
-            last.push_span(self.span(format!(" (timeout {timeout}s)"), Token::Muted));
-        }
-        self.block.lines(lines);
-        if self.call.output.is_none() {
-            return;
-        }
-
-        let output = self.output();
-        let mut output = output.trim();
-        let file = self.call.detail("fullOutputPath").as_str();
-        let error = self.call.detail("fullOutputError").as_str();
-        // 给模型看的末尾说明与下面的警告重复，去掉。
-        if self.call.status != ToolStatus::Running
-            && self.call.detail("truncation")["truncated"] == true
-            && let Some(marker) = file.or(error)
-            && output.ends_with(']')
-            && let Some(start) = output.rfind("\n\n[")
-            && output[start..].contains(marker)
-        {
-            output = output[..start].trim_end();
-        }
-        if !output.is_empty() {
-            let lines = output
-                .split('\n')
-                .map(|line| Line::from(self.span(line, Token::ToolOutput)))
-                .collect();
-            let limit = if self.expanded { None } else { Some(5) };
-            self.block.gap().tail(lines, limit);
-        }
-        let mut warnings = Vec::new();
-        if let Some(path) = file {
-            warnings.push(format!("Full output: {path}"));
-        } else if let Some(error) = error {
-            warnings.push(format!("Could not save the full output: {error}"));
-        }
-        let truncation = self.call.detail("truncation");
-        if truncation["truncated"] == true {
-            let shown = &truncation["outputLines"];
-            warnings.push(if truncation["truncatedBy"] == "lines" {
-                let total = &truncation["totalLines"];
-                format!("Truncated: showing {shown} of {total} lines")
-            } else {
-                let limit = self.truncated_by_size().unwrap_or_default();
-                format!("Truncated: {shown} lines shown ({limit})")
-            });
-        }
-        if !warnings.is_empty() {
-            self.block.gap();
-            self.warning(&warnings, ". ");
-        }
-        let timer = match (self.call.took, self.call.started) {
-            (Some(took), _) => format!("Took {}", duration(took)),
-            (None, Some(started)) if self.call.status == ToolStatus::Running => {
-                format!("Elapsed {}", duration(started.elapsed()))
-            }
-            _ => return,
-        };
-        self.block.gap().text(&timer, Token::Muted);
-    }
-}
-
-// 文件和搜索工具
-impl Painter<'_, '_> {
-    fn read(&mut self) {
-        let range = self.span(self.line_range(), Token::Warning);
-        let title = match self.compact_read() {
-            Some((label, name)) => {
-                let hint = self.span(format!(" ({EXPAND_KEY} to expand)"), Token::Dim);
-                vec![label, Span::raw(" "), name, range, hint]
-            }
-            None => vec![self.title("read"), Span::raw(" "), self.path(""), range],
-        };
-        self.block.line(title);
-        if self.call.output.is_none() || !(self.expanded || self.failed()) {
-            return;
-        }
-
-        let output = self.output();
-        self.block.gap();
-        let language = self
-            .call
-            .argument("path")
-            .filter(|_| !self.failed())
-            .and_then(language_of);
-        self.code(
-            output.trim_end_matches('\n'),
-            language.as_deref(),
-            10,
-            false,
-        );
-        let truncation = self.call.detail("truncation");
-        if truncation["truncated"] != true {
-            return;
-        }
-        let limit = self.truncated_by_size().unwrap_or_default();
-        let (shown, total) = (&truncation["outputLines"], &truncation["totalLines"]);
-        let warning = if truncation["firstLineExceedsLimit"] == true {
-            format!("First line exceeds {limit}")
-        } else if truncation["truncatedBy"] == "lines" {
-            let limit = truncation["maxLines"].as_u64().unwrap_or(2000);
-            format!("Truncated: showing {shown} of {total} lines ({limit} line limit)")
-        } else {
-            format!("Truncated: {shown} lines shown ({limit})")
-        };
-        self.warning(&[warning], "");
-    }
-
-    /// 技能和约定文件只写名字，例如 `[skill] review`、`read resource AGENTS.md`。
-    fn compact_read(&self) -> Option<(Span<'static>, Span<'static>)> {
-        if self.expanded {
-            return None;
-        }
-        let path = self
-            .env
-            .absolute(self.call.argument("path").filter(|p| !p.is_empty())?);
-        let name = path.file_name()?.to_str()?;
-        if name == "SKILL.md" {
-            let skill = path.parent()?.file_name()?.to_str()?;
-            let label = super::block::label(self.theme(), "skill");
-            return Some((label, self.span(skill, Token::CustomMessageText)));
-        }
-        RESOURCE_FILES.contains(&name).then(|| {
-            let shown = path.strip_prefix(self.env.workspace).unwrap_or(&path);
-            let shown = self.span(shown.display().to_string(), Token::Accent);
-            (self.title("read resource"), shown)
-        })
-    }
-
-    /// `:起始行-结束行`，没有写 offset 和 limit 时为空。
-    fn line_range(&self) -> String {
-        let [offset, limit] = ["offset", "limit"].map(|key| &self.call.arguments[key]);
-        if offset.is_null() && limit.is_null() {
-            return String::new();
-        }
-        let start = if offset.is_null() {
-            Some(1.0)
-        } else {
-            number(offset)
-        };
-        match (start, number(limit)) {
-            (Some(start), None) if limit.is_null() => format!(":{start}"),
-            (Some(start), Some(count)) => format!(":{start}-{}", start + count - 1.0),
-            _ => String::new(),
-        }
-    }
-
-    fn write(&mut self) {
-        self.block
-            .line(vec![self.title("write"), Span::raw(" "), self.path("")]);
-        match self.call.argument("content") {
-            None => {
-                let message = "[invalid content arg - expected string]";
-                self.block.gap().text(message, Token::Error);
-            }
-            Some("") => {}
-            Some(content) => {
-                let language = self.call.argument("path").and_then(language_of);
-                let content = plain(content);
-                self.block.gap();
-                self.code(
-                    content.trim_end_matches('\n'),
-                    language.as_deref(),
-                    10,
-                    true,
-                );
-            }
-        }
-        self.error_text();
-    }
-
-    fn edit(&mut self) {
-        self.block
-            .line(vec![self.title("edit"), Span::raw(" "), self.path("")]);
-        if let Some(diff) = self.call.detail("diff").as_str() {
-            let lines = render_diff(&plain(diff), self.theme());
-            self.block.gap().lines(lines);
-        }
-        self.error_text();
-    }
-
-    fn error_text(&mut self) {
-        let output = self.output();
-        if self.failed() && !output.is_empty() {
-            self.block.gap().text(&output, Token::Error);
-        }
-    }
-
-    /// 按语言上色的前 `limit` 行；认不出语言时用工具输出的颜色。只处理要显示的部分，大文件也不慢。
-    fn code(&mut self, source: &str, language: Option<&str>, limit: usize, total: bool) {
-        let lines: Vec<&str> = source.split('\n').collect();
-        let shown = if self.expanded {
-            lines.len()
-        } else {
-            lines.len().min(limit)
-        };
-        let styled = match language {
-            Some(language) => {
-                let source = lines[..shown].join("\n");
-                Highlighter::default().highlight(&source, language, self.theme())
-            }
-            None => lines[..shown]
-                .iter()
-                .map(|line| Line::from(self.span(*line, Token::ToolOutput)))
-                .collect(),
-        };
-        let count = lines.len();
-        self.block
-            .head(styled, count - shown, total.then_some(count));
-    }
-
-    fn grep(&mut self) {
-        let pattern = match self.call.argument("pattern") {
-            Some(pattern) => self.span(format!("/{pattern}/"), Token::Accent),
-            None => self.invalid(),
-        };
-        let mut place = vec![self.span(" in ", Token::ToolOutput), self.directory()];
-        if let Some(glob) = self.call.argument("glob").filter(|glob| !glob.is_empty()) {
-            place.push(self.span(format!(" ({glob})"), Token::ToolOutput));
-        }
-        if let Some(limit) = shown_number(&self.call.arguments["limit"]) {
-            place.push(self.span(format!(" limit {limit}"), Token::ToolOutput));
-        }
-        self.search("grep", pattern, place, 15, ("matchLimitReached", "matches"));
-    }
-
-    fn find(&mut self) {
-        let pattern = match self.call.argument("pattern") {
-            Some(pattern) => self.span(pattern, Token::Accent),
-            None => self.invalid(),
-        };
-        let mut place = vec![self.span(" in ", Token::ToolOutput), self.directory()];
-        place.extend(self.limit_note());
-        self.search(
-            "find",
-            pattern,
-            place,
-            20,
-            ("resultLimitReached", "results"),
-        );
-    }
-
-    fn ls(&mut self) {
-        let place = self.limit_note().into_iter().collect();
-        self.search(
-            "ls",
-            self.path("."),
-            place,
-            20,
-            ("entryLimitReached", "entries"),
-        );
-    }
-
-    fn directory(&self) -> Span<'static> {
-        match self.call.argument("path") {
-            None => self.invalid(),
-            Some("") => self.span(".", Token::ToolOutput),
-            Some(path) => self.span(self.env.shorten(path), Token::ToolOutput),
-        }
-    }
-
-    fn limit_note(&self) -> Option<Span<'static>> {
-        let limit = shown_number(&self.call.arguments["limit"])?;
-        Some(self.span(format!(" (limit {limit})"), Token::ToolOutput))
-    }
-
-    /// 搜索类工具：标题、前几行结果，以及碰到了哪些上限。
-    fn search(
-        &mut self,
-        name: &str,
-        subject: Span<'static>,
-        rest: Vec<Span<'static>>,
-        limit: usize,
-        (reached, unit): (&str, &str),
-    ) {
-        let mut title = vec![self.title(name), Span::raw(" "), subject];
-        title.extend(rest);
-        self.block.line(title);
-
-        let output = self.output();
-        let output = output.trim();
-        if !output.is_empty() {
-            self.block.gap();
-            self.first_lines(output, limit);
-        }
-        let mut warnings = Vec::new();
-        if let Some(count) = self.call.detail(reached).as_u64() {
-            warnings.push(format!("Truncated: {count} {unit} limit"));
-        }
-        warnings.extend(self.truncated_by_size());
-        if self.call.detail("linesTruncated") == true {
-            warnings.push("some lines truncated".into());
-        }
-        if let Some(first) = warnings.first_mut()
-            && !first.starts_with("Truncated")
-        {
-            first.insert_str(0, "Truncated: ");
-        }
-        if output.is_empty() && !warnings.is_empty() {
-            self.block.gap();
-        }
-        self.warning(&warnings, ", ");
-    }
-}
-
-// 插件给的内容和没有专门写法的工具
-impl Painter<'_, '_> {
-    /// 插件给的几行文字，在这里折行、对齐和上色。
-    fn given(&mut self, rows: &[Row]) {
-        let width = self.block.width();
-        let labels = rows.iter().map(|row| match &row.lead {
-            Lead::Label(part) => line_width(&self.part(part).into()),
-            _ => 0,
-        });
-        let label_width = labels.max().unwrap_or(0);
-        let blank = |columns| Line::raw(" ".repeat(columns));
-
-        let mut indent = 0;
-        for row in rows {
-            let lead = match &row.lead {
-                Lead::None => Line::default(),
-                Lead::Mark(part) => self.part(part).into(),
-                Lead::Label(part) => {
-                    let label = self.part(part);
-                    let missing = label_width - line_width(&label.clone().into());
-                    Line::from(vec![
-                        Span::raw("  "),
-                        label,
-                        Span::raw(" ".repeat(missing + 2)),
-                    ])
-                }
-                Lead::Under => blank(indent),
-            };
-            indent = line_width(&lead);
-
-            let text: Vec<_> = row.text.iter().map(|part| self.part(part)).collect();
-            let lines = if row.wraps {
-                wrap_spans(&text, width.saturating_sub(indent).max(1))
-            } else {
-                vec![Line::from(text)]
-            };
-            let mut lead = Some(lead);
-            self.block.rows(lines.into_iter().map(|text| {
-                let mut line = lead.take().unwrap_or_else(|| blank(indent));
-                line.spans.extend(text.spans);
-                truncate(&line, width, "…")
-            }));
-        }
-    }
-
+    /// 插件给的一段文字。
     fn part(&self, part: &Part) -> Span<'static> {
-        Span::styled(plain(&part.text), self.theme().role(part.role))
+        Span::styled(plain(&part.text), self.role(part.role))
     }
 
-    /// 工具名加参数，例如 `fetch url="https://a.b"`；展开时每个参数一行。
-    fn other(&mut self) {
-        let name = self.title(&self.call.name);
-        let arguments: Vec<(String, &Value)> = match &self.call.arguments {
-            Value::Null => Vec::new(),
-            Value::Object(fields) => fields.iter().map(|(k, v)| (k.clone(), v)).collect(),
-            other => vec![("args".into(), other)],
-        };
-        if self.expanded {
-            self.block.line(vec![name]);
-            for (key, value) in arguments {
-                let text = match value.as_str() {
-                    Some(text) => text.to_owned(),
-                    None => serde_json::to_string_pretty(value).unwrap_or_default(),
-                };
-                let text = plain(&text).replace('\n', "\n    ");
-                self.block.text(&format!("  {key}: {text}"), Token::Muted);
-            }
-        } else if arguments.is_empty() {
-            self.block.line(vec![name]);
-        } else {
-            let pairs: Vec<String> = arguments
-                .iter()
-                .map(|(key, value)| format!("{key}={value}"))
-                .collect();
-            let mut pairs = pairs.join(" ");
-            if pairs.chars().count() > 100 {
-                pairs = pairs.chars().take(97).collect::<String>() + "...";
-            }
-            let pairs = self.span(format!(" {pairs}"), Token::Muted);
-            self.block.line(vec![name, pairs]);
-        }
-        let output = self.output();
-        if !output.is_empty() {
-            self.first_lines(&output, 10);
+    fn role(&self, role: Role) -> Style {
+        let theme = self.env.theme;
+        match role {
+            Role::Title => theme.bold(self.tone()),
+            Role::Plain | Role::Accent => theme.fg(self.tone()),
+            Role::Output => theme.fg(Token::ToolOutput),
+            Role::Muted | Role::Dim => theme.fg(Token::Dim),
+            Role::Success | Role::Error => theme.role(role),
         }
     }
 }
 
-/// 数字，或者写成字符串的数字；模型两种都会给。
-fn number(value: &Value) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_str()?.trim().parse().ok())
-        .filter(|number: &f64| number.is_finite())
-}
-
-fn shown_number(value: &Value) -> Option<String> {
-    match value {
-        Value::Null => None,
-        Value::String(text) => Some(text.clone()),
-        other => Some(other.to_string()),
+/// 在最右边写上用时。
+pub(super) fn with_time(
+    mut line: Line<'static>,
+    time: Option<String>,
+    room: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    if let Some(time) = time {
+        let missing = room.saturating_sub(line_width(&line) + width(&time));
+        line.push_span(Span::raw(" ".repeat(missing)));
+        line.push_span(Span::styled(time, theme.fg(Token::Dim)));
     }
+    line
 }
 
-/// `512B`、`50.0KB`、`1.5MB`。
-#[allow(clippy::cast_precision_loss)]
-fn size(bytes: u64) -> String {
-    match bytes {
-        0..1024 => format!("{bytes}B"),
-        1024..1_048_576 => format!("{:.1}KB", bytes as f64 / 1024.0),
-        _ => format!("{:.1}MB", bytes as f64 / 1_048_576.0),
+/// 执行到现在多久，写到整秒；刚开始时不写。
+pub(super) fn ticking(elapsed: Duration) -> Option<String> {
+    let seconds = elapsed.as_secs();
+    match seconds {
+        _ if elapsed < SLOW => None,
+        0..60 => Some(format!("{seconds}s")),
+        _ => Some(duration(elapsed)),
     }
 }
 
@@ -643,11 +275,18 @@ pub(crate) fn duration(time: Duration) -> String {
     }
 }
 
-/// 家目录写成 `~`。
-pub(super) fn shorten(path: &str, home: Option<&Path>) -> String {
-    match home.and_then(|home| Path::new(path).strip_prefix(home).ok()) {
-        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
-        Some(rest) => format!("~/{}", rest.display()),
-        None => path.to_owned(),
+/// 工作区里的写相对路径，家目录写成 `~`。
+pub(super) fn shorten(path: &str, workspace: &Path, home: Option<&Path>) -> String {
+    let full = Path::new(path);
+    let under = |root: &Path| {
+        let rest = full.strip_prefix(root).ok()?;
+        Some(rest.display().to_string())
+    };
+    match (under(workspace), home.and_then(under)) {
+        (Some(rest), _) if rest.is_empty() => ".".into(),
+        (Some(rest), _) => rest,
+        (None, Some(rest)) if rest.is_empty() => "~".into(),
+        (None, Some(rest)) => format!("~/{rest}"),
+        (None, None) => path.to_owned(),
     }
 }

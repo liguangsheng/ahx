@@ -72,6 +72,8 @@ impl App {
     /// 返回是否需要重画；指针只是经过时不需要。
     pub(super) async fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {
         let (column, row) = (mouse.column, mouse.row);
+        let before = self.hovered();
+        self.pointer = Some((column, row));
         let fast = mouse.modifiers.contains(KeyModifiers::ALT);
         match mouse.kind {
             MouseEventKind::ScrollUp => self.turn_wheel(column, row, -1, fast),
@@ -82,11 +84,23 @@ impl App {
             MouseEventKind::Moved => {
                 let chat = self.regions.chat;
                 let hovering = chat.contains((column, row).into()) && column + 1 == chat.right();
-                return std::mem::replace(&mut self.hovering, hovering) != hovering;
+                let scrollbar = std::mem::replace(&mut self.hovering, hovering) != hovering;
+                return scrollbar || self.hovered() != before;
             }
             _ => return false,
         }
         true
+    }
+
+    /// 指针下面点一下能展开或收起的那一项；正在拖选时不算。
+    pub(crate) fn hovered(&self) -> Option<usize> {
+        let point = self.pointer?;
+        let chat = self.regions.chat;
+        if self.drag.is_some() || self.scrollbar_active() || !chat.contains(point.into()) {
+            return None;
+        }
+        let at = self.visible.get(usize::from(point.1 - chat.y))?;
+        self.transcript.folds(at.entry).then_some(at.entry)
     }
 
     fn turn_wheel(&mut self, column: u16, row: u16, direction: isize, fast: bool) {
@@ -282,10 +296,13 @@ impl App {
         let (from, to) = selection.bounds();
         let copy = |at: Position, line: &Line<'_>| {
             let mut columns = selection.columns(at, line_width(line)).unwrap_or(0..0);
-            // 整行选中时去掉左边距，贴出来不会多一个空格。
-            if columns.start == 0 && slice(line, 0..1) == " " {
-                columns.start = 1.min(columns.end);
-            }
+            // 左边的记号和缩进不是内容，不带进去。
+            let margin = if at.entry == DOCK {
+                usize::from(slice(line, 0..1) == " ")
+            } else {
+                self.transcript.text_start(at)
+            };
+            columns.start = columns.start.max(margin).min(columns.end);
             slice(line, columns).trim_end().to_owned()
         };
         let lines: Vec<String> = if from.at.entry == DOCK {

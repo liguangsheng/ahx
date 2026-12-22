@@ -34,7 +34,7 @@
 | `Shift+Tab` | Cycle thinking level |
 | `Ctrl+P` / `Shift+Ctrl+P` | Cycle models |
 | `Ctrl+L` | Open model selector |
-| `Ctrl+O` | Toggle tool output expansion |
+| `Ctrl+O` | Expand or collapse all steps |
 | `Ctrl+T` | Toggle thinking block visibility |
 | `Ctrl+G` | Edit message in external editor |
 | `Ctrl+X` | Copy last assistant message |

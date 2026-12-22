@@ -39,6 +39,8 @@ impl Display {
 pub(crate) struct Theme {
     colors: Vec<Color>,
     faint: Vec<Token>,
+    /// 光最亮处的颜色，即终端的前景色；终端不支持真彩色时为 None，不画光。
+    glow: Option<Rgb>,
 }
 
 impl Theme {
@@ -69,7 +71,10 @@ impl Theme {
             _ => read(name, themes),
         };
         match parsed {
-            Ok(swatches) => (Self::new(&swatches, Vec::new(), display.true_color), None),
+            Ok(swatches) => {
+                let theme = Self::new(&swatches, Vec::new(), display.true_color);
+                (theme.lit_like(display), None)
+            }
             Err(error) => (
                 Self::system(display),
                 Some(format!(
@@ -81,7 +86,20 @@ impl Theme {
 
     pub(crate) fn system(display: &Display) -> Self {
         let generated = system::generate(&display.colors);
-        Self::new(&generated.swatches, generated.faint, display.true_color)
+        Self::new(&generated.swatches, generated.faint, display.true_color).lit_like(display)
+    }
+
+    fn lit_like(mut self, display: &Display) -> Self {
+        let level = if display.is_dark() { 255 } else { 0 };
+        let extreme = Rgb {
+            r: level,
+            g: level,
+            b: level,
+        };
+        self.glow = display
+            .true_color
+            .then(|| display.colors.foreground.unwrap_or(extreme));
+        self
     }
 
     /// 每个槽位颜色都不同的主题，从颜色能反查用的是哪个槽位。
@@ -104,7 +122,24 @@ impl Theme {
                 Swatch::Rgb(rgb) => Color::Indexed(rgb.indexed()),
             };
         }
-        Self { colors, faint }
+        Self {
+            colors,
+            faint,
+            glow: None,
+        }
+    }
+
+    /// 被光照到的文字换成什么颜色，`strength` 从 0 到 1；本来就用默认颜色的不变。
+    pub(crate) fn lit(&self, color: Color, strength: f64) -> Option<Color> {
+        let (Some(glow), Color::Rgb(r, g, b)) = (self.glow, color) else {
+            return None;
+        };
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let mix = |from: u8, to: u8| {
+            let (from, to) = (f64::from(from), f64::from(to));
+            (from + (to - from) * strength.clamp(0.0, 1.0)).round() as u8
+        };
+        Some(Color::Rgb(mix(r, glow.r), mix(g, glow.g), mix(b, glow.b)))
     }
 
     pub(crate) fn color(&self, token: Token) -> Color {

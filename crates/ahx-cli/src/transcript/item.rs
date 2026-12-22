@@ -1,27 +1,34 @@
 //! 对话流里的各种内容，以及各自的画法。
 
 use super::{
-    Env,
-    block::{Block, EXPAND_KEY, label},
+    Env, Gap, Place, Presence,
+    block::{Block, GUTTER, Gutter},
+    header::Header,
     shell::ShellRun,
-    tool::{ToolCall, ToolStatus, duration},
+    tool::{SLOW, ToolCall, duration, ticking, with_time},
+    turn::{TurnSummary, Work},
 };
 use crate::{
-    text::{Format, Markdown, plain},
-    theme::Token,
+    text::{Format, Markdown, line_width, plain, truncate},
+    theme::{Theme, Token},
 };
 use ratatui::{
     style::{Modifier, Style},
     text::{Line, Span},
 };
-use std::time::Duration;
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
 
 pub(crate) enum Item {
     Header(Header),
     User(String),
-    Thinking(String),
+    Thinking(Thought),
     Reply(String),
     Tool(Box<ToolCall>),
+    /// 过程收成的一行。
+    Work(Work),
     Shell(ShellRun),
     /// 压缩后的摘要。
     Compaction {
@@ -40,20 +47,20 @@ pub(crate) enum Item {
     Turn(TurnSummary),
     /// `/session` 之类命令的结果。
     Facts(Vec<Fact>),
+    /// 界面自己的一段 Markdown，例如快捷键列表。
+    Document(&'static str),
     Notice {
         kind: NoticeKind,
         text: String,
     },
 }
 
-/// 启动头：版本、常用键和载入了哪些内容。
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Header {
-    pub(crate) context: Vec<String>,
-    pub(crate) skills: Vec<String>,
-    /// 模型能用的工具，和启用的插件，例如 "todo v0.1.0"。
-    pub(crate) tools: Vec<String>,
-    pub(crate) plugins: Vec<String>,
+pub(crate) struct Thought {
+    pub(crate) text: String,
+    /// 从记录里还原的没有计时。
+    pub(crate) started: Option<Instant>,
+    pub(crate) took: Option<Duration>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,39 +74,34 @@ pub(crate) enum Fact {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum NoticeKind {
-    /// 操作的结果，例如 `Thinking level: high`；连续的几条只留最后一条。
+    /// 操作的结果，例如 `Model: glm-5.4`；连续的几条只留最后一条。
     Status,
     Warning,
     Error,
 }
 
-/// 一轮结束时的状态，例如 `● Done · ended 2026-12-22 14:03:05 +08:00 · 4.5s · 42k tokens · 4 rounds`。
-#[derive(Clone, Debug)]
-pub(crate) struct TurnSummary {
-    pub(crate) outcome: String,
-    pub(crate) ended_at: String,
-    pub(crate) duration_ms: u64,
-    pub(crate) total_tokens: u64,
-    pub(crate) rounds: usize,
+/// 排好的一项。
+#[derive(Default)]
+pub(super) struct Drawn {
+    pub(super) rows: Vec<Line<'static>>,
+    /// 光扫过第一行内容的哪几列。
+    pub(super) lit: Range<usize>,
+    /// 内容的第几行起比标题多缩进一层。
+    pub(super) nested_from: Option<usize>,
 }
 
 impl Item {
     pub(crate) fn error(text: impl std::fmt::Display) -> Self {
-        Self::failure(format!("Error: {text}"))
-    }
-
-    /// 红色文字，不加 `Error:`。
-    pub(crate) fn failure(text: impl Into<String>) -> Self {
         Self::Notice {
             kind: NoticeKind::Error,
-            text: text.into(),
+            text: text.to_string(),
         }
     }
 
     pub(crate) fn warning(text: impl std::fmt::Display) -> Self {
         Self::Notice {
             kind: NoticeKind::Warning,
-            text: format!("Warning: {text}"),
+            text: text.to_string(),
         }
     }
 }
@@ -111,28 +113,75 @@ pub(super) struct Key {
     expanded: bool,
     hide_thinking: bool,
     clock: u64,
+    place: Place,
 }
 
+impl Key {
+    /// 与上一项之间的空行之后，内容从第几行开始。
+    pub(super) fn first_row(&self) -> usize {
+        usize::from(self.place.gap != Gap::None)
+    }
+}
+
+// 性质
 impl Item {
-    /// 折叠和展开的样子是否不同。
+    pub(super) fn presence(&self) -> Presence {
+        let shown = match self {
+            Self::Thinking(thought) => !thought.text.trim().is_empty(),
+            Self::Reply(text) => !text.trim().is_empty(),
+            Self::Work(work) => work.is_done(),
+            Self::Tool(call) => return call.presence(),
+            _ => true,
+        };
+        if shown {
+            Presence::Shown
+        } else {
+            Presence::Empty
+        }
+    }
+
+    /// 折叠和展开的样子是否不同；thinking 由单独的开关管。
     pub(super) fn folds(&self) -> bool {
         matches!(
             self,
-            Self::Header(_) | Self::Tool(_) | Self::Shell(_) | Self::Compaction { .. }
+            Self::Header(_)
+                | Self::Tool(_)
+                | Self::Work(_)
+                | Self::Shell(_)
+                | Self::Compaction { .. }
+                | Self::Notice { .. }
         )
+    }
+
+    /// 在过程里紧挨着上下的步骤，不空行。
+    pub(super) fn is_tight(&self) -> bool {
+        matches!(
+            self,
+            Self::Thinking(_) | Self::Tool(_) | Self::Work(_) | Self::Notice { .. }
+        )
+    }
+
+    /// 正在执行，左边画转圈。
+    pub(super) fn running(&self) -> bool {
+        match self {
+            Self::Thinking(thought) => thought.started.is_some() && thought.took.is_none(),
+            Self::Tool(call) => call.running(),
+            Self::Shell(run) => run.running(),
+            _ => false,
+        }
     }
 
     /// 大致会占多少行，不求准确。
     pub(super) fn estimated_rows(&self, width: usize) -> usize {
         let text = match self {
             Self::User(text)
-            | Self::Thinking(text)
+            | Self::Thinking(Thought { text, .. })
             | Self::Reply(text)
             | Self::Notice { text, .. }
             | Self::Plugin { text, .. } => text,
-            Self::Tool(_) => return 9,
+            Self::Tool(_) => return 1,
             Self::Shell(_) => return 12,
-            _ => return 5,
+            _ => return 2,
         };
         let width = width.max(1);
         1 + text
@@ -141,266 +190,246 @@ impl Item {
             .sum::<usize>()
     }
 
-    pub(super) fn key(&self, env: &Env<'_>) -> Key {
+    pub(super) fn key(&self, env: &Env<'_>, place: Place) -> Key {
+        // 执行中的步骤写着已经多久，每秒重排一次。
+        let clock = match self {
+            Self::Tool(call) if self.running() => call.started,
+            Self::Thinking(thought) if self.running() => thought.started,
+            _ => None,
+        };
         Key {
             width: env.width,
             expanded: env.expanded && self.folds(),
             hide_thinking: env.hide_thinking && matches!(self, Self::Thinking(_)),
-            clock: match self {
-                Self::Tool(call) if call.ticking() => call
-                    .started
-                    .map_or(0, |started| started.elapsed().as_secs() + 1),
-                Self::Shell(run) if run.running() => env.frame + 1,
-                _ => 0,
-            },
+            clock: clock.map_or(0, |started| started.elapsed().as_secs() + 1),
+            place,
         }
     }
+}
 
-    /// 排成行，不含与上一项之间的空行；不显示的内容返回空。
-    pub(super) fn render(&self, env: &Env<'_>, markdown: &mut Markdown) -> Vec<Line<'static>> {
+// 画法
+impl Item {
+    /// 排成行，开头包含与上一项之间的空行。
+    pub(super) fn render(&self, env: &Env<'_>, place: Place, markdown: &mut Markdown) -> Drawn {
+        let mut drawn = self.draw(env, place, markdown);
+        if !drawn.rows.is_empty() {
+            match place.gap {
+                Gap::None => {}
+                Gap::Blank => drawn.rows.insert(0, Line::default()),
+                Gap::Railed => {
+                    let rail = Span::styled("│", rail(env.theme));
+                    drawn.rows.insert(0, Line::from(vec![Span::raw(" "), rail]));
+                }
+            }
+        }
+        drawn
+    }
+
+    fn draw(&self, env: &Env<'_>, place: Place, markdown: &mut Markdown) -> Drawn {
         let theme = env.theme;
-        let expanded = env.expanded;
         let mut block = Block::new(theme, env.width);
         let width = block.width();
+        let gutter = if place.railed {
+            Gutter::rail(rail(theme))
+        } else {
+            Gutter::blank()
+        };
         match self {
+            Self::Header(header) => header.render(env).into(),
             Self::User(text) => {
                 let format = Format {
                     text: theme.fg(Token::UserMessageText),
-                    verbatim: true,
+                    ..Format::LITERAL
                 };
                 block.rows(markdown.render(&plain(text), width, format, theme));
-                block.filled(Token::UserMessageBg)
+                let bar = theme.fg(Token::Accent);
+                block.band(Token::UserMessageBg, bar).into()
             }
             Self::Reply(text) => {
-                block.rows(markdown.render(plain(text).trim(), width, Format::default(), theme));
-                block.plain()
+                let format = Format::default();
+                block.rows(markdown.render(plain(text).trim(), width, format, theme));
+                block.finish(&gutter).into()
             }
-            Self::Thinking(text) => {
-                let style = theme.fg(Token::ThinkingText).add_modifier(Modifier::ITALIC);
-                let text = plain(text);
-                let text = text.trim();
-                if env.hide_thinking && !text.is_empty() {
-                    block.line(vec![Span::styled("Thinking...", style)]);
-                } else {
-                    let format = Format {
-                        text: style,
-                        verbatim: false,
-                    };
-                    block.rows(markdown.render(text, width, format, theme));
-                }
-                block.plain()
+            Self::Thinking(thought) => thought.draw(env, &mut block, markdown).over(block, &gutter),
+            Self::Tool(call) => call.draw(env, place),
+            Self::Shell(run) => run.render(env).into(),
+            Self::Work(work) => {
+                let line = Line::from(work.spans(env));
+                let lit = lit(&line);
+                block.lines([line]);
+                lit.over(block, &chevron(theme, env.expanded))
             }
-            Self::Header(header) => header.render(env),
-            Self::Tool(call) => call.render(env),
-            Self::Shell(run) => run.render(env),
             Self::Compaction { summary, tokens } => {
-                let tokens = grouped(*tokens);
-                block.line(vec![label(theme, "compaction")]).gap();
-                if expanded {
-                    let text = format!("**Compacted from {tokens} tokens**\n\n{summary}");
-                    custom_text(&mut block, &text, markdown);
-                } else {
-                    let text = theme.fg(Token::CustomMessageText);
-                    block.line(vec![
-                        Span::styled(format!("Compacted from {tokens} tokens ("), text),
-                        Span::styled(EXPAND_KEY, theme.fg(Token::Dim)),
-                        Span::styled(" to expand)", text),
-                    ]);
+                let title = format!("Compacted from {} tokens", grouped(*tokens));
+                block.text(&title, Token::Muted);
+                if env.expanded {
+                    let format = colored(theme, Token::CustomMessageText);
+                    block.gap();
+                    block.rows(markdown.render(plain(summary).trim(), width, format, theme));
                 }
-                block.filled(Token::CustomMessageBg)
+                block.finish(&chevron(theme, env.expanded)).into()
             }
             Self::Compacted { tokens } => {
+                let note = format!(
+                    " · {} tokens · /tree shows the full history",
+                    grouped(*tokens)
+                );
+                block.line(vec![
+                    Span::styled("Earlier messages compacted", theme.fg(Token::Muted)),
+                    Span::styled(note, theme.fg(Token::Dim)),
+                ]);
                 block
-                    .line(vec![label(theme, "earlier messages compacted")])
-                    .gap()
-                    .line(vec![
-                        Span::styled(
-                            format!(
-                                "Messages before this point ({} tokens) were compacted into the summary below. ",
-                                grouped(*tokens)
-                            ),
-                            theme.fg(Token::CustomMessageText),
-                        ),
-                        Span::styled("/tree shows the full history.", theme.fg(Token::Dim)),
-                    ]);
-                block.filled(Token::CustomMessageBg)
+                    .finish(&Gutter::mark("◇", theme.fg(Token::Dim)))
+                    .into()
             }
-            Self::Plugin { label: name, text } => {
-                block.line(vec![label(theme, name)]).gap();
-                custom_text(&mut block, text, markdown);
-                block.filled(Token::CustomMessageBg)
+            Self::Plugin { label, text } => {
+                block.line(vec![Span::styled(plain(label), theme.bold(Token::Muted))]);
+                block.nested(|inner| {
+                    let format = colored(theme, Token::CustomMessageText);
+                    let width = inner.width();
+                    inner.rows(markdown.render(plain(text).trim(), width, format, theme));
+                });
+                Lit(0..0).over(block, &gutter)
             }
             Self::Turn(summary) => {
-                block.line(summary.spans(env));
-                block.plain()
+                block.line(summary.spans(theme));
+                block
+                    .finish(&Gutter::mark("●", theme.fg(summary.token())))
+                    .into()
             }
             Self::Facts(facts) => {
-                let bold = Style::new().add_modifier(Modifier::BOLD);
-                let text = theme.fg(Token::Text);
                 for fact in facts {
-                    match fact {
-                        Fact::Heading(name) => {
-                            block.line(vec![Span::styled(name.clone(), text.patch(bold))]);
-                        }
-                        Fact::Pair(name, value, note) => {
-                            let dim = theme.fg(Token::Dim);
-                            block.line(vec![
-                                Span::styled(format!("{name} "), dim),
-                                Span::styled(plain(value), text),
-                                Span::styled(note.clone(), dim),
-                            ]);
-                        }
-                        Fact::Text(value) => {
-                            block.text(&plain(value), Token::Text);
-                        }
-                        Fact::Gap => {
-                            block.gap();
-                        }
-                    }
+                    fact.draw(&mut block);
                 }
-                block.plain()
+                block.finish(&gutter).into()
+            }
+            Self::Document(text) => {
+                block.rows(markdown.render(text.trim(), width, Format::default(), theme));
+                block.finish(&gutter).into()
             }
             Self::Notice { kind, text } => {
-                let token = match kind {
-                    NoticeKind::Status => Token::Dim,
-                    NoticeKind::Warning => Token::Warning,
-                    NoticeKind::Error => Token::Error,
+                let (symbol, token) = match kind {
+                    NoticeKind::Status => (" ", Token::Dim),
+                    NoticeKind::Warning => ("!", Token::Warning),
+                    NoticeKind::Error => ("×", Token::Error),
                 };
-                block.text(plain(text).trim_end(), token);
-                block.plain()
-            }
-        }
-    }
-}
-
-fn custom_text(block: &mut Block<'_>, text: &str, markdown: &mut Markdown) {
-    let format = Format {
-        text: block.theme.fg(Token::CustomMessageText),
-        verbatim: false,
-    };
-    let rows = markdown.render(&plain(text), block.width(), format, block.theme);
-    block.rows(rows);
-}
-
-impl TurnSummary {
-    fn spans(&self, env: &Env<'_>) -> Vec<Span<'static>> {
-        let token = match self.outcome.as_str() {
-            "Done" => Token::Success,
-            "Cancelled" => Token::Warning,
-            "Failed" => Token::Error,
-            _ => Token::Muted,
-        };
-        let mut rest = String::new();
-        if !self.ended_at.is_empty() {
-            rest.push_str(&format!(" · ended {}", self.ended_at));
-        }
-        if self.duration_ms > 0 {
-            let time = duration(Duration::from_millis(self.duration_ms));
-            rest.push_str(&format!(" · {time}"));
-        }
-        if self.total_tokens > 0 {
-            let tokens = crate::ui::format_tokens(self.total_tokens);
-            rest.push_str(&format!(" · {tokens} tokens"));
-        }
-        if self.rounds > 0 {
-            let unit = if self.rounds == 1 { "round" } else { "rounds" };
-            rest.push_str(&format!(" · {} {unit}", self.rounds));
-        }
-        vec![
-            Span::styled("● ", env.theme.fg(token)),
-            Span::styled(self.outcome.clone(), env.theme.bold(token)),
-            Span::styled(rest, env.theme.fg(Token::Dim)),
-        ]
-    }
-}
-
-/// 折叠时显示在一行里的键，和展开后逐行列出的键。
-const KEYS: [(&str, &str); 5] = [
-    ("escape", "interrupt"),
-    ("ctrl+c/ctrl+d", "clear/exit"),
-    ("/", "commands"),
-    ("!", "bash"),
-    (EXPAND_KEY, "more"),
-];
-const ALL_KEYS: [(&str, &str); 18] = [
-    ("escape", "to interrupt"),
-    ("escape twice", "to open session tree"),
-    ("ctrl+c", "to clear"),
-    ("ctrl+c twice", "to exit"),
-    ("ctrl+z", "to suspend"),
-    ("shift+tab", "to cycle thinking level"),
-    ("ctrl+p/shift+ctrl+p", "to cycle models"),
-    ("ctrl+l", "to select model"),
-    (EXPAND_KEY, "to expand tools"),
-    ("ctrl+t", "to toggle thinking"),
-    ("ctrl+g", "for external editor"),
-    ("ctrl+x", "to copy last reply"),
-    ("ctrl+v", "to paste image or text"),
-    ("/", "for commands"),
-    ("!", "to run bash"),
-    ("!!", "to run bash (no context)"),
-    ("alt+enter", "to queue follow-up"),
-    ("alt+up", "to edit all queued messages"),
-];
-
-impl Header {
-    fn render(&self, env: &Env<'_>) -> Vec<Line<'static>> {
-        let theme = env.theme;
-        let mut block = Block::new(theme, env.width);
-        block.line(vec![
-            Span::styled("ahx", theme.bold(Token::Accent)),
-            Span::styled(
-                format!(" v{}", env!("CARGO_PKG_VERSION")),
-                theme.fg(Token::Dim),
-            ),
-        ]);
-        let hint = |(key, action): (&str, &str)| {
-            [
-                Span::styled(key.to_owned(), theme.fg(Token::Dim)),
-                Span::styled(format!(" {action}"), theme.fg(Token::Muted)),
-            ]
-        };
-        if env.expanded {
-            for key in ALL_KEYS {
-                block.line(hint(key).to_vec());
-            }
-        } else {
-            let mut line = Vec::new();
-            for key in KEYS {
-                if !line.is_empty() {
-                    line.push(Span::styled(" · ", theme.fg(Token::Muted)));
+                let text = plain(text);
+                let text = text.trim_end();
+                // 过程里的提示和步骤一样只占一行，展开后写全。
+                if place.railed && !env.expanded {
+                    let line = Line::styled(text.replace('\n', " "), theme.fg(token));
+                    block.rows([truncate(&line, width, "…")]);
+                } else {
+                    block.text(text, token);
                 }
-                line.extend(hint(key));
+                let gutter = match kind {
+                    NoticeKind::Status => gutter,
+                    _ if place.railed => Gutter::rail(theme.fg(token)),
+                    _ => Gutter::mark(symbol, theme.fg(token)),
+                };
+                block.finish(&gutter).into()
             }
-            block.line(line);
         }
-        let mut rows = block.plain();
-        for (name, items) in [
-            ("Context", &self.context),
-            ("Skills", &self.skills),
-            ("Tools", &self.tools),
-            ("Plugins", &self.plugins),
-        ] {
-            if items.is_empty() {
-                continue;
+    }
+}
+
+impl From<Vec<Line<'static>>> for Drawn {
+    fn from(rows: Vec<Line<'static>>) -> Self {
+        Self {
+            rows,
+            ..Self::default()
+        }
+    }
+}
+
+/// 光扫过的列，等正文排好窄栏之后再合成 [`Drawn`]。
+pub(super) struct Lit(Range<usize>);
+
+impl Lit {
+    pub(super) fn over(self, block: Block<'_>, gutter: &Gutter) -> Drawn {
+        Drawn {
+            nested_from: block.nested_from(),
+            rows: block.finish(gutter),
+            lit: self.0,
+        }
+    }
+}
+
+/// 一行标题的文字占对话区的哪几列。
+pub(super) fn lit(line: &Line<'_>) -> Lit {
+    Lit(GUTTER..GUTTER + line_width(line))
+}
+
+/// 竖线比文字淡得多，用滚动条轨道的颜色。
+pub(super) fn rail(theme: &Theme) -> Style {
+    theme.fg(Token::ScrollbarTrack)
+}
+
+/// 点一下能展开或收起的标题。
+fn chevron(theme: &Theme, open: bool) -> Gutter {
+    Gutter::mark(if open { "▾" } else { "▸" }, theme.fg(Token::Dim))
+}
+
+fn colored(theme: &Theme, token: Token) -> Format {
+    Format {
+        text: theme.fg(token),
+        ..Format::default()
+    }
+}
+
+impl Thought {
+    /// `Thought for 1.2s`，没有隐藏时下面是全文。
+    fn draw(&self, env: &Env<'_>, block: &mut Block<'_>, markdown: &mut Markdown) -> Lit {
+        let theme = env.theme;
+        let title = match (self.started, self.took) {
+            (Some(_), None) => "Thinking".to_owned(),
+            (_, Some(took)) if took >= SLOW => format!("Thought for {}", duration(took)),
+            _ => "Thought".to_owned(),
+        };
+        let title = Line::styled(title, theme.fg(Token::Dim));
+        let lit = lit(&title);
+        let elapsed = self.started.filter(|_| self.took.is_none());
+        let time = elapsed.and_then(|started| ticking(started.elapsed()));
+        block.rows([with_time(title, time, block.width(), theme)]);
+        if !env.hide_thinking {
+            let format = Format {
+                text: theme.fg(Token::ThinkingText).add_modifier(Modifier::ITALIC),
+                ..Format::default()
+            };
+            block.nested(|inner| {
+                let text = plain(&self.text);
+                let width = inner.width();
+                inner.rows(markdown.render(text.trim(), width, format, theme));
+            });
+        }
+        lit
+    }
+}
+
+impl Fact {
+    fn draw(&self, block: &mut Block<'_>) {
+        let theme = block.theme;
+        let text = theme.fg(Token::Text);
+        match self {
+            Self::Heading(name) => {
+                let bold = text.add_modifier(Modifier::BOLD);
+                block.line(vec![Span::styled(name.clone(), bold)]);
             }
-            let separator = if env.expanded { "\n" } else { ", " };
-            let mut section = Block::new(theme, env.width);
-            section
-                .line(vec![Span::styled(
-                    format!("[{name}]"),
-                    theme.fg(Token::MdHeading),
-                )])
-                .text(&plain(&items.join(separator)), Token::Dim);
-            let mut lines = section.into_rows().into_iter();
-            rows.push(Line::default());
-            rows.extend(lines.next());
-            rows.extend(lines.map(|mut line| {
-                line.spans.insert(0, Span::raw("  "));
-                line
-            }));
+            Self::Pair(name, value, note) => {
+                let dim = theme.fg(Token::Dim);
+                block.line(vec![
+                    Span::styled(format!("{name} "), dim),
+                    Span::styled(plain(value), text),
+                    Span::styled(note.clone(), dim),
+                ]);
+            }
+            Self::Text(value) => {
+                block.text(&plain(value), Token::Text);
+            }
+            Self::Gap => {
+                block.gap();
+            }
         }
-        rows
     }
 }
 
@@ -415,14 +444,4 @@ pub(crate) fn grouped(number: u64) -> String {
         output.push(digit);
     }
     output
-}
-
-impl ToolCall {
-    pub(crate) fn fail(&mut self, reason: &str) {
-        self.status = ToolStatus::Failed;
-        self.output = Some(super::tool::ToolOutput {
-            text: reason.to_owned(),
-            details: serde_json::Value::Null,
-        });
-    }
 }

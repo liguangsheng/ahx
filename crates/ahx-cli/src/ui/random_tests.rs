@@ -149,10 +149,27 @@ fn mouse(random: &mut Random, width: u16, height: u16) -> Event {
     })
 }
 
+/// 在同一处按下再松开，展开或收起点到的那一项。
+async fn click(random: &mut Random, app: &mut App, width: u16, height: u16) {
+    let (column, row) = (random.below(width.into()), random.below(height.into()));
+    for kind in [
+        MouseEventKind::Down(MouseButton::Left),
+        MouseEventKind::Up(MouseButton::Left),
+    ] {
+        app.handle_event(Event::Mouse(MouseEvent {
+            kind,
+            column: column as u16,
+            row: row as u16,
+            modifiers: KeyModifiers::NONE,
+        }))
+        .await;
+    }
+}
+
 /// 收到模型或工具的下一段内容。
 fn arrive(random: &mut Random, app: &mut App, serial: usize) {
     let id = format!("call-{}", serial / 3);
-    let event = match random.below(9) {
+    let event = match random.below(10) {
         0 => AgentEvent::TextDelta(text(random, 6)),
         1 => AgentEvent::ThinkingDelta(text(random, 6)),
         2 => added(user(&text(random, 20))),
@@ -175,6 +192,9 @@ fn arrive(random: &mut Random, app: &mut App, serial: usize) {
             app.transcript.push(Item::warning(text(random, 9)));
             return;
         }
+        8 => AgentEvent::EntryAppended {
+            entry: test_support::entry("end", None, turn_end(random)),
+        },
         _ => {
             if app.dialog.is_none() {
                 let asked = questions(random);
@@ -184,6 +204,17 @@ fn arrive(random: &mut Random, app: &mut App, serial: usize) {
         }
     };
     app.apply_event(event);
+}
+
+/// 一轮结束，过程可能收起。
+fn turn_end(random: &mut Random) -> ahx_core::EntryPayload {
+    ahx_core::EntryPayload::TurnStatus {
+        outcome: random.pick(&["Done", "Done", "Cancelled", "Failed"]).into(),
+        ended_at: random.pick(&["2026-06-01 12:00:00 +00:00", "", "?"]).into(),
+        duration_ms: random.below(100_000) as u64,
+        total_tokens: random.below(9_000) as u64,
+        rounds: random.below(5),
+    }
 }
 
 fn questions(random: &mut Random) -> Vec<Question> {
@@ -246,10 +277,11 @@ async fn play(seed: u64, steps: usize) {
         match random.below(10) {
             0 => (width, height) = (1 + random.below(130) as u16, 1 + random.below(50) as u16),
             1..=3 => arrive(&mut random, &mut app, step),
-            4..=5 => {
+            4 => {
                 let event = mouse(&mut random, width, height);
                 app.handle_event(event).await;
             }
+            5 => click(&mut random, &mut app, width, height).await,
             6 => {
                 let pasted = text(&mut random, 15);
                 app.handle_event(Event::Paste(pasted)).await;
@@ -263,6 +295,8 @@ async fn play(seed: u64, steps: usize) {
         app.tick();
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal.draw(|frame| draw(frame, &mut app)).unwrap();
+        assert!(app.visible.is_sorted_by(|a, b| a < b), "行的顺序乱了");
+        assert!(app.visible.len() <= usize::from(app.regions.chat.height));
         // 真的发出去的请求永远不会有回复，中断掉再继续。
         if app.busy && random.below(4) == 0 {
             app.handle_event(Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)))

@@ -91,9 +91,9 @@ async fn errors_and_interruptions_look_the_same_live_and_restored() {
         (
             StopReason::Error,
             Some(error),
-            "✗ Error: model API error: upstream failed",
+            "✗ model API error: upstream failed",
         ),
-        (StopReason::Error, None, "✗ Error: Unknown error"),
+        (StopReason::Error, None, "✗ Unknown error"),
         (StopReason::Aborted, None, "✗ Operation aborted"),
         (
             StopReason::Length,
@@ -141,7 +141,7 @@ fn repeated_failures_during_retries_are_shown_once() {
             ..assistant(vec![], StopReason::Error)
         })));
     }
-    assert_eq!(outline(&app), ["✗ Error: HTTP 503"]);
+    assert_eq!(outline(&app), ["✗ HTTP 503"]);
 }
 
 #[test]
@@ -217,7 +217,7 @@ fn an_interrupted_turn_leaves_no_tool_running() {
 fn the_tool_round_limit_is_explained() {
     let mut app = test_support::app();
     app.apply_event(finished(TurnEndReason::ToolRoundLimit));
-    assert!(last_notice(&app).starts_with("Warning: 达到工具轮数上限"));
+    assert!(last_notice(&app).starts_with("达到工具轮数上限"));
 }
 
 #[tokio::test]
@@ -242,8 +242,8 @@ async fn escape_cancels_but_keeps_the_draft_and_the_session_usable() {
         assert!(!app.busy && !app.should_quit);
         assert_eq!(app.editor.text(), "draft");
         assert_eq!(
-            outline(&app)[(round - 1) * 3..],
-            ["user: request", "✗ Operation aborted", "turn: Cancelled"]
+            outline(&app)[(round - 1) * 2..],
+            ["user: request", "turn: Cancelled"]
         );
     }
     app.shutdown().await;
@@ -269,11 +269,14 @@ async fn ctrl_c_clears_the_draft_first_and_quits_on_the_second_press() {
 #[tokio::test]
 async fn display_shortcuts_report_what_changed() {
     let mut app = test_support::app();
+    let flash = |app: &App| app.flash.as_ref().map(|(text, _)| text.clone());
     ctrl(&mut app, 't').await;
     assert!(app.hide_thinking);
-    assert_eq!(last_notice(&app), "Thinking blocks: hidden");
+    assert_eq!(flash(&app).as_deref(), Some("Thinking blocks: hidden"));
     ctrl(&mut app, 'o').await;
     assert!(app.expand_tools);
+    assert_eq!(flash(&app).as_deref(), Some("Steps: expanded"));
+    assert!(outline(&app).is_empty(), "只在右上角闪一下，不写进对话流");
     submit(&mut app, "/motion").await;
     assert!(!app.motion.reduced);
     // 连续的操作结果互相替换，不刷屏。
@@ -281,8 +284,7 @@ async fn display_shortcuts_report_what_changed() {
 
     press(&mut app, KeyCode::F(1)).await;
     submit(&mut app, "/help").await;
-    assert_eq!(outline(&app).len(), 3);
-    assert!(outline(&app)[1].starts_with("reply: "));
+    assert_eq!(outline(&app), ["· 动画已开启", "document", "document"]);
 }
 
 #[tokio::test]
@@ -299,7 +301,7 @@ async fn leaving_the_screen_is_left_to_the_main_loop() {
 async fn there_is_nothing_to_copy_before_the_first_reply() {
     let mut app = test_support::app();
     submit(&mut app, "/copy").await;
-    assert_eq!(last_notice(&app), "Error: No agent messages to copy yet.");
+    assert_eq!(last_notice(&app), "No agent messages to copy yet.");
     app.transcript.push(Item::Reply("\n第一条".into()));
     app.show_hotkeys();
     submit(&mut app, "/copy").await;

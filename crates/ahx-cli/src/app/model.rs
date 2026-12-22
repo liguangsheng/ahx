@@ -13,7 +13,7 @@ const BUSY: &str = "请求进行中，结束后再切换";
 impl App {
     pub(crate) fn toggle_thinking(&mut self) {
         self.hide_thinking = !self.hide_thinking;
-        self.transcript.status(if self.hide_thinking {
+        self.show_flash(if self.hide_thinking {
             "Thinking blocks: hidden"
         } else {
             "Thinking blocks: visible"

@@ -1,7 +1,7 @@
 //! 提问和回答在对话流里的记录，写法照 Pi 的扩展。
 
 use crate::parse::decoded;
-use ahx_view::{Call, Lead, Output, Part, Role, Row};
+use ahx_view::{Call, Lead, Output, Part, Record, Role, Row, Stage};
 use serde_json::Value;
 
 /// 参数里的一个问题，只取要显示的部分。
@@ -10,8 +10,8 @@ struct Asked {
     text: String,
 }
 
-/// 第一行是各题的标签，例如 `Ask Format · Migration`；下面是回答。
-pub fn record(call: &Call<'_>) -> Option<Vec<Row>> {
+/// 标题写各题的标签，例如 `Ask Format · Migration`；下面是回答，它是用户做的决定，过程收起后也留着。
+pub fn record(call: &Call<'_>) -> Option<Record> {
     let asked = asked(call.arguments);
     let headers: Vec<&str> = asked
         .iter()
@@ -20,14 +20,28 @@ pub fn record(call: &Call<'_>) -> Option<Vec<Row>> {
         .collect();
     let mut title = vec![Part::new(Role::Title, "Ask")];
     if !headers.is_empty() {
-        title.push(Part::new(Role::Plain, " "));
         title.push(Part::new(Role::Accent, headers.join(" · ")));
     }
     let mut rows = vec![Row::clipped(Lead::None, title)];
-    if let Some(output) = &call.output {
-        rows.extend(replied(call, output, &asked));
-    }
-    Some(rows)
+    let stage = match &call.output {
+        Some(output) => {
+            rows.extend(replied(call, output, &asked));
+            if answered(call, output) {
+                Stage::Answered
+            } else {
+                Stage::Step
+            }
+        }
+        None => Stage::Waiting,
+    };
+    Some(Record { stage, rows })
+}
+
+/// 用户回答了，而不是取消或者提问本身有误。
+fn answered(call: &Call<'_>, output: &Output<'_>) -> bool {
+    let details = output.details;
+    let cancelled = details["cancelled"] == true || details["error"].is_string();
+    !call.failed && !cancelled && details["answers"].is_array()
 }
 
 fn replied(call: &Call<'_>, output: &Output<'_>, asked: &[Asked]) -> Vec<Row> {
@@ -59,7 +73,7 @@ fn replied(call: &Call<'_>, output: &Output<'_>, asked: &[Asked]) -> Vec<Row> {
         rows.extend(more(answer, question, call.expanded));
     }
     if let Some(text) = details["globalNote"].as_str() {
-        rows.push(note(text, Lead::Mark(Part::new(Role::Plain, "  "))));
+        rows.push(note(text, Lead::None));
     }
     rows
 }

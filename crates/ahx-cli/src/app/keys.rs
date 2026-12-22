@@ -25,6 +25,7 @@ impl App {
 
     async fn handle_key(&mut self, key: KeyEvent) {
         self.selection = None;
+        self.pointer = None;
         self.awaiting_files = false;
         self.git.touch();
         if self.dialog.is_some() {
@@ -133,10 +134,10 @@ impl App {
     fn toggle_tools(&mut self) {
         self.expand_tools = !self.expand_tools;
         self.transcript.reset_folds();
-        self.transcript.status(if self.expand_tools {
-            "Tool output: expanded"
+        self.show_flash(if self.expand_tools {
+            "Steps: expanded"
         } else {
-            "Tool output: collapsed"
+            "Steps: collapsed"
         });
     }
 

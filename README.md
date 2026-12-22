@@ -312,9 +312,30 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 
 ## 全屏工作台
 
-界面照 Pi 的全屏模式：配色、对话流的排版、按键和选择器都与 Pi 1.11.0 一致，页脚用 `pi-powerline-footer` 的样式。比 Pi 多两处：输入框上边线写着已经多久；每轮结束时加一行结果，例如 `● Done · ended 2026-12-22 14:03:05 +08:00 · 4.5s · 42k tokens · 4 rounds`，它只用于显示，不进入请求。
+配色、按键和选择器与 Pi 1.11.0 的全屏模式一致，页脚用 `pi-powerline-footer` 的样式。对话流的画法与 Pi 不同，输入框上边线还写着已经多久。
 
-- **对话流**：用户消息和工具块有整行底色，工具块按“执行中、成功、失败”换色。`read`、`grep` 等工具默认只显示几行，`Ctrl-O` 全部展开，用鼠标点一下只展开那一块。`edit` 的 diff 标出一行里改动的词。
+- **对话流**：过程一步一行，用左边的竖线串起来；失败的一步竖线变红，后面写原因。用鼠标点一下展开那一步，`Ctrl-O` 全部展开。`edit` 展开后的 diff 标出一行里改动的词。
+
+  ```text
+  ▌  看看配置解析有没有问题
+
+   │ Read src/config.rs
+   │ Edit src/config.rs  +1 −1
+   ⠹ $ cargo test  Compiling ahx v0.1.0                  12s
+  ```
+
+- **过程收成一行**：一轮正常结束后，思考、工具调用和中间说的话收成一行，回答留在外面；点一下展开，再点一下收起。插话、对提问的回答、`!` 命令和结尾的提醒不收进去；回答完之后又插话时，前后两段分别收起，用时写在结尾。失败或中断的一轮不收；结束时正翻上去看这一轮的过程，也先不收。结尾的 `● Done` 只用于显示，不进入请求。
+
+  ```text
+  ▌  看看配置解析有没有问题
+
+   ▸ Completed in 2m 13s · 12 tools · 2 files +14 −1
+
+     非数字的 retries 会让程序崩溃，已改成按 0 处理。
+
+   ● Done · 18:10:38 · 42k tokens · 4 rounds
+  ```
+
 - **输入框**：上边线左侧显示正在做什么、已经多久，右端是会话名。边线颜色随 thinking 档位变化，以 `!` 开头时换成另一种颜色。插件的面板（例如任务计划）和排队的消息显示在输入框上方。
 - **页脚**：模型、thinking 档位、路径、git 分支和改动数、上下文占用、缓存、费用、插件的标签。上下文占用后面的 `AC` 表示会自动压缩；费用只在模型配置了价格时显示。
 - **滚动**：向上滚动后，新内容不会把视图拉回底部；按 `Ctrl-End` 或点“Jump to latest message”回到最新。
@@ -352,7 +373,7 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 | 用外部编辑器写消息 | `Ctrl-G` |
 | 复制最后一条回复 | `Ctrl-X` |
 | 粘贴文字；剪贴板里是图片时粘贴它的路径 | `Ctrl-V` |
-| 展开 / 收起工具输出 | `Ctrl-O` |
+| 展开 / 收起全部过程和工具输出 | `Ctrl-O` |
 | 显示 / 隐藏 thinking | `Ctrl-T` |
 | 切换 thinking 档位 | `Shift-Tab` |
 | 选择模型；下一个 / 上一个模型 | `Ctrl-L`；`Ctrl-P` / `Shift-Ctrl-P`（或 `Alt-P`） |
@@ -374,12 +395,12 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 | 键 | 含义 |
 | --- | --- |
 | `theme` | `system`（默认，由终端自己的配色推出整套颜色）、`dark`、`light`，或 `~/.ahx/themes/<名字>.json`，格式同 Pi 的主题文件；写成 `浅色主题/深色主题` 时按终端背景选一个 |
-| `hideThinkingBlock` | `true` 时 thinking 只显示一行 `Thinking...` |
+| `hideThinkingBlock` | `true` 时 thinking 只显示一行，例如 `Thought for 12.3s`，点一下看全文 |
 | `externalEditor` | `Ctrl-G` 用的编辑器，例如 `"code --wait"`；省略时依次取 `VISUAL`、`EDITOR`、`nano` |
 
 `--no-motion`、`AHX_NO_MOTION=true` 或设置里的 `noMotion` 关闭动画，运行时用 `/motion` 切换。
 
-界面的对照样本由 Pi 自己的界面代码生成：`node scripts/pi_ui_fixtures.mjs <Pi 的 node_modules 目录>`；测试本身不依赖本机安装 Pi。
+配色、折行、Markdown 排版、代码高亮和 diff 的对照样本由 Pi 自己的界面代码生成：`node scripts/pi_ui_fixtures.mjs <Pi 的 node_modules 目录>`；测试本身不依赖本机安装 Pi。模型回复里的 Markdown 记号不显示：代码块去掉围栏、铺一层底色，标题去掉 `###`，列表用圆点；用户自己写的内容保持原样。
 
 ### 切换模型
 
@@ -538,7 +559,7 @@ registry.register_plugin(MyPlugin)?;
 
 插件要向用户提问时，在构造时接收一个 `ahx_question::Questions`，工具执行时用它的 `ask` 提问并等待回答，本轮中断时停止等待；例子见 `plugins/ahx-ask`。这个通道由宿主创建，另一份交给界面取问题、交答案；没有界面时宿主不提供这样的工具。`ahx-core` 不经手提问。
 
-工具调用在对话流里默认显示名字、参数和输出。插件想换一种写法时，提供一个 `ahx_view::ToolView`：输入一次调用的参数和结果，返回几行文字和每段文字的作用，返回 `None` 时不显示。宿主在 `tool_view` 里按工具名登记；折行、对齐和颜色由界面决定，界面不认识具体的插件。例子见 `plugins/ahx-todo/src/record.rs`。
+工具调用在对话流里默认一步一行，写名字、参数和输出的第一行，展开后列出全部。插件想换一种写法时，提供一个 `ahx_view::ToolView`：输入一次调用的参数和结果，返回一条 `Record`，里面是几行文字和每段文字的作用，返回 `None` 时不显示。`Record` 还要说明这条记录是过程中的一步、正在等用户，还是用户的答复；答复在过程收起后仍然显示。宿主在 `tool_view` 里按工具名登记；折行、对齐和颜色由界面决定，界面不认识具体的插件。例子见 `plugins/ahx-todo/src/record.rs`。
 
 状态栏标签和输入框上方的面板随时会变：插件提供一个返回 `ahx_view::PluginView` 的方法，宿主创建插件时把它作为 `LiveView` 交给界面，界面每次刷新时读取。`ahx-core` 不经手界面的内容；例子见 `TodoPlugin::view`。
 

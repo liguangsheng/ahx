@@ -616,8 +616,9 @@ fn prompt_source_label(source: &PromptSource, workspace: &Path) -> String {
     }
 }
 
-/// 有内容更新时两帧之间的最短间隔，和只有动画在走时的间隔。
+/// 有内容更新时两帧之间的最短间隔；没有更新时，有光在扫、只有转圈和完全空闲时的间隔。
 const FRAME: Duration = Duration::from_millis(33);
+const LIGHT: Duration = Duration::from_millis(50);
 const ANIMATION: Duration = Duration::from_millis(80);
 const IDLE: Duration = Duration::from_millis(200);
 
@@ -666,7 +667,12 @@ async fn run_loop(
                     session.set_title(&title);
                 }
                 dirty = false;
-                next_frame = Instant::now() + if app.animating() { ANIMATION } else { IDLE };
+                next_frame = Instant::now()
+                    + match app.animating() {
+                        true if app.glowing() => LIGHT,
+                        true => ANIMATION,
+                        false => IDLE,
+                    };
             }
         }
         if let Some(detour) = app.detour.take() {

@@ -18,7 +18,26 @@ pub struct PluginView {
 }
 
 /// 返回 None 时，这次调用不在对话流里显示。没有提供的工具，界面按通用写法列出名字、参数和输出。
-pub type ToolView = fn(&Call<'_>) -> Option<Vec<Row>>;
+pub type ToolView = fn(&Call<'_>) -> Option<Record>;
+
+/// 一次调用在对话流里的记录。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Record {
+    pub stage: Stage,
+    /// 第一行是标题，它的第一段是名字，例如 "Ask"，其余接在名字后面；后面几行接在标题下面。
+    pub rows: Vec<Row>,
+}
+
+/// 这条记录在一轮对话里算什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// 过程中的一步，一轮结束后随过程收起。
+    Step,
+    /// 停下来等用户，不算正在执行。
+    Waiting,
+    /// 用户的答复，过程收起后仍然显示。
+    Answered,
+}
 
 /// 一次工具调用，执行中或者已经结束。
 #[derive(Clone, Copy, Debug)]
@@ -28,7 +47,7 @@ pub struct Call<'a> {
     /// 结果，执行中时是到目前为止的输出。
     pub output: Option<Output<'a>>,
     pub failed: bool,
-    /// 用户展开了详情。
+    /// 用户展开了详情；没展开时应当只有标题，除非内容是要一直看得到的。
     pub expanded: bool,
 }
 
@@ -99,7 +118,7 @@ impl Part {
 pub enum Role {
     /// 正文。
     Plain,
-    /// 工具名。
+    /// 名字。
     Title,
     Accent,
     Muted,

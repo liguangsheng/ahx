@@ -102,7 +102,7 @@ async fn new_and_name_leave_an_empty_session_unwritten() {
     let path = app.session_path.clone().unwrap();
 
     submit(&mut app, "/name").await;
-    assert_eq!(last_notice(&app), "Warning: Usage: /name <name>");
+    assert_eq!(last_notice(&app), "Usage: /name <name>");
     submit(&mut app, "/name smoke").await;
     assert_eq!(app.session_name.as_deref(), Some("smoke"));
     assert_eq!(app.title(), "ahx - smoke - ahx");
@@ -150,7 +150,7 @@ async fn turn_results_and_compaction_failures_are_restored() {
         [
             "user: hello",
             "turn: Done",
-            "✗ Error: Context overflow recovery failed: HTTP 400",
+            "✗ Context overflow recovery failed: HTTP 400",
         ]
     );
 }

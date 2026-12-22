@@ -1,19 +1,21 @@
 //! 对话区：画出视口里的行、滚动条和“回到最新”。
 
-use super::draw_line;
+use super::{draw_line, light};
 use crate::{
     app::App,
     text::width as text_width,
     theme::Token,
-    transcript::{Env, Position},
+    transcript::{Env, GUTTER, Position},
 };
 use ratatui::{
     Frame,
-    layout::Rect,
+    layout::{Margin, Rect},
     style::{Modifier, Style},
 };
 
 const JUMP: &str = " ↓ Jump to latest message · Ctrl+End ";
+/// 提亮一行时左右各留一列，与输入框的边线对齐。
+const SIDE: Margin = Margin::new(1, 0);
 
 pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     app.regions.chat = area;
@@ -28,19 +30,24 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         hide_thinking: app.hide_thinking,
         workspace: &app.workspace,
         home: home.as_deref(),
-        spinner: app.motion.spinner(),
-        frame: app.motion.frame(),
     };
-    let rows = app.transcript.lay_out(&env, usize::from(area.height));
-    for (index, at) in rows.iter().enumerate() {
+    app.visible = app.transcript.lay_out(&env, usize::from(area.height));
+    let hovered = app.hovered();
+    for (index, at) in app.visible.iter().enumerate() {
         let Some(line) = app.transcript.line(*at) else {
             continue;
         };
         let row = Rect::new(area.x, area.y + index as u16, area.width, 1);
         draw_line(frame, row, line);
+        if hovered == Some(at.entry) && app.transcript.is_title(*at) {
+            let style = app.theme.bg(Token::SelectedBg);
+            frame.buffer_mut().set_style(row.inner(SIDE), style);
+        }
+        if let Some(light) = app.transcript.light(*at) {
+            light::draw(frame.buffer_mut(), row, light, app);
+        }
     }
-    highlight_selection(frame, area, app, &rows);
-    app.visible = rows;
+    highlight_selection(frame, area, app);
 
     scrollbar(frame, area, app);
     if !app.transcript.following() {
@@ -84,18 +91,24 @@ fn scrollbar(frame: &mut Frame, area: Rect, app: &mut App) {
     }
 }
 
-fn highlight_selection(frame: &mut Frame, area: Rect, app: &App, rows: &[Position]) {
+/// 左边的窄栏不算文字，不标。
+fn highlight_selection(frame: &mut Frame, area: Rect, app: &App) {
     let Some(selection) = &app.selection else {
         return;
     };
-    for (index, at) in rows.iter().enumerate() {
-        let Some(columns) = selection.columns(*at, usize::from(area.width)) else {
+    let columns = |at: Position| {
+        let columns = selection.columns(at, usize::from(area.width))?;
+        let start = columns.start.max(GUTTER);
+        (start < columns.end).then_some(start..columns.end)
+    };
+    for (index, at) in app.visible.iter().enumerate() {
+        let Some(columns) = columns(*at) else {
             continue;
         };
         let place = Rect::new(
             area.x + columns.start as u16,
             area.y + index as u16,
-            (columns.end - columns.start) as u16,
+            columns.len() as u16,
             1,
         );
         frame

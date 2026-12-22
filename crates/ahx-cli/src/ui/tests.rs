@@ -1,4 +1,4 @@
-//! 整屏画出来的样子。对话流里每种内容的样式另在 `transcript/tests.rs` 里和 Pi 的样本比对。
+//! 整屏画出来的样子。对话流里每种内容的画法另在 `transcript/tests.rs` 里检查。
 
 use super::{composer::format_elapsed, dialogs::adds_words, format_tokens, trust};
 use crate::{
@@ -7,7 +7,7 @@ use crate::{
         tree::{TreeMode, TreePicker},
     },
     test_support::{self, Screen, chain, ctrl, press, submit, type_text, user},
-    theme::{Theme, Token},
+    theme::{Display, Rgb, TerminalColors, Theme, Token},
     transcript::{Header, Item, TurnSummary},
 };
 use ahx_host::{
@@ -85,30 +85,48 @@ async fn the_header_lists_what_was_loaded_and_expands() {
         plugins: Vec::new(),
     };
     app.show_entries(&[]);
-    assert!(!Screen::of(&mut app, 100, 40).contains("[Plugins]"));
+    assert!(!Screen::of(&mut app, 100, 40).contains("Plugins"));
 
     app.header.plugins.push("todo v0.1.0".into());
     app.show_entries(&[]);
-    let from_tools = |screen: &Screen, count: usize| {
-        let (_, row) = screen.find("[Tools]");
-        screen.rows()[row as usize..][..count].join("|")
-    };
     let screen = Screen::of(&mut app, 100, 40);
-    assert_eq!(
-        from_tools(&screen, 5),
-        "[Tools]|  read, bash, todo||[Plugins]|  todo v0.1.0"
+    assert!(
+        screen.rows()[1].starts_with("   ahx v"),
+        "{}",
+        screen.text()
     );
-    assert!(screen.rows()[1].starts_with(" ahx v"), "{}", screen.text());
-    assert_eq!(screen.cell("[Context]").fg, color(&app, Token::MdHeading));
-    assert!(screen.contains("  ~/.ahx/AGENTS.md, AGENTS.md"));
-    assert!(screen.contains("  review"));
-    assert!(!screen.contains("to queue follow-up"));
+    assert_eq!(
+        screen.rows()[3..9],
+        [
+            "   Context   ~/.ahx/AGENTS.md · AGENTS.md",
+            "   Skills    review",
+            "   Tools     read · bash · todo",
+            "   Plugins   todo v0.1.0",
+            "",
+            "   escape interrupt · ctrl+c/ctrl+d clear/exit · / commands · ! bash · ctrl+o more",
+        ]
+    );
+    assert_eq!(screen.cell("Context").fg, color(&app, Token::Dim));
+
+    // 展开后一项一行，按键也列全。
     ctrl(&mut app, 'o').await;
     let screen = Screen::of(&mut app, 100, 40);
-    assert!(screen.contains(" alt+enter to queue follow-up"));
+    assert!(screen.contains("   alt+enter to queue follow-up"));
     assert_eq!(
-        from_tools(&screen, 7),
-        "[Tools]|  read|  bash|  todo||[Plugins]|  todo v0.1.0"
+        screen.rows()[6..10],
+        [
+            "   Tools     read",
+            "             bash",
+            "             todo",
+            "   Plugins   todo v0.1.0",
+        ]
+    );
+    // 放不下时折行，对齐到内容那一列。
+    ctrl(&mut app, 'o').await;
+    let narrow = Screen::of(&mut app, 32, 40);
+    assert_eq!(
+        narrow.rows()[3..5],
+        ["   Context   ~/.ahx/AGENTS.md ·", "             AGENTS.md"]
     );
 }
 
@@ -434,16 +452,13 @@ async fn a_long_conversation_scrolls_to_both_ends() {
     app.transcript.push(Item::User(lines.join("\n")));
     app.transcript.push(Item::Turn(TurnSummary {
         outcome: "Done".into(),
-        ended_at: "2026-06-01 12:00:00 +00:00".into(),
-        duration_ms: 1_300,
+        ended_at: "12:00:00".into(),
+        took: Some(Duration::from_millis(1_300)),
         total_tokens: 42_000,
         rounds: 4,
     }));
     let screen = Screen::of(&mut app, 80, 24);
-    assert!(
-        screen
-            .contains(" ● Done · ended 2026-06-01 12:00:00 +00:00 · 1.3s · 42k tokens · 4 rounds")
-    );
+    assert!(screen.contains(" ● Done · 1.3s · 12:00:00 · 42k tokens · 4 rounds"));
     assert_eq!(screen.cell("● Done").fg, color(&app, Token::Success));
     assert!(screen.contains("第 099 行") && !screen.contains("第 000 行"));
 
@@ -455,12 +470,125 @@ async fn a_long_conversation_scrolls_to_both_ends() {
     .await;
     let screen = Screen::of(&mut app, 80, 24);
     assert!(screen.contains("第 000 行") && screen.contains("↓ Jump to latest message · Ctrl+End"));
-    // 块里的空行也铺满底色。
+    // 色带铺满整行。
     assert_eq!(
         screen.cell("第 000 行").bg,
         color(&app, Token::UserMessageBg)
     );
     assert_eq!(screen.at(79, 1).bg, color(&app, Token::UserMessageBg));
+}
+
+/// 真彩色的主题，光才画得出来。
+fn colorful(reduced: bool) -> App {
+    let color = |level| Rgb {
+        r: level,
+        g: level,
+        b: level,
+    };
+    let mut app = test_support::app();
+    app.theme = Theme::system(&Display {
+        colors: TerminalColors {
+            foreground: Some(color(230)),
+            background: Some(color(20)),
+            palette: None,
+        },
+        true_color: true,
+        dark_hint: None,
+    });
+    app.motion.reduced = reduced;
+    app
+}
+
+/// 一行里被光照亮的字。
+fn lit(app: &mut App, needle: &str, base: Token) -> String {
+    let screen = Screen::of(app, 80, 24);
+    let (_, row) = screen.find(needle);
+    let base = [base, Token::Muted, Token::Dim, Token::Success, Token::Error]
+        .map(|token| app.theme.color(token));
+    (3..60)
+        .map(|column| screen.at(column, row))
+        .filter(|cell| cell.symbol() != " " && !base.contains(&cell.fg))
+        .map(ratatui::buffer::Cell::symbol)
+        .collect()
+}
+
+fn entry_of_a_finished_turn() -> AgentEvent {
+    let payload = ahx_core::EntryPayload::TurnStatus {
+        outcome: "Done".into(),
+        ended_at: "2026-06-01 12:00:00 +00:00".into(),
+        duration_ms: 65_000,
+        total_tokens: 0,
+        rounds: 1,
+    };
+    AgentEvent::EntryAppended {
+        entry: test_support::entry("done", None, payload),
+    }
+}
+
+/// 执行中的一步左边转圈，光在字上走；一轮结束时收起来的那一行扫一次光，然后安静下来。
+#[test]
+fn light_follows_the_work_and_then_goes_out() {
+    let start = |reduced: bool| {
+        let mut app = colorful(reduced);
+        app.busy = true;
+        app.apply_event(AgentEvent::MessageAdded {
+            message: user("做事"),
+        });
+        app.apply_event(AgentEvent::ToolCallStarted {
+            call_id: "one".into(),
+            name: "bash".into(),
+            arguments: serde_json::json!({"command": "cargo test --workspace"}),
+        });
+        app
+    };
+    let mut app = start(false);
+    let mut seen = Vec::new();
+    for step in 0..4 {
+        app.motion.now = Duration::from_millis(500 + step * 300);
+        seen.push(lit(&mut app, "$ cargo", Token::Muted));
+        let screen = Screen::of(&mut app, 80, 24);
+        let (_, row) = screen.find("$ cargo");
+        assert_eq!(screen.at(1, row).symbol(), app.motion.spinner());
+    }
+    seen.dedup();
+    assert!(seen.len() == 4 && app.glowing(), "光没有动：{seen:?}");
+
+    app.apply_event(AgentEvent::ToolCallFinished {
+        call_id: "one".into(),
+        message: test_support::tool_result("one", "bash", "ok", false),
+        duration_ms: 5,
+        cancelled: false,
+    });
+    let screen = Screen::of(&mut app, 80, 24);
+    let (_, row) = screen.find("$ cargo");
+    assert_eq!(screen.at(1, row).symbol(), "│");
+    assert_eq!(lit(&mut app, "$ cargo", Token::Muted), "");
+
+    let ended = app.motion.now;
+    app.apply_event(entry_of_a_finished_turn());
+    app.busy = false;
+    app.motion.now = ended + Duration::from_millis(400);
+    assert_ne!(lit(&mut app, "Completed in 1m 5s", Token::Muted), "");
+    assert!(app.animating());
+    app.motion.now = ended + Duration::from_secs(1);
+    assert_eq!(lit(&mut app, "Completed in 1m 5s", Token::Muted), "");
+    assert!(!app.animating());
+
+    // 下一轮只是答一句话：结束时不再扫上一轮收起的那一行。
+    app.apply_event(AgentEvent::MessageAdded {
+        message: user("谢谢"),
+    });
+    app.apply_event(AgentEvent::TextDelta("不客气。".into()));
+    app.apply_event(entry_of_a_finished_turn());
+    app.motion.now += Duration::from_millis(400);
+    assert_eq!(lit(&mut app, "Completed in 1m 5s", Token::Muted), "");
+
+    // 关掉动画：转圈换成一个点，没有光。
+    let mut still = start(true);
+    still.motion.now = Duration::from_secs(1);
+    assert_eq!(lit(&mut still, "$ cargo", Token::Muted), "");
+    assert!(Screen::of(&mut still, 80, 24).contains(" ● $ cargo"));
+    assert!(!still.glowing());
 }
 
 #[test]

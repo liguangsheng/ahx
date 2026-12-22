@@ -36,7 +36,7 @@ async fn an_exact_reference_switches_without_the_picker() {
         outline(&app),
         [
             "· Switched to GLM-5.4",
-            "! Warning: 未设置环境变量 AHX_TEST_KEY_THAT_IS_NEVER_SET",
+            "! 未设置环境变量 AHX_TEST_KEY_THAT_IS_NEVER_SET",
         ]
     );
 }
@@ -202,7 +202,7 @@ async fn models_without_thinking_say_so() {
     chord(&mut app, KeyModifiers::SHIFT, KeyCode::BackTab).await;
     assert_eq!(outline(&app), ["· Current model does not support thinking"]);
     submit(&mut app, "/thinking nonsense").await;
-    assert!(last_notice(&app).starts_with("Error: "));
+    assert!(outline(&app).last().unwrap().starts_with("✗ "));
 }
 
 #[tokio::test]

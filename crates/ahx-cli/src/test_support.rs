@@ -221,16 +221,16 @@ pub(crate) fn chain(messages: impl IntoIterator<Item = Message>) -> Vec<Entry> {
         .collect()
 }
 
-/// 对话流的内容，一项一行，不含启动头。
+/// 对话流的内容，一项一行，不含启动头和过程收成的那一行。
 /// 例如 `user: 你好`、`read Done: 文件内容`、`· 提示`、`! 警告`、`✗ 错误`。
 pub(crate) fn outline(app: &App) -> Vec<String> {
     app.transcript
         .items()
         .filter_map(|item| {
             Some(match item {
-                Item::Header(_) => return None,
+                Item::Header(_) | Item::Work(_) => return None,
                 Item::User(text) => format!("user: {text}"),
-                Item::Thinking(text) => format!("thinking: {}", text.trim()),
+                Item::Thinking(thought) => format!("thinking: {}", thought.text.trim()),
                 Item::Reply(text) => format!("reply: {}", text.trim()),
                 Item::Tool(call) => {
                     let output = call.output.as_ref().map_or("", |output| &output.text);
@@ -242,6 +242,7 @@ pub(crate) fn outline(app: &App) -> Vec<String> {
                 Item::Plugin { label, text } => format!("[{label}] {text}"),
                 Item::Turn(turn) => format!("turn: {}", turn.outcome),
                 Item::Facts(_) => "facts".into(),
+                Item::Document(_) => "document".into(),
                 Item::Notice { kind, text } => match kind {
                     NoticeKind::Status => format!("· {text}"),
                     NoticeKind::Warning => format!("! {text}"),

@@ -595,12 +595,14 @@ def questions_wait_for_the_user(command, env):
         os.write(master, b"13my own\t")
         wait("提交页", lambda text: "Ready to submit your answers?" in text and "→ Search, my own" in text)
         os.write(master, b"\r")
-        wait("交回答案", lambda text: "ask smoke done" in text and "Ask Layout · Features" in text)
+        # 回答是用户做的决定，过程收起后仍然看得到。
+        wait("交回答案", lambda text: "▸ Completed in" in text and "Ask Layout · Features" in text)
 
         os.write(master, b"ask again\r")
         wait("再次提问", lambda text: "□ Layout" in text)
         os.write(master, b"\x1b")
-        wait("放弃回答", lambda text: "ask again done" in text and "✗ no answer" in text)
+        wait("放弃回答", lambda text: "ask again done" in text and text.count("▸ Completed in") == 2)
+        assert screen.text.count("Ask Layout") == 1, f"放弃的提问应随过程收起\n{screen.text}"
         os.write(master, b"\x04")
         assert process.wait(timeout=5) == 0
     finally:
@@ -622,17 +624,16 @@ def todo_panel_follows_the_session(command, env):
         assert rows[first + len(plan)].startswith(" ──"), "面板应紧接在输入框上方"
 
         os.write(master, b"/compact\r")
-        wait("压缩", lambda text: "[compaction]" in text and "Compacted from" in text)
+        wait("压缩", lambda text: "▸ Compacted from" in text)
         os.write(master, b"after todo compaction\r")
         wait("压缩后的回复", lambda text: "TODO_RESTORED" in text)
         assert "Todo plan after compaction" not in screen.text, "补发的计划不应显示在会话流里"
 
         os.write(master, b"/new\r")
         wait("新会话没有计划", lambda text: "Build" not in text and "New session started" in text)
-        rows = [row.strip() for row in screen.text.splitlines()]
-        assert rows[rows.index("[Tools]") + 1] == "read, bash, edit, write, todo", rows
-        plugins = rows[rows.index("[Plugins]") + 1]
-        assert re.fullmatch(r"todo v\d+\.\d+\.\d+", plugins), f"只列启用的插件，带版本号：{plugins}"
+        loaded = dict(re.findall(r"^   (Tools|Plugins) +(.+?) *$", screen.text, re.M))
+        assert loaded["Tools"] == "read · bash · edit · write · todo", screen.text
+        assert re.fullmatch(r"todo v\d+\.\d+\.\d+", loaded["Plugins"]), f"只列启用的插件，带版本号：{loaded}"
         os.write(master, b"\x04")
         assert process.wait(timeout=5) == 0
     finally:
@@ -877,6 +878,18 @@ def main():
             assert len(tool_calls) == 2, tool_calls
             assert [message["tool_call_id"] for message in tool_results[-2:]] == ["parallel-0", "parallel-1"], tool_results
             assert server.requests[1]["messages"][-1]["tool_call_id"] == "smoke-1"
+
+            # 一轮结束后过程收成一行；点一下展开，再点一下收起。
+            read_until(lambda current: "▸ Completed in" in current.text and "2 tools" in current.text, "过程收起")
+            rows = screen.text.splitlines()
+            folded = max(index for index, row in enumerate(rows) if "2 tools" in row)
+            assert "$ printf" not in "\n".join(rows[folded:]), screen.text
+            click = "".join(f"\x1b[<0;12;{folded + 1}{end}" for end in "Mm").encode()
+            send(click)
+            read_until(lambda current: "▾ Completed in" in current.text and "│ $ printf ready > parallel-a" in current.text, "过程展开")
+            time.sleep(0.6)  # 挨得太近会当成双击选词
+            send(click)
+            read_until(lambda current: "▾ Completed in" not in current.text, "过程再次收起")
             system = server.requests[0]["messages"][0]
             prompt = system["content"]
             assert system["role"] == "system", system
@@ -895,8 +908,8 @@ def main():
             before = len(server.requests)
             start = screen.mark()
             send(b"!echo SMOKE_BASH_MARKER\r")
-            expect("$ echo SMOKE_BASH_MARKER", start)
-            read_until(lambda current: "\n SMOKE_BASH_MARKER" in current.text, "命令输出")
+            expect("! echo SMOKE_BASH_MARKER", start)
+            read_until(lambda current: "\n   SMOKE_BASH_MARKER" in current.text, "命令输出")
             assert len(server.requests) == before, "! 命令不应触发模型请求"
             turn(b"after bang\r")
             first = server.requests[before]
@@ -1147,7 +1160,7 @@ def main():
                 env, server,
             )
             closing_terminal_ends_commands(launch + ["--no-session"], env, workspace)
-            print("PASS: 信任对话框、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、重启后沿用切换的模型、关闭终端时结束命令")
+            print("PASS: 信任对话框、过程收起与点击展开、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、重启后沿用切换的模型、关闭终端时结束命令")
     finally:
         if process and process.poll() is None:
             process.kill()

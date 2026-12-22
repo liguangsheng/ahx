@@ -1,12 +1,13 @@
 //! Agent 事件到界面状态的转换，以及一轮的开始和结束。
 
 use super::*;
-use crate::transcript::{ShellRun, ShellStatus, ToolCall, ToolOutput, ToolStatus, TurnSummary};
+use crate::transcript::{
+    ABORTED, CANCELLED, DONE, FAILED, ShellRun, ShellStatus, ToolCall, ToolOutput, ToolStatus,
+    TurnSummary,
+};
 use ahx_core::EntryPayload;
 use ahx_host::{AssistantMessage, StopReason};
 use serde_json::Value;
-
-const ABORTED: &str = "Operation aborted";
 
 pub(super) fn local_timestamp() -> String {
     let format = time::format_description::parse_borrowed::<3>(
@@ -22,9 +23,23 @@ pub(super) fn local_timestamp() -> String {
 
 pub(super) fn turn_outcome_label(reason: &TurnEndReason) -> &'static str {
     match reason {
-        TurnEndReason::Completed | TurnEndReason::ToolRoundLimit | TurnEndReason::Length => "Done",
-        TurnEndReason::Interrupted => "Cancelled",
-        TurnEndReason::Error { .. } => "Failed",
+        TurnEndReason::Completed | TurnEndReason::ToolRoundLimit | TurnEndReason::Length => DONE,
+        TurnEndReason::Interrupted => CANCELLED,
+        TurnEndReason::Error { .. } => FAILED,
+    }
+}
+
+/// 记下的结束时间在界面上怎么写：今天的只写 `18:10:38`，别的日子写 `12-21 18:10`。
+fn shown_time(ended_at: &str, today: &str) -> String {
+    let mut parts = ended_at.split(' ');
+    match (parts.next(), parts.next()) {
+        (Some(date), Some(time)) if date == today => time.to_owned(),
+        (Some(date), Some(time)) => {
+            let day = date.split_once('-').map_or(date, |(_, day)| day);
+            let minutes = time.rsplit_once(':').map_or(time, |(minutes, _)| minutes);
+            format!("{day} {minutes}")
+        }
+        _ => ended_at.to_owned(),
     }
 }
 
@@ -87,6 +102,7 @@ impl App {
         self.turn_started = Some(self.motion.now);
         self.waited_before = self.questions.waited();
         self.streamed = false;
+        self.transcript.begin_turn();
         cancellation
     }
 
@@ -133,7 +149,10 @@ impl App {
                 self.busy = true;
             }
             AgentEvent::RunFinished { .. } => self.run_active = false,
-            AgentEvent::EntryAppended { entry } => self.show_turn_status(&entry.payload),
+            AgentEvent::EntryAppended { entry } => {
+                self.show_turn_status(&entry.payload);
+                self.settled_at = Some(self.motion.now);
+            }
             AgentEvent::CompactionStarted { reason } => {
                 self.busy = true;
                 self.compacting = Some(compaction_label(reason).into());
@@ -194,7 +213,7 @@ impl App {
             AgentEvent::RetryFinished { .. } => self.retrying = None,
             AgentEvent::ThinkingDelta(text) => {
                 self.streamed = true;
-                self.transcript.think(&text);
+                self.transcript.think(&text, true);
             }
             AgentEvent::TextDelta(text) => {
                 self.streamed = true;
@@ -322,7 +341,7 @@ impl App {
                     ahx_core::ContentBlock::Thinking { thinking, .. }
                         if !thinking.trim().is_empty() =>
                     {
-                        self.transcript.think(&format!("\n\n{thinking}"));
+                        self.transcript.think(&format!("\n\n{thinking}"), false);
                     }
                     ahx_core::ContentBlock::Text { text, .. } if !text.trim().is_empty() => {
                         self.transcript.reply(&format!("\n\n{text}"));
@@ -333,14 +352,14 @@ impl App {
         }
         self.transcript.end_message();
         match message.stop_reason {
-            StopReason::Aborted => self.transcript.push(Item::failure(ABORTED)),
+            StopReason::Aborted => self.transcript.push(Item::error(ABORTED)),
             StopReason::Error => {
                 let error = message.error_message.as_deref().unwrap_or("Unknown error");
                 self.transcript.fail(Item::error(error));
             }
             StopReason::Length => self
                 .transcript
-                .push(Item::failure("Response was truncated before completion.")),
+                .push(Item::error("Response was truncated before completion.")),
             _ => {}
         }
     }
@@ -394,10 +413,12 @@ impl App {
             rounds,
         } = payload
         {
+            let today = local_timestamp();
+            let today = today.split(' ').next().unwrap_or_default();
             self.transcript.push(Item::Turn(TurnSummary {
                 outcome: outcome.clone(),
-                ended_at: ended_at.clone(),
-                duration_ms: *duration_ms,
+                ended_at: shown_time(ended_at, today),
+                took: Some(Duration::from_millis(*duration_ms)),
                 total_tokens: *total_tokens,
                 rounds: *rounds,
             }));

@@ -1,13 +1,10 @@
-//! `!` 命令块：上下两条横线之间是命令、输出和状态。
+//! `!` 命令：命令和用户消息一样铺色带，输出接在下面。
 
 use super::{
     Env,
-    block::{Block, EXPAND_KEY, expand_hint},
+    block::{Block, Gutter},
 };
-use crate::{
-    text::plain,
-    theme::{Theme, Token},
-};
+use crate::{text::plain, theme::Token};
 use ratatui::text::{Line, Span};
 
 /// 折叠时显示的输出行数。
@@ -63,92 +60,46 @@ impl ShellRun {
 
     pub(super) fn render(&self, env: &Env<'_>) -> Vec<Line<'static>> {
         let theme = env.theme;
-        let expanded = env.expanded;
-        let color = if self.excluded {
-            Token::Dim
+        let (sign, token) = if self.excluded {
+            ("!! ", Token::Dim)
         } else {
-            Token::BashMode
+            ("! ", Token::BashMode)
         };
-        let mut block = Block::new(theme, env.width);
-        for line in format!("$ {}", plain(&self.command)).split('\n') {
-            block.line(vec![Span::styled(line.to_owned(), theme.bold(color))]);
-        }
-
-        let output = plain(&self.output);
-        let lines: Vec<&str> = if output.is_empty() {
-            Vec::new()
-        } else {
-            output.split('\n').collect()
-        };
-        let hidden = lines.len().saturating_sub(PREVIEW_LINES);
-        if !lines.is_empty() {
-            let shown = if expanded { 0 } else { hidden };
-            let mut body = Block::new(theme, env.width);
-            body.gap();
-            for line in &lines[shown..] {
-                body.text(line, Token::Muted);
-            }
-            let rows = body.into_rows();
-            let skip = if expanded {
-                0
+        let mut title = Block::new(theme, env.width);
+        for (index, line) in plain(&self.command).split('\n').enumerate() {
+            let lead = if index == 0 {
+                Span::styled(sign, theme.bold(token))
             } else {
-                rows.len().saturating_sub(PREVIEW_LINES)
+                Span::raw(" ".repeat(sign.len()))
             };
-            block.rows(rows.into_iter().skip(skip));
+            let line = Span::styled(line.to_owned(), theme.fg(Token::UserMessageText));
+            title.line(vec![lead, line]);
         }
+        let mut rows = title.band(Token::UserMessageBg, theme.fg(token));
 
-        if self.running() {
-            block.gap().line(vec![
-                Span::styled(env.spinner, theme.fg(color)),
-                Span::styled(" Running... (escape to cancel)", theme.fg(Token::Muted)),
-            ]);
-        } else {
-            let status = self.status_lines(theme, hidden, expanded);
-            if !status.is_empty() {
-                block.gap().lines(status);
-            }
-        }
-
-        let border = Line::from(Span::styled("─".repeat(env.width), theme.fg(color)));
-        let mut rows = vec![border.clone()];
-        rows.extend(block.plain());
-        rows.push(border);
-        rows
-    }
-
-    fn status_lines(&self, theme: &Theme, hidden: usize, expanded: bool) -> Vec<Line<'static>> {
-        let mut lines = Vec::new();
-        if hidden > 0 && expanded {
-            lines.push(Line::from(vec![
-                Span::styled("(", theme.fg(Token::Muted)),
-                Span::styled(EXPAND_KEY, theme.fg(Token::Dim)),
-                Span::styled(" to collapse)", theme.fg(Token::Muted)),
-            ]));
-        } else if hidden > 0 {
-            let lead = format!("... {hidden} more lines (");
-            lines.push(Line::from(expand_hint(theme, &lead)));
+        let mut body = Block::new(theme, env.width);
+        let output = plain(&self.output);
+        let output = output.trim_end_matches('\n');
+        if !output.is_empty() {
+            let style = theme.fg(Token::ToolOutput);
+            let lines = output.split('\n');
+            let lines = lines.map(|line| Line::styled(line.to_owned(), style));
+            let limit = (!env.expanded).then_some(PREVIEW_LINES);
+            body.tail(lines.collect(), limit);
         }
         match self.status {
             ShellStatus::Cancelled => {
-                lines.push(Line::from(Span::styled(
-                    "(cancelled)",
-                    theme.fg(Token::Warning),
-                )));
+                body.text("cancelled", Token::Warning);
             }
             ShellStatus::Finished(Some(code)) if code != 0 => {
-                lines.push(Line::from(Span::styled(
-                    format!("(exit {code})"),
-                    theme.fg(Token::Error),
-                )));
+                body.text(&format!("exit {code}"), Token::Error);
             }
             _ => {}
         }
         if let Some(note) = &self.truncated {
-            lines.push(Line::from(Span::styled(
-                plain(note),
-                theme.fg(Token::Warning),
-            )));
+            body.text(&plain(note), Token::Warning);
         }
-        lines
+        rows.extend(body.finish(&Gutter::blank()));
+        rows
     }
 }

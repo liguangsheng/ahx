@@ -40,6 +40,7 @@ use crate::{
     selection::Selection,
     theme::{Display, Theme},
     transcript::{Header, Item, Position, Transcript},
+    ui::light,
 };
 use ahx_host::{
     Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage,
@@ -148,8 +149,12 @@ pub(crate) struct App {
     /// 右上角短暂显示的一句话。
     pub(crate) flash: Option<(String, Duration)>,
     scrolled_at: Option<Duration>,
+    /// 最近一轮结束的时间，收起的过程上有光扫过一次。
+    settled_at: Option<Duration>,
     /// 指针停在对话区右边缘。
     hovering: bool,
+    /// 指针在哪里；开始打字后不再理会。
+    pointer: Option<(u16, u16)>,
     pub(crate) detour: Option<Detour>,
     /// 要响一声铃，由主循环执行。
     pub(crate) bell: bool,
@@ -255,7 +260,9 @@ impl App {
             cursor: None,
             flash: None,
             scrolled_at: None,
+            settled_at: None,
             hovering: false,
+            pointer: None,
             detour: None,
             bell: false,
             should_quit: false,
@@ -377,8 +384,20 @@ impl App {
         (self.busy && (!asking || self.transcript.ticking()))
             || self.shell_run.is_some()
             || self.flash.is_some()
+            || self.settling().is_some()
             || self.just_scrolled()
             || matches!(self.drag, Some(mouse::Drag::Select { .. }))
+    }
+
+    /// 有光在扫，要画得比转圈密一些。
+    pub(crate) fn glowing(&self) -> bool {
+        !self.motion.reduced && (self.settling().is_some() || self.transcript.running())
+    }
+
+    /// 一轮刚结束，收起的过程上还有光在扫：扫了多久。
+    pub(crate) fn settling(&self) -> Option<Duration> {
+        let elapsed = self.motion.now.saturating_sub(self.settled_at?);
+        (elapsed < light::ONCE && !self.motion.reduced).then_some(elapsed)
     }
 
     pub(crate) fn tick(&mut self) {

@@ -1,9 +1,10 @@
-//! Markdown 排版，版式同 Pi 的 `Markdown` 组件：代码块保留围栏并高亮，表格画框线，引用画竖线。
+//! Markdown 排版。段落、列表、表格和引用的版式同 Pi 的 `Markdown` 组件；
+//! 代码块的围栏、标题的 `###` 这些记号默认不显示，要和 Pi 一样原样保留时用 [`Format::LITERAL`]。
 
 mod autolink;
 mod table;
 
-use super::{Highlighter, wrap};
+use super::{Highlighter, width as width_of, wrap};
 use crate::theme::{Theme, Token};
 use comrak::{
     Arena, Options,
@@ -24,6 +25,23 @@ pub(crate) struct Format {
     pub(crate) text: Style,
     /// 保留列表符号和反斜杠的原样，用于用户自己写的内容：`3) a` 不改成 `3. a`，`\*` 不去掉反斜杠。
     pub(crate) verbatim: bool,
+    /// 保留代码围栏、`###` 和 `-`。不保留时代码块铺底色，这些行的底色写在行的样式里，由外面铺满。
+    pub(crate) marks: bool,
+}
+
+impl Format {
+    /// 用户自己写的内容。
+    pub(crate) const LITERAL: Self = Self {
+        text: Style::new(),
+        verbatim: true,
+        marks: true,
+    };
+    /// 和 Pi 一样保留记号。
+    pub(crate) const MARKED: Self = Self {
+        text: Style::new(),
+        verbatim: false,
+        marks: true,
+    };
 }
 
 /// 排版一段 Markdown。流式追加时复用同一个值，已经上过色的代码行不再重算。
@@ -186,6 +204,7 @@ impl<'a> Layout<'a> {
                 }
                 let mut rows = self.inline(node, style);
                 if heading.level >= 3
+                    && self.format.marks
                     && let Some(first) = rows.first_mut()
                 {
                     let prefix = format!("{} ", "#".repeat(heading.level.into()));
@@ -230,6 +249,13 @@ impl<'a> Layout<'a> {
         }
         let highlighted = self.code[self.used].highlight(code, info, self.theme);
         self.used += 1;
+        if !self.format.marks {
+            let label = Line::styled(info.to_owned(), self.theme.fg(Token::Dim));
+            let label = (!info.trim().is_empty()).then_some(label);
+            let band = self.theme.bg(Token::ToolPendingBg);
+            let rows = label.into_iter().chain(highlighted);
+            return rows.map(|row| row.patch_style(band)).collect();
+        }
 
         let mut rows = vec![Line::from(Span::styled(format!("```{info}"), border))];
         rows.extend(highlighted.into_iter().map(|mut line| {
@@ -298,7 +324,8 @@ impl<'a> Layout<'a> {
             let mut bullet = match list.list_type {
                 _ if self.format.verbatim => format!("{} ", marker.text),
                 ListType::Ordered => format!("{}. ", list.start + index),
-                ListType::Bullet => "- ".to_owned(),
+                ListType::Bullet if self.format.marks => "- ".to_owned(),
+                ListType::Bullet => "• ".to_owned(),
             };
             if let NodeValue::TaskItem(task) = &item.data.borrow().value {
                 bullet.push_str(if task.symbol.is_some() {
@@ -307,7 +334,7 @@ impl<'a> Layout<'a> {
                     "[ ] "
                 });
             }
-            let hanging = Span::raw(format!("{indent}{}", " ".repeat(bullet.len())));
+            let hanging = Span::raw(format!("{indent}{}", " ".repeat(width_of(&bullet))));
             let first = [
                 Span::raw(indent.clone()),
                 Span::styled(bullet, self.theme.fg(Token::MdListBullet)),

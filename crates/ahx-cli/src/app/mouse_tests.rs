@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::test_support::{self, Screen, press, type_text};
+use crate::transcript::Thought;
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 
 const SIZE: (u16, u16) = (60, 24);
@@ -89,7 +90,12 @@ async fn double_click_takes_a_word_and_triple_click_a_line() {
 
 #[tokio::test]
 async fn clicking_an_item_folds_only_that_item() {
-    let thought = |text: &str| Item::Thinking(text.into());
+    let thought = |text: &str| {
+        Item::Thinking(Thought {
+            text: text.into(),
+            ..Thought::default()
+        })
+    };
     let mut app = app_with([
         thought("first idea"),
         Item::User("hi".into()),
@@ -98,11 +104,90 @@ async fn clicking_an_item_folds_only_that_item() {
     let at = draw(&mut app).find("first idea");
     click(&mut app, at).await;
     let screen = draw(&mut app);
-    assert!(!screen.contains("first idea") && screen.contains("Thinking..."));
+    assert!(!screen.contains("first idea") && screen.contains("Thought"));
     assert!(screen.contains("second idea"));
     // 全局开关重新接管所有项。
     app.toggle_thinking();
     assert!(!draw(&mut app).contains("second idea"));
+}
+
+fn finished_turn(command: &str, output: &str) -> [Item; 4] {
+    use crate::transcript::{DONE, ToolCall, ToolOutput, ToolStatus, TurnSummary};
+
+    let call = ToolCall {
+        id: "id".into(),
+        name: "bash".into(),
+        arguments: serde_json::json!({ "command": command }),
+        status: ToolStatus::Done,
+        output: Some(ToolOutput {
+            text: output.into(),
+            ..ToolOutput::default()
+        }),
+        started: None,
+        took: None,
+    };
+    [
+        Item::User("做事".into()),
+        Item::Tool(Box::new(call)),
+        Item::Reply("好了".into()),
+        Item::Turn(TurnSummary {
+            outcome: DONE.into(),
+            ended_at: "18:10:38".into(),
+            took: Some(Duration::from_secs(5)),
+            total_tokens: 0,
+            rounds: 1,
+        }),
+    ]
+}
+
+/// 点开过程，再点开其中一步，复制出来的只有内容。
+#[tokio::test]
+async fn copying_leaves_out_the_marks_and_the_indentation() {
+    let mut app = app_with(finished_turn("ls", "one\n  two"));
+    let work = draw(&mut app).find("Completed in");
+    click(&mut app, work).await;
+    let step = draw(&mut app).find("$ ls");
+    click(&mut app, step).await;
+    let screen = draw(&mut app);
+    let (_, top) = screen.find("$ ls");
+    let (_, bottom) = screen.find("two");
+    down(&mut app, (0, top)).await;
+    drag(&mut app, (40, bottom)).await;
+    // 左边的窄栏不标成选中。
+    let reversed = |screen: &Screen, column| {
+        let style = screen.at(column, top).style();
+        style
+            .add_modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    };
+    let screen = draw(&mut app);
+    assert!(!reversed(&screen, 1) && reversed(&screen, 3));
+    up(&mut app, (40, bottom)).await;
+    assert_eq!(crate::clipboard::copied(), "$ ls\none\n  two");
+}
+
+/// 能点的行在指针移上去时提亮，不用写说明。
+#[tokio::test]
+async fn hovering_lights_up_what_can_be_clicked() {
+    let mut app = app_with(finished_turn("ls", "one"));
+    app.theme = crate::theme::Theme::markers();
+    let selected = app.theme.color(crate::theme::Token::SelectedBg);
+    let lit = |app: &mut App, needle: &str| draw(app).cell(needle).bg == selected;
+    let work = draw(&mut app).find("Completed in");
+    let answer = draw(&mut app).find("好了");
+    assert!(send(&mut app, MouseEventKind::Moved, work).await);
+    assert!(lit(&mut app, "Completed in"));
+    assert!(
+        !send(&mut app, MouseEventKind::Moved, (work.0 + 3, work.1)).await,
+        "还在同一行，不必重画"
+    );
+    assert!(send(&mut app, MouseEventKind::Moved, answer).await);
+    assert!(!lit(&mut app, "Completed in") && !lit(&mut app, "好了"));
+
+    // 开始打字后不再提亮。
+    send(&mut app, MouseEventKind::Moved, work).await;
+    press(&mut app, KeyCode::Char('a')).await;
+    assert!(!lit(&mut app, "Completed in"));
 }
 
 #[tokio::test]

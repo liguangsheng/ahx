@@ -5,6 +5,7 @@ mod chat;
 mod composer;
 mod dialogs;
 mod footer;
+pub(crate) mod light;
 mod menu;
 #[cfg(test)]
 mod random_tests;

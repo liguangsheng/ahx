@@ -39,7 +39,7 @@ impl Previews {
                 options
                     .map(|(option, markdown)| {
                         let text = option.preview.as_ref().filter(|_| !question.multiple)?;
-                        let mut rows = markdown.render(text, content, Format::default(), theme);
+                        let mut rows = markdown.render(text, content, Format::MARKED, theme);
                         // 代码块的 ``` 两行不用显示，外面已经有框了。
                         rows.retain(|row| !row.to_string().starts_with("```"));
                         Some(rows)

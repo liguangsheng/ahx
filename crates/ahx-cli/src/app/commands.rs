@@ -154,7 +154,7 @@ impl App {
     }
 
     pub(super) fn show_hotkeys(&mut self) {
-        self.transcript.push(Item::Reply(HOTKEYS.into()));
+        self.transcript.push(Item::Document(HOTKEYS));
         self.transcript.scroll_to_end();
     }
 
@@ -185,7 +185,7 @@ impl App {
     /// 复制最后一条回复。`quiet` 时只在右上角闪一下。
     pub(super) async fn copy_last_reply(&mut self, quiet: bool) {
         let last = self.transcript.items().rev().find_map(|item| match item {
-            Item::Reply(text) if text != HOTKEYS => Some(text.trim().to_owned()),
+            Item::Reply(text) => Some(text.trim().to_owned()),
             _ => None,
         });
         let Some(text) = last else {

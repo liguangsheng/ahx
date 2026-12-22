@@ -147,3 +147,31 @@ async fn waiting_for_the_user_is_not_working_time() {
     assert!(app.elapsed() < Duration::from_millis(30));
     assert!(timer.millis() < 30);
 }
+
+/// 等上几小时也不用一直重画；同时还有命令在跑时例外，那一步在转圈。
+#[tokio::test]
+async fn waiting_for_an_answer_does_not_keep_the_screen_busy() {
+    let start = |app: &mut App, id: &str, name: &str| {
+        app.apply_event(AgentEvent::ToolCallStarted {
+            call_id: id.into(),
+            name: name.into(),
+            arguments: serde_json::json!({}),
+        });
+    };
+    let (mut app, questions) = app_and_questions();
+    app.begin_work();
+    start(&mut app, "ask", "ask_user_question");
+    let task = ask(&questions, vec![question("哪个？", false)]).await;
+    app.poll_questions();
+    assert!(app.dialog.is_some() && !app.animating());
+    let row = |app: &mut App| {
+        let screen = Screen::of(app, 80, 24);
+        let (_, row) = screen.find("Ask");
+        screen.rows()[usize::from(row)].clone()
+    };
+    assert_eq!(row(&mut app), " │ Ask", "等用户时不转圈");
+
+    start(&mut app, "make", "bash");
+    assert!(app.animating());
+    task.abort();
+}

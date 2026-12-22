@@ -1,39 +1,53 @@
-//! 把带样式的文字排成一块定宽的行，对应 Pi 的 Text、Box 和 VisualLinePreview。
+//! 对话流的版面：左边一条窄栏画记号，右边排正文。
+//!
+//! ```text
+//! ▌  用户消息           ← 色带
+//!  │ Read src/main.rs   ← 过程，竖线把一步一步连起来
+//!    回答
+//! ```
 
 use crate::{
-    text::{truncate, wrap},
+    text::{line_width, truncate, wrap},
     theme::{Theme, Token},
 };
 use ratatui::{
-    style::{Color, Modifier, Style},
+    style::{Color, Style},
     text::{Line, Span},
 };
 
-/// 展开折叠内容的快捷键，写在各处的提示里。
-pub(crate) const EXPAND_KEY: &str = "ctrl+o";
+/// 窄栏的列数，记号画在中间一列；正文与输入框里的文字对齐。
+pub(crate) const GUTTER: usize = 3;
+/// 右边空出的列数，滚动条画在这里。
+const MARGIN: usize = 1;
+/// 步骤展开后，内容比标题多缩进的列数。
+pub(super) const INDENT: usize = 2;
 
-/// 正文左右各留的列数。
-pub(super) const PADDING: usize = 1;
-
-/// 一块内容。文字按 `width` 折行；`finish` 时补上左右边距。
+/// 一项内容的正文。文字按 `width` 折行，最后用 [`Block::finish`] 或 [`Block::band`] 补上窄栏。
 pub(super) struct Block<'a> {
     pub(super) theme: &'a Theme,
     width: usize,
     rows: Vec<Line<'static>>,
+    /// 从第几行起是缩进的内容。
+    nested_from: Option<usize>,
 }
 
 impl<'a> Block<'a> {
-    /// `width` 是整块的宽度，包括边距。
+    /// `width` 是对话区的宽度，包括窄栏。
     pub(super) fn new(theme: &'a Theme, width: usize) -> Self {
         Self {
             theme,
-            width: width.saturating_sub(PADDING * 2).max(1),
+            width: width.saturating_sub(GUTTER + MARGIN).max(1),
             rows: Vec::new(),
+            nested_from: None,
         }
     }
 
     pub(super) fn width(&self) -> usize {
         self.width
+    }
+
+    pub(super) fn nested_from(&self) -> Option<usize> {
+        self.nested_from
     }
 
     pub(super) fn gap(&mut self) -> &mut Self {
@@ -69,23 +83,24 @@ impl<'a> Block<'a> {
         self
     }
 
-    /// 输出的开头几行，`hidden` 是没列出的行数；`total` 有值时说明里带上总行数。
-    pub(super) fn head(
-        &mut self,
-        lines: Vec<Line<'static>>,
-        hidden: usize,
-        total: Option<usize>,
-    ) -> &mut Self {
-        self.lines(lines);
-        if hidden > 0 {
-            let total = total.map_or(String::new(), |total| format!(" {total} total,"));
-            let lead = format!("... ({hidden} more lines,{total} ");
-            self.line(expand_hint(self.theme, &lead));
-        }
+    /// 缩进后接在下面的内容。
+    pub(super) fn nested(&mut self, fill: impl FnOnce(&mut Block<'a>)) -> &mut Self {
+        let mut inner = Block {
+            theme: self.theme,
+            width: self.width.saturating_sub(INDENT).max(1),
+            rows: Vec::new(),
+            nested_from: None,
+        };
+        fill(&mut inner);
+        self.nested_from.get_or_insert(self.rows.len());
+        self.rows.extend(inner.rows.into_iter().map(|mut row| {
+            row.spans.insert(0, Span::raw(" ".repeat(INDENT)));
+            row
+        }));
         self
     }
 
-    /// 工具输出的末尾几行，按折行后的行数算；一行很长的输出也不会占满屏幕。
+    /// 只留末尾几行，按折行后的行数算；一行很长的输出也不会占满屏幕。
     pub(super) fn tail(&mut self, lines: Vec<Line<'static>>, limit: Option<usize>) -> &mut Self {
         let Some(limit) = limit else {
             return self.lines(lines);
@@ -104,59 +119,108 @@ impl<'a> Block<'a> {
             }
         }
         if hidden > 0 {
-            let hint = expand_hint(self.theme, &format!("... ({hidden} earlier lines, "));
-            self.rows
-                .push(truncate(&Line::from(hint), self.width, "..."));
+            let note = Span::styled(
+                format!("… {hidden} earlier lines"),
+                self.theme.fg(Token::Dim),
+            );
+            self.rows.push(truncate(&note.into(), self.width, "…"));
         }
         self.rows.extend(shown.into_iter().rev());
         self
     }
 
-    /// 排好的行，不加边距。
-    pub(super) fn into_rows(self) -> Vec<Line<'static>> {
-        self.rows
-    }
-
-    /// 没有底色的一块，只补左边距。
-    pub(super) fn plain(self) -> Vec<Line<'static>> {
-        self.rows.into_iter().map(indent).collect()
-    }
-
-    /// 整块铺底色，上下各留一行。
-    pub(super) fn filled(self, background: Token) -> Vec<Line<'static>> {
-        fill(self.rows, self.theme.color(background))
-    }
-}
-
-pub(super) fn fill(rows: Vec<Line<'static>>, color: Color) -> Vec<Line<'static>> {
-    let style = Style::new().bg(color);
-    let blank = || Line::default().style(style);
-    std::iter::once(blank())
-        .chain(rows.into_iter().map(|row| indent(row).style(style)))
-        .chain(std::iter::once(blank()))
+    /// 补上窄栏。带底色的行（代码块）铺满正文的宽度，再往窄栏里伸出一列，里面的字仍与正文对齐。
+    pub(super) fn finish(self, gutter: &Gutter) -> Vec<Line<'static>> {
+        let rows = self.rows.into_iter().map(flattened).enumerate();
+        rows.map(|(index, row)| {
+            let mark = if index == 0 {
+                &gutter.first
+            } else {
+                &gutter.rest
+            };
+            let mut spans = vec![Span::raw(" "), mark.clone()];
+            match row.style.bg {
+                Some(color) => spans.extend(filled(row, self.width, 1, color)),
+                None => {
+                    spans.push(Span::raw(" "));
+                    spans.extend(row.spans);
+                }
+            }
+            Line::from(spans)
+        })
         .collect()
+    }
+
+    /// 整行铺底色，最左边画一条 `bar` 颜色的边。
+    pub(super) fn band(self, background: Token, bar: Style) -> Vec<Line<'static>> {
+        let color = self.theme.color(background);
+        let rows = self.rows.into_iter().map(flattened);
+        rows.map(|row| {
+            let bar = Span::styled("▌", bar.bg(color));
+            let mut line = Line::from(vec![bar]).style(Style::new().bg(color));
+            line.spans
+                .extend(filled(row, self.width, GUTTER - 1, color));
+            line
+        })
+        .collect()
+    }
 }
 
-fn indent(mut row: Line<'static>) -> Line<'static> {
-    if !row.spans.is_empty() {
-        row.spans.insert(0, Span::raw(" ".repeat(PADDING)));
+/// 行的样式落到各段文字上，只留底色。
+fn flattened(mut row: Line<'static>) -> Line<'static> {
+    let background = row.style.bg;
+    let style = Style {
+        bg: None,
+        ..row.style
+    };
+    for span in &mut row.spans {
+        span.style = style.patch(span.style);
     }
+    row.style = Style {
+        bg: background,
+        ..Style::new()
+    };
     row
 }
 
-/// `... (12 more lines, ctrl+o to expand)`，`lead` 是括号里快捷键之前的部分。
-pub(super) fn expand_hint(theme: &Theme, lead: &str) -> Vec<Span<'static>> {
-    vec![
-        Span::styled(lead.to_owned(), theme.fg(Token::Muted)),
-        Span::styled(EXPAND_KEY, theme.fg(Token::Dim)),
-        Span::styled(" to expand)", theme.fg(Token::Muted)),
-    ]
+/// 一行文字铺上底色：左边补 `before` 列，右边补到 `width` 列。
+fn filled(row: Line<'static>, width: usize, before: usize, color: Color) -> Vec<Span<'static>> {
+    let blank = |columns| Span::styled(" ".repeat(columns), Style::new().bg(color));
+    let missing = width.saturating_sub(line_width(&row));
+    let mut spans = vec![blank(before)];
+    spans.extend(row.spans.into_iter().map(|mut span| {
+        span.style = Style::new().bg(color).patch(span.style);
+        span
+    }));
+    spans.push(blank(missing));
+    spans
 }
 
-/// 粗体的 `[标签]`。
-pub(super) fn label(theme: &Theme, text: &str) -> Span<'static> {
-    let style = theme
-        .fg(Token::CustomMessageLabel)
-        .add_modifier(Modifier::BOLD);
-    Span::styled(format!("[{text}]"), style)
+/// 窄栏里画什么：第一行的记号，和其余各行的。
+pub(super) struct Gutter {
+    first: Span<'static>,
+    rest: Span<'static>,
+}
+
+impl Gutter {
+    pub(super) fn blank() -> Self {
+        Self::mark(" ", Style::new())
+    }
+
+    /// 只在第一行画记号，要占一列。
+    pub(super) fn mark(symbol: &'static str, style: Style) -> Self {
+        Self {
+            first: Span::styled(symbol, style),
+            rest: Span::raw(" "),
+        }
+    }
+
+    /// 每行都画竖线。
+    pub(super) fn rail(style: Style) -> Self {
+        let line = Span::styled("│", style);
+        Self {
+            first: line.clone(),
+            rest: line,
+        }
+    }
 }

@@ -63,13 +63,13 @@ fn markdown_matches_pi() {
         let format = match case["style"].as_str().unwrap() {
             "user" => Format {
                 text: theme.fg(Token::UserMessageText),
-                verbatim: true,
+                ..Format::LITERAL
             },
             "thinking" => Format {
                 text: theme.fg(Token::ThinkingText).add_modifier(Modifier::ITALIC),
-                verbatim: false,
+                ..Format::MARKED
             },
-            _ => Format::default(),
+            _ => Format::MARKED,
         };
         let width = usize::try_from(case["width"].as_u64().unwrap()).unwrap();
         let text = case["text"].as_str().unwrap();
@@ -82,6 +82,39 @@ fn markdown_matches_pi() {
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// 默认不显示记号：代码块铺底色，标题没有 `###`，列表用圆点。
+#[test]
+fn markdown_hides_its_marks() {
+    let theme = Theme::markers();
+    let text =
+        "### 标题\n\n- 一\n  - 二\n1. 三\n\n```rust\nlet a = 1;\n\nb\n```\n\n```\nplain\n```";
+    let rows = Markdown::default().render(text, 40, Format::default(), &theme);
+    let band = theme.bg(Token::ToolPendingBg).bg;
+    let shown: Vec<(String, bool)> = rows
+        .iter()
+        .map(|row| (row.to_string(), row.style.bg == band))
+        .collect();
+    let expected = [
+        ("标题", false),
+        ("", false),
+        ("• 一", false),
+        ("    • 二", false),
+        ("1. 三", false),
+        ("", false),
+        ("rust", true),
+        ("let a = 1;", true),
+        ("", true),
+        ("b", true),
+        ("", false),
+        ("plain", true),
+    ];
+    assert_eq!(shown, expected.map(|(text, code)| (text.to_owned(), code)));
+
+    // 窄窗口里代码折行，底色跟着折出来的行。
+    let rows = Markdown::default().render("```\none two three\n```", 8, Format::default(), &theme);
+    assert!(rows.len() == 2 && rows.iter().all(|row| row.style.bg == band));
 }
 
 #[test]
