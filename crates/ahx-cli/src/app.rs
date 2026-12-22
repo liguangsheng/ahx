@@ -43,8 +43,9 @@ use crate::{
 };
 use ahx_host::{
     Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage,
-    ImageContent, Message, ModelCatalog, PluginView, Plugins, Questions, QueueSnapshot,
-    SessionStore, Shell, ThinkingLevel, TurnEndReason, Usage,
+    ImageContent, Message, ModelCatalog, Questions, QueueSnapshot, SessionStore, Shell,
+    ThinkingLevel, TurnEndReason, Usage,
+    view::{LiveView, PluginView},
 };
 use ratatui::{layout::Rect, text::Line};
 use std::{
@@ -179,7 +180,7 @@ pub(crate) struct App {
     pub(crate) context_usage: ContextUsage,
     pub(crate) spending: Spending,
     pub(crate) plugins: Vec<String>,
-    plugin_source: Plugins,
+    live_views: Vec<LiveView>,
     /// 各插件的状态栏标签和面板，每次 tick 刷新。
     pub(crate) plugin_views: Vec<PluginView>,
 
@@ -226,8 +227,8 @@ impl App {
         Self {
             agent_queue: agent.queue_handle(),
             questions: Questions::default(),
-            plugin_views: agent.plugins().views(),
-            plugin_source: agent.plugins(),
+            live_views: Vec::new(),
+            plugin_views: Vec::new(),
             queued_messages: QueueSnapshot::default(),
             agent: Arc::new(Mutex::new(agent)),
             event_tx,
@@ -389,9 +390,15 @@ impl App {
         }
     }
 
-    /// 刷新插件状态；有变化时返回 true，空闲时据此重绘。
+    /// 接上插件一直显示的内容。
+    pub(crate) fn set_live_views(&mut self, views: Vec<LiveView>) {
+        self.live_views = views;
+        self.poll_plugins();
+    }
+
+    /// 刷新插件显示的内容；有变化时返回 true，空闲时据此重绘。
     pub(crate) fn poll_plugins(&mut self) -> bool {
-        let views = self.plugin_source.views();
+        let views: Vec<_> = self.live_views.iter().map(|view| view()).collect();
         let changed = views != self.plugin_views;
         self.plugin_views = views;
         changed

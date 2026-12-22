@@ -2,9 +2,9 @@
 use ahx_core::{
     Agent, AgentConfig, AgentEvent, AgentQueue, AssistantMessage, Boundary, CancellationToken,
     CompactionSettings, CompletionRequest, ContentBlock, CustomMessage, Entry, EntryPayload,
-    Message, Model, ModelError, Plugin, PluginManifest, PluginView, SessionId, StopReason,
-    TextSink, Tone, Tool, ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput,
-    ToolRegistry, TurnEndReason, Usage, ViewLine, async_trait,
+    Message, Model, ModelError, Plugin, PluginManifest, SessionId, StopReason, TextSink, Tool,
+    ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnEndReason,
+    Usage, async_trait,
 };
 use serde_json::{Value, json};
 use std::{
@@ -159,23 +159,6 @@ impl Plugin for Plan {
             })
             .collect()
     }
-
-    fn view(&self) -> PluginView {
-        let panel = self
-            .current
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|plan| ViewLine {
-                text: plan.clone(),
-                tone: Tone::Active,
-            })
-            .collect();
-        PluginView {
-            status: None,
-            panel,
-        }
-    }
 }
 
 struct Rig {
@@ -240,9 +223,8 @@ impl Rig {
         self.script.lock().unwrap().requests.clone()
     }
 
-    fn shown(&self) -> Option<String> {
-        let views = self.agent.plugins().views();
-        views[0].panel.first().map(|line| line.text.clone())
+    fn current(&self) -> Option<String> {
+        self.plan.current.lock().unwrap().clone()
     }
 
     fn boundaries(&self) -> Vec<(usize, u64, bool)> {
@@ -271,17 +253,17 @@ async fn state_follows_the_active_branch_and_session() {
     let first = rig.agent.active_leaf_id().unwrap().to_owned();
     rig.then(save_plan("second")).then(say("ok"));
     rig.turn("two").await;
-    assert_eq!(rig.shown().as_deref(), Some("second"));
+    assert_eq!(rig.current().as_deref(), Some("second"));
 
     rig.agent.navigate_to(Some(&first)).unwrap();
-    assert_eq!(rig.shown().as_deref(), Some("first"));
+    assert_eq!(rig.current().as_deref(), Some("first"));
 
     let entries = rig.agent.entries().to_vec();
     rig.agent.start_new_session(SessionId::now_v7());
-    assert_eq!(rig.shown(), None);
+    assert_eq!(rig.current(), None);
 
     rig.agent.replace_session(SessionId::now_v7(), entries);
-    assert_eq!(rig.shown().as_deref(), Some("second"));
+    assert_eq!(rig.current().as_deref(), Some("second"));
 }
 
 #[tokio::test]
@@ -376,6 +358,5 @@ async fn plugin_without_selected_tools_is_inactive() {
     rig.then(say("ok"));
     rig.turn("one").await;
     assert!(rig.boundaries().is_empty());
-    assert!(rig.agent.plugins().views().is_empty());
     assert!(rig.agent.plugins().manifests().is_empty());
 }

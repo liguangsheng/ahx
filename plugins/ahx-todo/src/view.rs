@@ -11,12 +11,12 @@
 //! ```
 
 use crate::plan::{Phase, Plan, Status, Task};
-use ahx_core::{Tone, ViewLine};
+use ahx_view::{Part, Role};
 
 /// 当前阶段最多列出的任务数；进行中的任务超过这个数时全部列出。
 const MAX_TASKS: usize = 5;
 
-pub(crate) fn panel(plan: &Plan) -> Vec<ViewLine> {
+pub(crate) fn panel(plan: &Plan) -> Vec<Part> {
     // 全部完成时展开最后一个阶段。
     let current = plan.current_phase().or(plan.phases.len().checked_sub(1));
     let mut lines = Vec::new();
@@ -35,17 +35,17 @@ pub(crate) fn panel(plan: &Plan) -> Vec<ViewLine> {
                 phase.tasks.len()
             ),
             if is_current {
-                Tone::Normal
+                Role::Plain
             } else if closed == phase.tasks.len() {
-                Tone::Done
+                Role::Success
             } else {
-                Tone::Muted
+                Role::Muted
             },
         ));
         if is_current {
             // 进行中的任务只会在当前阶段；放在任务之前，面板被截断时仍能看到。
             if let Some(work) = &plan.working_on {
-                lines.push(line(format!("   ∼ {work}"), Tone::Normal));
+                lines.push(line(format!("   ∼ {work}"), Role::Plain));
             }
             lines.extend(tasks(phase));
         }
@@ -53,7 +53,7 @@ pub(crate) fn panel(plan: &Plan) -> Vec<ViewLine> {
     lines
 }
 
-fn tasks(phase: &Phase) -> Vec<ViewLine> {
+fn tasks(phase: &Phase) -> Vec<Part> {
     let with = |status: Status| -> Vec<&Task> {
         phase
             .tasks
@@ -66,11 +66,11 @@ fn tasks(phase: &Phase) -> Vec<ViewLine> {
 
     let mut lines: Vec<_> = active
         .iter()
-        .map(|task| line(format!("   ● {}", task.name), Tone::Active))
+        .map(|task| line(format!("   ● {}", task.name), Role::Accent))
         .chain(
             pending[..shown_pending]
                 .iter()
-                .map(|task| line(format!("   ○ {}", task.name), Tone::Muted)),
+                .map(|task| line(format!("   ○ {}", task.name), Role::Muted)),
         )
         .collect();
 
@@ -85,13 +85,13 @@ fn tasks(phase: &Phase) -> Vec<ViewLine> {
     .map(|(count, before, after)| format!("{before} {count} {after}").trim_start().to_owned())
     .collect();
     if !rest.is_empty() {
-        lines.push(line(format!("   {}", rest.join(" · ")), Tone::Done));
+        lines.push(line(format!("   {}", rest.join(" · ")), Role::Success));
     }
     lines
 }
 
-fn line(text: String, tone: Tone) -> ViewLine {
-    ViewLine { text, tone }
+fn line(text: String, role: Role) -> Part {
+    Part::new(role, text)
 }
 
 #[cfg(test)]
@@ -154,15 +154,15 @@ mod tests {
                 "3. 文档 · 0/1",
             ]
         );
-        let tones: Vec<_> = panel(&plan).iter().map(|line| line.tone).take(5).collect();
+        let roles: Vec<_> = panel(&plan).iter().map(|line| line.role).take(5).collect();
         assert_eq!(
-            tones,
+            roles,
             [
-                Tone::Done,
-                Tone::Normal,
-                Tone::Normal,
-                Tone::Active,
-                Tone::Muted
+                Role::Success,
+                Role::Plain,
+                Role::Plain,
+                Role::Accent,
+                Role::Muted
             ]
         );
     }

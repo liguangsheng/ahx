@@ -10,7 +10,7 @@ use crate::{
 };
 use ahx_host::{
     tool_view,
-    view::{Call, Lead, Output, Part, Role, Row},
+    view::{Call, Lead, Output, Part, Row},
 };
 use ratatui::text::{Line, Span};
 use serde_json::Value;
@@ -562,17 +562,7 @@ impl Painter<'_, '_> {
     }
 
     fn part(&self, part: &Part) -> Span<'static> {
-        let token = match part.role {
-            Role::Plain => return Span::raw(plain(&part.text)),
-            Role::Title => return self.title(&part.text),
-            Role::Accent => Token::Accent,
-            Role::Muted => Token::Muted,
-            Role::Dim => Token::Dim,
-            Role::Output => Token::ToolOutput,
-            Role::Success => Token::Success,
-            Role::Error => Token::Error,
-        };
-        self.span(part.text.as_str(), token)
+        Span::styled(plain(&part.text), self.theme().role(part.role))
     }
 
     /// 工具名加参数，例如 `fetch url="https://a.b"`；展开时每个参数一行。

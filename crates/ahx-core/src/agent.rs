@@ -124,9 +124,9 @@ impl Agent {
         }
     }
 
-    /// 前端用它读取插件的界面状态。
-    pub fn plugins(&self) -> crate::Plugins {
-        self.plugins.clone()
+    /// 已启用的插件。
+    pub fn plugins(&self) -> &crate::Plugins {
+        &self.plugins
     }
 
     /// 活动分支变了：让插件重建状态。

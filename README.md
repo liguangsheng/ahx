@@ -476,7 +476,7 @@ crates/ahx-diff       逐行和逐词比较，供 edit 工具和界面使用
 crates/ahx-openai     OpenAI Chat Completions 兼容适配器，支持 JSON/SSE
 crates/ahx-tools      内置工具：read、bash、edit、write、grep、find、ls，以及输入框的 !命令
 crates/ahx-question   插件向用户提问的通道
-crates/ahx-view       插件规定工具调用在对话流里显示什么
+crates/ahx-view       插件给界面的内容：工具调用怎么显示，状态栏标签和面板
 crates/ahx-cli        命令行入口与 fullscreen ratatui 前端
 plugins/ahx-todo      todo 工具：分阶段的任务计划
 plugins/ahx-ask       ask_user_question 工具：把拿不准的地方列成选项问用户
@@ -529,13 +529,14 @@ registry.register_plugin(MyPlugin)?;
 | --- | --- | --- |
 | `load_branch(&[Entry])` | 会话开始后，以及每次 `/tree` 切换分支后 | 从活动分支重建状态。把状态放进工具结果的 `details`，切换、续接和分叉后都能恢复 |
 | `on_boundary(&Boundary)` | 每次请求模型之前 | 返回的消息写入会话，排在用户的话之前，随这次请求发出 |
-| `view()` | 界面每次刷新 | 状态栏标签和输入框上方的面板；只给内容和语气，颜色由前端决定 |
 
 这几个方法同步调用，只应读写内存；插件和它的工具通过 `Arc` 共用状态。插件消息对模型是一条 user 消息。
 
 插件要向用户提问时，在构造时接收一个 `ahx_question::Questions`，工具执行时用它的 `ask` 提问并等待回答，本轮中断时停止等待；例子见 `plugins/ahx-ask`。这个通道由宿主创建，另一份交给界面取问题、交答案；没有界面时宿主不提供这样的工具。`ahx-core` 不经手提问。
 
 工具调用在对话流里默认显示名字、参数和输出。插件想换一种写法时，提供一个 `ahx_view::ToolView`：输入一次调用的参数和结果，返回几行文字和每段文字的作用，返回 `None` 时不显示。宿主在 `tool_view` 里按工具名登记；折行、对齐和颜色由界面决定，界面不认识具体的插件。例子见 `plugins/ahx-todo/src/record.rs`。
+
+状态栏标签和输入框上方的面板随时会变：插件提供一个返回 `ahx_view::PluginView` 的方法，宿主创建插件时把它作为 `LiveView` 交给界面，界面每次刷新时读取。`ahx-core` 不经手界面的内容；例子见 `TodoPlugin::view`。
 
 插件边界是静态 Rust ABI：后续扩展直接增加 workspace member crate，并在宿主显式注册。没有运行时扫描、`libloading`、脚本执行或隐式权限提升。
 

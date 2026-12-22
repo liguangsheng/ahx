@@ -358,6 +358,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     app.set_external_editor(interface.external_editor);
     app.header = header;
     app.questions = prepared.questions;
+    app.set_live_views(prepared.live_views);
     app.auto_compact = prepared.auto_compact;
     app.shell = prepared.shell;
     app.session_store = Some(prepared.session_store);

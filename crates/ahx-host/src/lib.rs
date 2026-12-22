@@ -17,15 +17,15 @@ use config::{Overrides, Settings};
 use models::{Catalog, Tuning};
 use prompt::Sources;
 use serde_json::Value;
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 use tools::Choice;
 use trust::{Decision, TrustStore};
 
 pub use ahx_core::{
     Agent, AgentEvent, AgentQueue, AssistantMessage, BashExecutionMessage, CancellationToken,
     ContentBlock, ContextUsage, CustomMessage, DEFAULT_CONTEXT_WINDOW, ImageContent, Message,
-    PluginView, Plugins, QueueSnapshot, SessionId, StopReason, ThinkingLevel, Tone,
-    ToolResultMessage, TurnEndReason, TurnResult, Usage, ViewLine, async_trait,
+    QueueSnapshot, SessionId, StopReason, ThinkingLevel, ToolResultMessage, TurnEndReason,
+    TurnResult, Usage, async_trait,
 };
 pub use ahx_question::{Answer, Question, QuestionOption, Questions, Reply};
 pub use ahx_tools::{BashRun, Shell};
@@ -108,6 +108,8 @@ pub struct PreparedHost {
     pub agent: Agent,
     /// 插件向用户提的问题，由界面取走并交回答案。
     pub questions: Questions,
+    /// 启用的插件一直显示的内容。
+    pub live_views: Vec<view::LiveView>,
     pub workspace: PathBuf,
     pub catalog: ModelCatalog,
     pub current_model: Option<usize>,
@@ -291,7 +293,12 @@ pub async fn prepare(
         exclude: &excluded_tools,
         no_tools: options.no_tools,
     };
-    let (registry, workspace, questions) = registry(&config, &choice, options.interactive)?;
+    let Toolset {
+        registry,
+        workspace,
+        questions,
+        live_views,
+    } = toolset(&config, &choice, options.interactive)?;
     let shell = shell(&config);
 
     let model = if let Some((loaded, _)) = &loaded_session {
@@ -459,6 +466,7 @@ pub async fn prepare(
     Ok(Some(PreparedHost {
         agent,
         questions,
+        live_views,
         workspace,
         catalog,
         current_model,
@@ -498,19 +506,23 @@ pub fn tool_view(name: &str) -> Option<view::ToolView> {
     }
 }
 
-/// 选好的工具、工作目录，以及插件向用户提问的通道。
-fn registry(
-    config: &config::Config,
-    choice: &Choice<'_>,
-    interactive: bool,
-) -> Result<(ToolRegistry, PathBuf, Questions)> {
+/// 选好的工具，以及插件和界面之间的连线。
+struct Toolset {
+    registry: ToolRegistry,
+    workspace: PathBuf,
+    questions: Questions,
+    live_views: Vec<view::LiveView>,
+}
+
+fn toolset(config: &config::Config, choice: &Choice<'_>, interactive: bool) -> Result<Toolset> {
     let files = ahx_tools::FileTools::new(&config.workspace)?;
-    let root = files.root().to_path_buf();
+    let workspace = files.root().to_path_buf();
     let questions = Questions::default();
+    let todo = ahx_todo::TodoPlugin::default();
     let mut registry = ToolRegistry::new();
     registry.register_tools(files.tools())?;
     registry.register_tools(shell(config).tools())?;
-    registry.register_plugin(ahx_todo::TodoPlugin::default())?;
+    registry.register_plugin(todo.clone())?;
     registry.register_plugin(ahx_ask::AskPlugin::new(questions.clone()))?;
     let mut selected = tools::select(registry.names(), &tools::DEFAULT_TOOLS, choice)?;
     if !interactive {
@@ -518,7 +530,17 @@ fn registry(
         selected.retain(|name| name != ahx_ask::TOOL_NAME);
     }
     registry.retain_ordered(&selected);
-    Ok((registry, root, questions))
+
+    let mut live_views: Vec<view::LiveView> = Vec::new();
+    if registry.get(ahx_todo::TOOL_NAME).is_some() {
+        live_views.push(Arc::new(move || todo.view()));
+    }
+    Ok(Toolset {
+        registry,
+        workspace,
+        questions,
+        live_views,
+    })
 }
 
 fn shell(config: &config::Config) -> Shell {

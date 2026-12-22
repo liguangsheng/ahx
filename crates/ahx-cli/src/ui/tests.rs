@@ -10,7 +10,10 @@ use crate::{
     theme::{Theme, Token},
     transcript::{Header, Item, TurnSummary},
 };
-use ahx_host::{AgentEvent, ContextUsage, PluginView, SessionSummary, Tone, ViewLine};
+use ahx_host::{
+    AgentEvent, ContextUsage, SessionSummary,
+    view::{Part, PluginView, Role},
+};
 use crossterm::event::KeyCode;
 use ratatui::style::Color;
 use std::time::{Duration, SystemTime};
@@ -270,16 +273,11 @@ fn numbers_are_abbreviated_like_pi() {
     }
 }
 
-fn panel(status: Option<&str>, lines: &[(&str, Tone)]) -> PluginView {
+fn panel(status: Option<&str>, lines: &[(&str, Role)]) -> PluginView {
+    let lines = lines.iter().map(|(text, role)| Part::new(*role, *text));
     PluginView {
         status: status.map(str::to_owned),
-        panel: lines
-            .iter()
-            .map(|(text, tone)| ViewLine {
-                text: (*text).into(),
-                tone: *tone,
-            })
-            .collect(),
+        panel: lines.collect(),
     }
 }
 
@@ -288,7 +286,7 @@ fn plugin_panels_sit_above_the_editor_and_give_way() {
     let mut app = marked();
     app.plugin_views = vec![panel(
         None,
-        &[("计划", Tone::Normal), ("  进行中", Tone::Active)],
+        &[("计划", Role::Plain), ("  进行中", Role::Accent)],
     )];
     let screen = Screen::of(&mut app, 100, 24);
     let (_, y) = screen.find("进行中");
@@ -299,7 +297,7 @@ fn plugin_panels_sit_above_the_editor_and_give_way() {
     let texts: Vec<String> = (0..30).map(|index| format!("LINE-{index:02}")).collect();
     let lines: Vec<_> = texts
         .iter()
-        .map(|text| (text.as_str(), Tone::Muted))
+        .map(|text| (text.as_str(), Role::Muted))
         .collect();
     app.plugin_views = vec![panel(None, &lines)];
     // 最多占三分之一屏，最后一行写明省略了多少。

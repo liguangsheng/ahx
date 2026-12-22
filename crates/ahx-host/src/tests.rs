@@ -1,4 +1,4 @@
-use crate::{Choice, config, registry};
+use crate::{Choice, config, toolset};
 use serde_json::{Value, json};
 
 fn config(workspace: &std::path::Path) -> config::Config {
@@ -12,7 +12,7 @@ fn config(workspace: &std::path::Path) -> config::Config {
 
 fn declared(choice: &Choice<'_>) -> Vec<String> {
     let dir = tempfile::tempdir().unwrap();
-    let (registry, ..) = registry(&config(dir.path()), choice, true).unwrap();
+    let registry = toolset(&config(dir.path()), choice, true).unwrap().registry;
     registry
         .definitions()
         .iter()
@@ -22,7 +22,7 @@ fn declared(choice: &Choice<'_>) -> Vec<String> {
 
 fn declared_json(choice: &Choice<'_>) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
-    let (registry, ..) = registry(&config(dir.path()), choice, true).unwrap();
+    let registry = toolset(&config(dir.path()), choice, true).unwrap().registry;
     registry
         .definitions()
         .iter()
@@ -101,7 +101,9 @@ fn tool_selection_keeps_pi_order() {
 #[test]
 fn unselected_tools_stay_registered_but_hidden() {
     let dir = tempfile::tempdir().unwrap();
-    let (chosen, ..) = registry(&config(dir.path()), &Choice::default(), true).unwrap();
+    let chosen = toolset(&config(dir.path()), &Choice::default(), true)
+        .unwrap()
+        .registry;
     assert!(chosen.get("grep").is_none());
     assert!(chosen.get("find").is_none());
     assert_eq!(
@@ -124,7 +126,7 @@ fn unselected_tools_stay_registered_but_hidden() {
     assert_eq!(plugins, ["todo", "ask"]);
 
     let typo = vec!["nope".to_owned()];
-    let error = registry(
+    let error = toolset(
         &config(dir.path()),
         &Choice {
             tools: Some(&typo),
@@ -146,7 +148,9 @@ fn tools_that_wait_for_the_user_need_an_interface() {
         ..Choice::default()
     };
     let offered = |interactive| {
-        let (registry, ..) = registry(&config(dir.path()), &choice, interactive).unwrap();
+        let registry = toolset(&config(dir.path()), &choice, interactive)
+            .unwrap()
+            .registry;
         let definitions = registry.definitions().iter();
         definitions
             .map(|definition| definition.name.clone())
@@ -199,7 +203,7 @@ fn render_prompt_case(
         tools: selected.as_deref(),
         ..Choice::default()
     };
-    let (registry, ..) = registry(&config(workspace), &choice, true).unwrap();
+    let registry = toolset(&config(workspace), &choice, true).unwrap().registry;
     let sources = crate::prompt::Sources {
         system: system_prompt,
         append: &append,

@@ -1,10 +1,23 @@
-//! 工具调用在对话流里显示什么。插件给出几行文字，说明每段文字的作用；折行、对齐和颜色由界面决定。
+//! 插件给界面的内容：一次工具调用在对话流里显示什么（[`ToolView`]），
+//! 以及一直显示、随时会变的状态栏标签和面板（[`LiveView`]）。
 //!
-//! 插件实现一个 [`ToolView`]，宿主按工具名登记。没有登记的工具，界面按通用写法列出名字、参数和输出。
+//! 插件给出文字，说明每段文字的作用；折行、对齐和颜色由界面决定。两种内容都由宿主交给界面。
 
 use serde_json::Value;
+use std::sync::Arc;
 
-/// 返回 None 时，这次调用不在对话流里显示。
+/// 读出插件现在要显示的内容。界面每次刷新都同步调用，只应读写内存。
+pub type LiveView = Arc<dyn Fn() -> PluginView + Send + Sync>;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PluginView {
+    /// 状态栏里的短标签，例如 "后台 2"。
+    pub status: Option<String>,
+    /// 输入框上方的面板，每项一行。
+    pub panel: Vec<Part>,
+}
+
+/// 返回 None 时，这次调用不在对话流里显示。没有提供的工具，界面按通用写法列出名字、参数和输出。
 pub type ToolView = fn(&Call<'_>) -> Option<Vec<Row>>;
 
 /// 一次工具调用，执行中或者已经结束。
@@ -84,6 +97,7 @@ impl Part {
 /// 一段文字的作用，界面据此上色；名字同 Pi 主题里的颜色。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
+    /// 正文。
     Plain,
     /// 工具名。
     Title,

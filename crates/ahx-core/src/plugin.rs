@@ -65,33 +65,8 @@ pub enum Boundary {
     },
 }
 
-/// 插件给界面的状态。只描述内容和语气，布局和颜色由前端决定。
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PluginView {
-    /// 状态栏里的短标签，例如 "后台 2"。
-    pub status: Option<String>,
-    /// 输入框上方的面板，每项一行。
-    pub panel: Vec<ViewLine>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ViewLine {
-    pub text: String,
-    pub tone: Tone,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tone {
-    #[default]
-    Normal,
-    Active,
-    Done,
-    Failed,
-    Muted,
-}
-
-/// 插件和它的工具共用一份内部状态。`load_branch`、`on_boundary` 在 Agent 任务上、
-/// `view` 在界面线程上同步调用，只应读写内存。
+/// 插件和它的工具共用一份内部状态。`load_branch`、`on_boundary` 在 Agent 任务上同步调用，
+/// 只应读写内存。
 pub trait Plugin: Send + Sync {
     fn manifest(&self) -> PluginManifest;
 
@@ -108,33 +83,19 @@ pub trait Plugin: Send + Sync {
     fn on_boundary(&self, _: &Boundary) -> Vec<CustomMessage> {
         Vec::new()
     }
-
-    fn view(&self) -> PluginView {
-        PluginView::default()
-    }
 }
 
-/// 已启用的插件，按注册顺序。前端持有一份克隆，Agent 忙时也能读取界面状态。
-#[derive(Clone, Default)]
-pub struct Plugins(Arc<[Arc<dyn Plugin>]>);
-
-impl From<Vec<Arc<dyn Plugin>>> for Plugins {
-    fn from(plugins: Vec<Arc<dyn Plugin>>) -> Self {
-        Self(plugins.into())
-    }
-}
+/// 已启用的插件，按注册顺序。
+#[derive(Default)]
+pub struct Plugins(Vec<Arc<dyn Plugin>>);
 
 impl Plugins {
     pub fn manifests(&self) -> Vec<PluginManifest> {
         self.0.iter().map(|plugin| plugin.manifest()).collect()
     }
 
-    pub fn views(&self) -> Vec<PluginView> {
-        self.0.iter().map(|plugin| plugin.view()).collect()
-    }
-
     pub(crate) fn load_branch(&self, branch: &[Entry]) {
-        for plugin in self.0.iter() {
+        for plugin in &self.0 {
             plugin.load_branch(branch);
         }
     }
@@ -282,14 +243,10 @@ impl ToolRegistry {
 
     /// 启用的插件：至少有一个工具被选中，或者本来就不提供工具。
     pub(crate) fn active_plugins(&self) -> Plugins {
-        self.plugins
-            .iter()
-            .filter(|item| {
-                item.tools.is_empty() || item.tools.iter().any(|name| self.tools.contains_key(name))
-            })
-            .map(|item| Arc::clone(&item.plugin))
-            .collect::<Vec<_>>()
-            .into()
+        let active = self.plugins.iter().filter(|item| {
+            item.tools.is_empty() || item.tools.iter().any(|name| self.tools.contains_key(name))
+        });
+        Plugins(active.map(|item| Arc::clone(&item.plugin)).collect())
     }
 
     pub fn manifests(&self) -> &[PluginManifest] {

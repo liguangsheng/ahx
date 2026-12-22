@@ -16,9 +16,8 @@ pub(crate) mod trust;
 use crate::{
     app::{App, Dialog},
     text::{plain, truncate},
-    theme::{Theme, Token},
+    theme::Token,
 };
-use ahx_host::Tone;
 use dialogs::{Panel, Sources};
 use ratatui::{
     Frame,
@@ -225,7 +224,7 @@ fn widget_lines(app: &App, width: usize, limit: usize) -> Vec<Line<'static>> {
     lines.extend(panel[..shown].iter().map(|line| {
         let text = Span::styled(
             format!(" {}", plain(&line.text).replace('\n', " ")),
-            tone_style(line.tone, &app.theme),
+            app.theme.role(line.role),
         );
         truncate(&Line::from(text), width.saturating_sub(1), "…")
     }));
@@ -236,16 +235,6 @@ fn widget_lines(app: &App, width: usize, limit: usize) -> Vec<Line<'static>> {
         ));
     }
     lines
-}
-
-fn tone_style(tone: Tone, theme: &Theme) -> Style {
-    theme.fg(match tone {
-        Tone::Normal => Token::Text,
-        Tone::Active => Token::Accent,
-        Tone::Done => Token::Success,
-        Tone::Failed => Token::Error,
-        Tone::Muted => Token::Muted,
-    })
 }
 
 /// 右上角短暂显示的一句话，例如 `Copied!`。

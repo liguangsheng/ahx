@@ -13,9 +13,10 @@ pub use record::record;
 
 use action::Action;
 use ahx_core::{
-    Boundary, CustomMessage, Entry, EntryPayload, Message, Plugin, PluginManifest, PluginView,
-    Tool, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolPrompt, async_trait,
+    Boundary, CustomMessage, Entry, EntryPayload, Message, Plugin, PluginManifest, Tool,
+    ToolContext, ToolDefinition, ToolError, ToolOutput, ToolPrompt, async_trait,
 };
+use ahx_view::PluginView;
 use cadence::Cadence;
 use plan::{Plan, Status};
 use serde::Deserialize;
@@ -114,6 +115,11 @@ impl State {
 }
 
 impl TodoPlugin {
+    /// 输入框上方的计划面板。
+    pub fn view(&self) -> PluginView {
+        self.state().view(Instant::now())
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().expect("todo state poisoned")
     }
@@ -155,10 +161,6 @@ impl Plugin for TodoPlugin {
             })
             .into_iter()
             .collect()
-    }
-
-    fn view(&self) -> PluginView {
-        self.state().view(Instant::now())
     }
 }
 

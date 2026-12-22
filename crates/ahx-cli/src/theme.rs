@@ -10,7 +10,7 @@ pub(crate) use color::Rgb;
 pub(crate) use system::TerminalColors;
 pub(crate) use token::Token;
 
-use ahx_host::ThinkingLevel;
+use ahx_host::{ThinkingLevel, view::Role};
 use ratatui::style::{Color, Modifier, Style};
 use serde_json::{Map, Value};
 use std::{fs, path::Path};
@@ -127,6 +127,20 @@ impl Theme {
 
     pub(crate) fn bg(&self, token: Token) -> Style {
         Style::new().bg(self.color(token))
+    }
+
+    /// 插件给的文字，按它的作用上色。
+    pub(crate) fn role(&self, role: Role) -> Style {
+        self.fg(match role {
+            Role::Plain => Token::Text,
+            Role::Title => return self.bold(Token::ToolTitle),
+            Role::Accent => Token::Accent,
+            Role::Muted => Token::Muted,
+            Role::Dim => Token::Dim,
+            Role::Output => Token::ToolOutput,
+            Role::Success => Token::Success,
+            Role::Error => Token::Error,
+        })
     }
 }
 
