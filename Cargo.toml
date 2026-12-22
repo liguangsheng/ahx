@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/ahx-core",
+    "crates/ahx-diff",
     "crates/ahx-openai",
     "crates/ahx-anthropic",
     "crates/ahx-google",
@@ -18,6 +19,7 @@ rust-version = "1.88"
 
 [workspace.dependencies]
 ahx-core = { path = "crates/ahx-core" }
+ahx-diff = { path = "crates/ahx-diff" }
 ahx-openai = { path = "crates/ahx-openai" }
 ahx-anthropic = { path = "crates/ahx-anthropic" }
 ahx-google = { path = "crates/ahx-google" }

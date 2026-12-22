@@ -1,6 +1,5 @@
 mod driver;
 mod edit_diff;
-mod jsdiff;
 mod search;
 mod tools;
 mod truncate;

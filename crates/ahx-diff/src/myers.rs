@@ -1,12 +1,10 @@
-//! jsdiff 8.0.4 的行级 diff，照 Pi 1.9.0 依赖的 `diff` 包逐条移植。
-//! 只保留 edit 用到的 diffLines：对齐方式决定输出的每一行，例如重复行先删还是先加，
-//! 所以不换成别的 LCS 实现。
+//! 编辑路径的选择，照 jsdiff 的 `diff/base.js`。
 
 use std::{collections::HashMap, rc::Rc};
 
-/// diffLines 的一段：连续的新增、删除或相同行。value 含行尾换行，例如 "a\nb\n"。
-pub(crate) struct Change {
-    pub(crate) value: String,
+/// 连续若干个新增、删除或相同的单元。
+pub(crate) struct Run {
+    pub(crate) count: usize,
     pub(crate) added: bool,
     pub(crate) removed: bool,
 }
@@ -38,46 +36,29 @@ struct PathState {
     last: Option<Rc<Component>>,
 }
 
-/// 按行比较两段文本，同 `Diff.diffLines(old, new)`。
-pub(crate) fn diff_lines(old: &str, new: &str) -> Vec<Change> {
-    let old_tokens = tokenize(old);
-    let new_tokens = tokenize(new);
-    let last = myers(&old_tokens, &new_tokens);
-    build_values(last, &new_tokens, &old_tokens)
+/// 比较两串单元；`same` 决定两个单元是否算相同。
+pub(crate) fn runs<T>(old: &[T], new: &[T], same: impl Fn(&T, &T) -> bool) -> Vec<Run> {
+    let mut runs = Vec::new();
+    let mut next = shortest_path(old, new, &same);
+    while let Some(component) = next {
+        next = component.previous.clone();
+        runs.push(Run {
+            count: component.count,
+            added: component.added,
+            removed: component.removed,
+        });
+    }
+    runs.reverse();
+    runs
 }
 
-/// 按 `\n` 或 `\r\n` 切行，分隔符留在行尾；末尾的空串丢弃。例如 "a\nb" → ["a\n", "b"]。
-fn tokenize(value: &str) -> Vec<&str> {
-    let bytes = value.as_bytes();
-    let mut tokens = Vec::new();
-    let (mut start, mut index) = (0, 0);
-    while index < bytes.len() {
-        let separator = match bytes[index] {
-            b'\n' => 1,
-            b'\r' if bytes.get(index + 1) == Some(&b'\n') => 2,
-            _ => 0,
-        };
-        if separator == 0 {
-            index += 1;
-            continue;
-        }
-        index += separator;
-        tokens.push(&value[start..index]);
-        start = index;
-    }
-    if start < value.len() {
-        tokens.push(&value[start..]);
-    }
-    tokens
-}
-
-fn myers(old: &[&str], new: &[&str]) -> Option<Rc<Component>> {
+fn shortest_path<T>(old: &[T], new: &[T], same: &impl Fn(&T, &T) -> bool) -> Option<Rc<Component>> {
     let (old_len, new_len) = (old.len() as isize, new.len() as isize);
     let mut seed = PathState {
         old_pos: -1,
         last: None,
     };
-    let new_pos = extract_common(&mut seed, new, old, 0);
+    let new_pos = extract_common(&mut seed, new, old, 0, same);
     if seed.old_pos + 1 >= old_len && new_pos + 1 >= new_len {
         return seed.last;
     }
@@ -114,7 +95,7 @@ fn myers(old: &[&str], new: &[&str]) -> Option<Rc<Component>> {
                 (Some(remove), _) => add_to_path(remove, false, true, 1),
                 (None, None) => unreachable!("one path can extend"),
             };
-            let new_pos = extract_common(&mut base_path, new, old, diagonal);
+            let new_pos = extract_common(&mut base_path, new, old, diagonal, same);
             if base_path.old_pos + 1 >= old_len && new_pos + 1 >= new_len {
                 return base_path.last;
             }
@@ -153,14 +134,20 @@ fn add_to_path(path: &PathState, added: bool, removed: bool, old_pos_inc: isize)
     }
 }
 
-fn extract_common(path: &mut PathState, new: &[&str], old: &[&str], diagonal: isize) -> isize {
+fn extract_common<T>(
+    path: &mut PathState,
+    new: &[T],
+    old: &[T],
+    diagonal: isize,
+    same: &impl Fn(&T, &T) -> bool,
+) -> isize {
     let (new_len, old_len) = (new.len() as isize, old.len() as isize);
     let mut old_pos = path.old_pos;
     let mut new_pos = old_pos - diagonal;
     let mut common = 0;
     while new_pos + 1 < new_len
         && old_pos + 1 < old_len
-        && old[(old_pos + 1) as usize] == new[(new_pos + 1) as usize]
+        && same(&old[(old_pos + 1) as usize], &new[(new_pos + 1) as usize])
     {
         new_pos += 1;
         old_pos += 1;
@@ -176,38 +163,4 @@ fn extract_common(path: &mut PathState, new: &[&str], old: &[&str], diagonal: is
     }
     path.old_pos = old_pos;
     new_pos
-}
-
-fn build_values(last: Option<Rc<Component>>, new: &[&str], old: &[&str]) -> Vec<Change> {
-    let mut components = Vec::new();
-    let mut next = last;
-    while let Some(component) = next {
-        next = component.previous.clone();
-        components.push(component);
-    }
-    components.reverse();
-
-    let (mut new_pos, mut old_pos) = (0, 0);
-    let mut changes = Vec::with_capacity(components.len());
-    for component in &components {
-        let value = if component.removed {
-            let value = old[old_pos..old_pos + component.count].concat();
-            old_pos += component.count;
-            value
-        } else {
-            // 相同的行取新文本一侧，同 jsdiff。
-            let value = new[new_pos..new_pos + component.count].concat();
-            new_pos += component.count;
-            if !component.added {
-                old_pos += component.count;
-            }
-            value
-        };
-        changes.push(Change {
-            value,
-            added: component.added,
-            removed: component.removed,
-        });
-    }
-    changes
 }

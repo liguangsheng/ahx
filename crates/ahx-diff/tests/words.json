@@ -1,0 +1,210 @@
+[
+ {
+  "before": "foo bar baz",
+  "after": "foo baz",
+  "changes": [
+   "=foo ",
+   "-bar ",
+   "=baz"
+  ]
+ },
+ {
+  "before": "foo bar baz",
+  "after": "foo qux baz",
+  "changes": [
+   "=foo ",
+   "-bar",
+   "+qux",
+   "= baz"
+  ]
+ },
+ {
+  "before": "foo baz",
+  "after": "foo bar baz",
+  "changes": [
+   "=foo ",
+   "+bar ",
+   "=baz"
+  ]
+ },
+ {
+  "before": "let x = 1;",
+  "after": "let y = 2;",
+  "changes": [
+   "=let ",
+   "-x",
+   "+y",
+   "= = ",
+   "-1",
+   "+2",
+   "=;"
+  ]
+ },
+ {
+  "before": "\"retries\" => retries = value.trim().parse().unwrap(),",
+  "after": "\"retries\" => retries = value.trim().parse().unwrap_or(0),",
+  "changes": [
+   "=\"retries\" => retries = value.trim().parse().",
+   "-unwrap",
+   "+unwrap_or",
+   "=(",
+   "+0",
+   "=),"
+  ]
+ },
+ {
+  "before": "fn parse(text: &str) -> Config {",
+  "after": "pub fn parse(text: &str) -> Result<Config, Error> {",
+  "changes": [
+   "+pub ",
+   "=fn parse(text: &str) -> ",
+   "+Result<",
+   "=Config",
+   "+, Error> ",
+   "={"
+  ]
+ },
+ {
+  "before": "a  b   c",
+  "after": "a b c d",
+  "changes": [
+   "=a b c ",
+   "+d"
+  ]
+ },
+ {
+  "before": "return value",
+  "after": "return   other value",
+  "changes": [
+   "=return   ",
+   "+other ",
+   "=value"
+  ]
+ },
+ {
+  "before": "读取配置文件",
+  "after": "读取用户配置",
+  "changes": [
+   "=读取",
+   "+用户",
+   "=配置",
+   "-文件"
+  ]
+ },
+ {
+  "before": "第 1 项，共 3 项",
+  "after": "第 2 项，共 4 项",
+  "changes": [
+   "=第 ",
+   "-1",
+   "+2",
+   "= 项，共 ",
+   "-3",
+   "+4",
+   "= 项"
+  ]
+ },
+ {
+  "before": "one two three four",
+  "after": "zero one three four five",
+  "changes": [
+   "+zero ",
+   "=one ",
+   "-two ",
+   "=three four ",
+   "+five"
+  ]
+ },
+ {
+  "before": "x",
+  "after": "y",
+  "changes": [
+   "-x",
+   "+y"
+  ]
+ },
+ {
+  "before": "foo(bar, baz)",
+  "after": "foo(baz)",
+  "changes": [
+   "=foo(",
+   "-bar, ",
+   "=baz)"
+  ]
+ },
+ {
+  "before": "last word",
+  "after": "last",
+  "changes": [
+   "=last",
+   "- word"
+  ]
+ },
+ {
+  "before": "first word",
+  "after": "word",
+  "changes": [
+   "-first ",
+   "=word"
+  ]
+ },
+ {
+  "before": "same text",
+  "after": "same text",
+  "changes": [
+   "=same text"
+  ]
+ },
+ {
+  "before": "a.b.c.d",
+  "after": "a.x.c.y",
+  "changes": [
+   "=a.",
+   "-b",
+   "+x",
+   "=.c.",
+   "-d",
+   "+y"
+  ]
+ },
+ {
+  "before": "héllo wörld",
+  "after": "héllo world",
+  "changes": [
+   "=héllo ",
+   "-wörld",
+   "+world"
+  ]
+ },
+ {
+  "before": "if (a && b) {",
+  "after": "if (a || b) {",
+  "changes": [
+   "=if (a ",
+   "-&&",
+   "+||",
+   "= b) {"
+  ]
+ },
+ {
+  "before": "",
+  "after": "added words",
+  "changes": [
+   "+added words"
+  ]
+ },
+ {
+  "before": "removed words",
+  "after": "",
+  "changes": [
+   "-removed words"
+  ]
+ },
+ {
+  "before": "tab\tsep value",
+  "after": "tab sep\tvalue",
+  "changes": [
+   "=tab sep\tvalue"
+  ]
+ }
+]

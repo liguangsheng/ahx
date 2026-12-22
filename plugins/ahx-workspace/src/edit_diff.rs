@@ -1,7 +1,7 @@
 //! edit 的匹配、换行恢复与 diff 生成，照 Pi 1.9.0 的 `dist/core/tools/edit-diff.js`。
 //! 所有偏移都是字节偏移：只搜索 ASCII 换行，切片边界因此总是字符边界。
 
-use crate::jsdiff::{Change, diff_lines};
+use ahx_diff::{Change, diff_lines};
 use serde_json::{Value, json};
 use std::io::{self, Error, ErrorKind};
 

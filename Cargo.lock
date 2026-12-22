@@ -65,6 +65,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahx-diff"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "ahx-google"
 version = "0.1.0"
 dependencies = [
@@ -145,6 +152,7 @@ name = "ahx-workspace"
 version = "0.1.0"
 dependencies = [
  "ahx-core",
+ "ahx-diff",
  "dirs",
  "globset",
  "icu_normalizer",
