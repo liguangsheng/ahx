@@ -434,7 +434,9 @@ pub(crate) fn entry_text(entry: &Entry) -> String {
         },
         EntryPayload::Compaction(compaction) => compaction.summary.clone(),
         EntryPayload::CompactionFailure { error_message, .. } => error_message.clone(),
-        EntryPayload::ModelChange { provider, model_id } => format!("{provider}/{model_id}"),
+        EntryPayload::ModelChange {
+            provider, model_id, ..
+        } => format!("{provider}/{model_id}"),
         EntryPayload::ThinkingLevelChange { level } => level.to_string(),
         EntryPayload::SessionInfo { name } => name.clone().unwrap_or_default(),
         EntryPayload::ContextOmission { target_id } => target_id.clone(),

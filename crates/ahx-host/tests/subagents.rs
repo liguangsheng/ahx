@@ -198,11 +198,11 @@ async fn follows_the_model_and_thinking_level_in_use() {
     host.agent.set_thinking_level(ThinkingLevel::High);
     turn(&mut host, "go").await;
 
-    let plain = host.catalog.position("p", "plain-1").unwrap();
+    let plain = host.catalog.exact("p/plain-1").unwrap();
     let switch = host.catalog.connect(plain).unwrap();
     host.agent
         .set_model(switch.model, switch.temperature, switch.max_tool_rounds);
-    host.agent.record_model_change("p", "plain-1");
+    host.catalog.entries()[plain].record(&mut host.agent);
     turn(&mut host, "go").await;
 
     let bodies = rig.delegated();
@@ -466,11 +466,11 @@ async fn a_follow_up_continues_with_everything_it_knows() {
     let mut host = rig.open(rig.options()).await;
     turn(&mut host, "go").await;
     // 主会话换了模型，它不跟着换。
-    let plain = host.catalog.position("p", "plain-1").unwrap();
+    let plain = host.catalog.exact("p/plain-1").unwrap();
     let switch = host.catalog.connect(plain).unwrap();
     host.agent
         .set_model(switch.model, switch.temperature, switch.max_tool_rounds);
-    host.agent.record_model_change("p", "plain-1");
+    host.catalog.entries()[plain].record(&mut host.agent);
     turn(&mut host, "ask").await;
 
     let [first, second] = rig.delegated().try_into().unwrap();

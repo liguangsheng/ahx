@@ -5,7 +5,7 @@ mod watch;
 pub use watch::{Moment, Watch};
 
 use crate::{
-    LoadedSession, ReplyUsage, SessionLog,
+    LoadedSession, ReplyUsage, SavedModel, SessionLog,
     config::Config,
     models::{self, Catalog, ConnectedModel},
     prompt::{self, Prompt},
@@ -232,10 +232,9 @@ impl Office {
         })
     }
 
-    /// 会话里记着的模型在目录里的位置；`model` 是 provider 和模型 ID。
-    fn recorded(&self, model: Option<(String, String)>) -> Option<usize> {
-        let (provider, model) = model?;
-        self.kit.catalog.position(&provider, &model)
+    /// 会话里记着的模型在目录里的位置。
+    fn recorded(&self, model: Option<SavedModel>) -> Option<usize> {
+        self.kit.catalog.locate(&model?)
     }
 
     fn named(&self, name: &str) -> anyhow::Result<usize> {
@@ -316,13 +315,16 @@ impl Office {
         let (prompt, role) = (&self.kit.prompt, &order.instructions);
         let template = prompt::render_subagent(prompt, &registry, &self.kit.workspace, role);
         let config = self.agent_config(&seat, template.render(Some(&seat.model)));
-        let identity = [seat.model.provider(), seat.model.model_id()];
-        let [provider, model] = identity.map(|text| text.unwrap_or_default().to_owned());
-
         let mut agent = Agent::new(seat.model, registry, config);
         agent.set_log(log.clone());
         agent.start_new_session(session_id);
-        agent.record_model_change(&provider, &model);
+        match index {
+            Some(index) => self.kit.catalog.entries()[index].record(&mut agent),
+            None => {
+                let config = &self.kit.config;
+                agent.record_model_change(&config.provider, &config.model, None);
+            }
+        }
         agent.record_thinking_level();
         let live = Live::new(log.clone(), log.last());
         self.stage(id, live.announce(&order.task));

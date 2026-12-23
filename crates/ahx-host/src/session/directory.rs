@@ -11,7 +11,7 @@ use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, value::RawValue};
 use std::{
     collections::{HashMap, HashSet},
-    io,
+    fmt, io,
 };
 
 /// 一条回复的用量；各条回复用的模型可能不同，费用要分开算。
@@ -32,20 +32,36 @@ impl From<&AssistantMessage> for ReplyUsage {
     }
 }
 
+/// 会话里记着的模型。provider 和 ID 总有；后两项用来分清同一个 ID 的几种配法。
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SavedModel {
+    pub provider: String,
+    pub id: String,
+    /// 在设置里的名字；和 ID 相同时，以及早先的会话里没有。
+    pub alias: Option<String>,
+    /// 最后一条回复走的协议；换成它之后还没有回复时没有。
+    pub api: Option<String>,
+}
+
+impl fmt::Display for SavedModel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.provider, self.id)
+    }
+}
+
 /// 从记录里取出来、准备接着往下的一条分支。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SavedBranch {
     /// 交给 Agent 的部分。
     pub entries: Branch,
-    /// 这条分支最后使用的模型：provider 和模型 ID。
-    pub model: Option<(String, String)>,
+    /// 这条分支最后使用的模型。
+    pub model: Option<SavedModel>,
 }
 
 /// 一条分支的末尾用的模型和思考档位；没有记录时为 None。
 pub(crate) struct Settings {
     pub(crate) thinking_level: Option<ThinkingLevel>,
-    /// provider 和模型 ID。
-    pub(crate) model: Option<(String, String)>,
+    pub(crate) model: Option<SavedModel>,
 }
 
 pub(super) struct Directory {
@@ -78,6 +94,7 @@ enum Kind {
     Model {
         provider: String,
         id: String,
+        alias: Option<String>,
     },
     Other,
     /// 不认识的，例如由更新的版本写入。跳过它，但沿着它还能找到更早的条目。
@@ -185,7 +202,7 @@ impl Directory {
         let Settings {
             thinking_level,
             model,
-        } = settings(&path);
+        } = self.settings(&path)?;
         Ok(SavedBranch {
             entries: Branch {
                 context: entries,
@@ -198,7 +215,7 @@ impl Directory {
 
     /// 最后写入的条目那里用的是什么模型、哪个思考档位。
     pub(super) fn current_settings(&self) -> anyhow::Result<Settings> {
-        Ok(settings(&self.path(self.last())?))
+        Ok(self.settings(&self.path(self.last())?)?)
     }
 
     /// 把到 `leaf` 为止的一条分支抄进 `target`，重新首尾相接。
@@ -241,32 +258,63 @@ impl Directory {
         Ok(path)
     }
 
+    /// 走到 `path` 末尾时用的是什么模型、哪个思考档位。
+    fn settings(&self, path: &[&Item]) -> io::Result<Settings> {
+        let mut thinking_level = None;
+        let (mut provider, mut id, mut alias, mut last_reply) = (None, None, None, None);
+        for item in path {
+            match &item.kind {
+                Kind::Thinking(level) => thinking_level = Some(*level),
+                Kind::Model {
+                    provider: name,
+                    id: model,
+                    alias: named,
+                } => {
+                    (provider, id) = (Some(name), Some(model));
+                    alias = named.as_ref();
+                    last_reply = None;
+                }
+                Kind::Reply(reply) => {
+                    let used = (reply.provider.as_ref(), reply.model.as_ref());
+                    let used = (used.0.or(provider), used.1.or(id));
+                    // 换了模型却没有记切换，例如续接时用 --model 指定了别的。
+                    if used != (provider, id) {
+                        alias = None;
+                    }
+                    (provider, id) = used;
+                    last_reply = Some(item);
+                }
+                _ => {}
+            }
+        }
+        let Some((provider, id)) = provider.zip(id) else {
+            return Ok(Settings {
+                thinking_level,
+                model: None,
+            });
+        };
+
+        // 协议不在目录里，只有这一处要用，从记录里读。
+        let reply = last_reply.map(|item| self.load(item)).transpose()?;
+        let api = reply.flatten().and_then(|entry| match entry.payload {
+            EntryPayload::Message(Message::Assistant(reply)) => reply.api,
+            _ => None,
+        });
+        Ok(Settings {
+            thinking_level,
+            model: Some(SavedModel {
+                provider: provider.clone(),
+                id: id.clone(),
+                alias: alias.cloned(),
+                api,
+            }),
+        })
+    }
+
     fn load(&self, item: &Item) -> io::Result<Option<Entry>> {
         let line = self.log.state().read(item.place)?;
         let raw = serde_json::from_slice::<Value>(&line).ok();
         Ok(raw.as_ref().and_then(parse_entry))
-    }
-}
-
-fn settings(path: &[&Item]) -> Settings {
-    let (mut thinking_level, mut provider, mut model) = (None, None, None);
-    for item in path {
-        match &item.kind {
-            Kind::Thinking(level) => thinking_level = Some(*level),
-            Kind::Model { provider: name, id } => {
-                provider = Some(name);
-                model = Some(id);
-            }
-            Kind::Reply(reply) => {
-                provider = reply.provider.as_ref().or(provider);
-                model = reply.model.as_ref().or(model);
-            }
-            _ => {}
-        }
-    }
-    Settings {
-        thinking_level,
-        model: provider.cloned().zip(model.cloned()),
     }
 }
 
@@ -287,9 +335,14 @@ impl Kind {
                 first_kept: compaction.first_kept_entry_id,
             },
             EntryPayload::ThinkingLevelChange { level } => Self::Thinking(level),
-            EntryPayload::ModelChange { provider, model_id } => Self::Model {
+            EntryPayload::ModelChange {
+                provider,
+                model_id,
+                alias,
+            } => Self::Model {
                 provider,
                 id: model_id,
+                alias,
             },
             _ => Self::Other,
         }

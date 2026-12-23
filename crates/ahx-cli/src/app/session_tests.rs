@@ -117,7 +117,7 @@ async fn settings_changes_are_not_part_of_the_conversation() {
     let entries = {
         let mut agent = app.agent.lock().await;
         agent.begin_session();
-        agent.record_model_change("compat", "model");
+        agent.record_model_change("compat", "model", None);
         agent.record_message(user("hello"));
         agent.record_thinking_level();
         agent.entries().to_vec()

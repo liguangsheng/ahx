@@ -4,43 +4,42 @@
 //! 例如 `{"lastModel": {"provider": "gateway", "model": "coder"}}`。
 
 use crate::{
-    config::{Overrides, Settings},
+    config::{Overrides, Reference, Settings},
     json_file,
-    models::{self, Entry},
+    models::{self, Catalog, Entry, Tuning},
+    session::SavedModel,
 };
-use anyhow::{Result, bail};
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::{
-    fmt,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 #[derive(Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 struct State {
-    last_model: Option<Reference>,
+    last_model: Option<Saved>,
 }
 
-/// 模型在 settings 里的位置：所在的 provider 和别名。旧格式顶层 `models` 里的模型没有 provider。
 #[derive(Deserialize, Serialize)]
-pub(crate) struct Reference {
+struct Saved {
+    #[serde(flatten)]
+    reference: Reference,
+    /// 模型 ID，和别名不同才写。
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) provider: Option<String>,
-    pub(crate) model: String,
+    id: Option<String>,
 }
 
-impl Reference {
-    pub(crate) fn is(&self, entry: &Entry) -> bool {
-        entry.reference() == (self.provider.as_deref(), self.model.as_str())
-    }
-}
-
-impl fmt::Display for Reference {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(provider) = &self.provider {
-            write!(f, "{provider}/")?;
-        }
-        f.write_str(&self.model)
+impl Saved {
+    /// 原来的地方没有它了，例如 provider 改过名、并进了别的：按模型 ID 找现在的位置。
+    fn moved(&self, settings: &Settings) -> Option<Reference> {
+        let Reference { provider, model } = &self.reference;
+        let catalog = Catalog::new(settings.clone(), Tuning::default());
+        let index = catalog.locate(&SavedModel {
+            provider: provider.clone().unwrap_or_default(),
+            id: self.id.as_ref().unwrap_or(model).clone(),
+            alias: Some(model.clone()),
+            api: None,
+        })?;
+        Some(catalog.entries()[index].reference.clone())
     }
 }
 
@@ -57,10 +56,9 @@ impl LastModel {
 
     /// 用户切换模型后调用。
     pub fn save(&self, entry: &Entry) -> Result<()> {
-        let (provider, model) = entry.reference();
-        let last_model = Some(Reference {
-            provider: provider.map(str::to_owned),
-            model: model.to_owned(),
+        let last_model = Some(Saved {
+            reference: entry.reference.clone(),
+            id: (entry.model != entry.reference.model).then(|| entry.model.clone()),
         });
         json_file::write(&self.path, &State { last_model })
     }
@@ -73,16 +71,19 @@ impl LastModel {
             return Ok(None);
         };
 
-        if !settings.has_model(saved.provider.as_deref(), &saved.model) {
-            bail!("{saved} 已不在配置里");
-        }
+        let reference = if settings.has_model(&saved.reference) {
+            saved.reference
+        } else {
+            let moved = saved.moved(settings);
+            moved.with_context(|| format!("{} 已不在配置里", saved.reference))?
+        };
         let config = settings.resolve(Overrides {
-            provider: saved.provider.clone(),
-            model: Some(saved.model.clone()),
+            provider: reference.provider.clone(),
+            model: Some(reference.model.clone()),
             ..Overrides::default()
         })?;
         models::connect(&config)?;
-        Ok(Some(saved))
+        Ok(Some(reference))
     }
 }
 
@@ -129,10 +130,49 @@ mod tests {
         for entry in entries {
             last_model.save(entry).unwrap();
             let saved = last_model.load(&settings(MODELS)).unwrap().unwrap();
-            let matches: Vec<_> = entries.iter().filter(|entry| saved.is(entry)).collect();
+            let matches = entries.iter().filter(|entry| entry.reference == saved);
+            let matches: Vec<_> = matches.collect();
             assert_eq!(matches.len(), 1, "{saved}");
             assert_eq!(matches[0].alias, entry.alias);
         }
+    }
+
+    #[test]
+    fn a_model_is_found_by_id_after_its_provider_is_renamed() {
+        const RENAMED: &str = r#"{
+            "providers": {
+                "merged": {
+                    "baseUrl": "http://merged.invalid/v1",
+                    "models": {
+                        "alone": {"model": "other-id"},
+                        "careful": {"model": "shared-id"},
+                        "coder": {"model": "shared-id"},
+                        "legacy-id": {}
+                    }
+                }
+            }
+        }"#;
+        let home = tempdir().unwrap();
+        let last_model = LastModel::new(home.path());
+        let now = || {
+            let found = last_model.load(&settings(RENAMED)).unwrap();
+            found.unwrap().to_string()
+        };
+        let catalog = catalog();
+        for (alias, expected) in [
+            ("first/coder", "merged/coder"),
+            ("careful", "merged/careful"),
+            ("legacy", "merged/legacy-id"),
+        ] {
+            let index = catalog.exact(alias).unwrap();
+            last_model.save(&catalog.entries()[index]).unwrap();
+            assert_eq!(now(), expected);
+        }
+
+        // 早先没有记模型 ID，别名就是 ID 时也认得出来。
+        let old = r#"{"lastModel": {"provider": "gone", "model": "other-id"}}"#;
+        fs::write(home.path().join("state.json"), old).unwrap();
+        assert_eq!(now(), "merged/alone");
     }
 
     #[test]

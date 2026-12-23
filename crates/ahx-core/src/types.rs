@@ -156,6 +156,8 @@ pub enum EntryPayload {
     ModelChange {
         provider: String,
         model_id: String,
+        /// 在设置里的名字，和模型 ID 不同才有；同一个 ID 配了几种参数时靠它分清。
+        alias: Option<String>,
     },
     ThinkingLevelChange {
         level: ThinkingLevel,

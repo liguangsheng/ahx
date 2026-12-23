@@ -13,6 +13,7 @@
 
 ## 模型
 
+- 同一个模型 ID 可以有几种配法：协议、是否流式、参数都写在模型上。所以不要拿 provider 加 ID 去认：手上是 `Config` 用 `Catalog::of`，会话里记着的用 `Catalog::locate`，要记进会话用 `ModelEntry::record`。
 - 适配器的回复有流式和整条 JSON 两种，读出来的 `AssistantMessage` 要完全一样。支持新的内容块或用量字段时两边都加，四个适配器都有对照测试 `a_whole_reply_reads_the_same_as_a_streamed_one`。
 
 ## 子代理

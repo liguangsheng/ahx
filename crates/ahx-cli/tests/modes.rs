@@ -1881,3 +1881,46 @@ fn an_unusable_last_model_is_reported_unless_the_session_has_its_own() {
         assert!(stderr.contains(reason), "{stderr}");
     }
 }
+
+/// 例如把 `gateway` 改名，或者把几个 provider 并成一个。
+#[test]
+fn sessions_and_the_last_model_are_found_after_the_provider_is_renamed() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let write = |name: &str, value: &Value| {
+        fs::write(home.path().join(name), value.to_string()).unwrap();
+    };
+    let start = |args: &[&str]| started_model(&server, home.path(), workspace.path(), args);
+    write("settings.json", &gateway_settings(&server));
+    assert_eq!(start(&["--model", "other"]).0, "other-id");
+
+    let mut settings = gateway_settings(&server);
+    let gateway = settings["providers"]["gateway"].take();
+    settings["providers"] = json!({ "merged": gateway });
+    write("settings.json", &settings);
+    assert_eq!(
+        start(&["--continue"]),
+        (
+            json!("other-id"),
+            "Warning: 会话使用的模型 gateway/other-id 不在配置里，改用 merged/other-id\n".into()
+        )
+    );
+    // 新的回复记着新的名字，不再提示。
+    assert_eq!(start(&["--continue"]), (json!("other-id"), String::new()));
+
+    let last = json!({"provider": "gateway", "model": "coder", "id": "coder-id"});
+    write("state.json", &json!({ "lastModel": last }));
+    assert_eq!(start(&["--no-session"]), (json!("coder-id"), String::new()));
+
+    // 哪里都没有了，用现在的默认模型。
+    let models = settings["providers"]["merged"]["models"].as_object_mut();
+    models.unwrap().remove("other");
+    write("settings.json", &settings);
+    assert_eq!(
+        start(&["--continue"]),
+        (
+            json!("coder-id"),
+            "Warning: 会话使用的模型 merged/other-id 不在配置里，改用 merged/coder-id\n".into()
+        )
+    );
+}

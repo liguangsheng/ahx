@@ -12,8 +12,8 @@ mod session;
 mod skills;
 mod subagents;
 pub use session::{
-    CANCELLED, DONE, FAILED, LoadedSession, ReplyUsage, STOPPED, SavedBranch, SessionLog,
-    SessionStore, SessionSummary, local_timestamp, record_ending,
+    CANCELLED, DONE, FAILED, LoadedSession, ReplyUsage, STOPPED, SavedBranch, SavedModel,
+    SessionLog, SessionStore, SessionSummary, local_timestamp, record_ending,
 };
 mod tools;
 mod trust;
@@ -23,7 +23,7 @@ use ahx_core::{AgentConfig, ToolRegistry};
 use ahx_crew::Crew;
 use ahx_tools::FileTools;
 use anyhow::{Context, Result, bail};
-use config::{Overrides, Settings};
+use config::{Overrides, Reference, Settings};
 use models::{Catalog, Tuning};
 use prompt::Sources;
 use serde_json::Value;
@@ -147,7 +147,7 @@ pub struct PreparedHost {
     /// 用户切换模型后记在这里，下次启动沿用；settings 写了默认模型或用了 --config 时为 None。
     pub last_model: Option<LastModel>,
     /// 上次切换的模型不能用了，附带原因。
-    pub model_warning: Option<String>,
+    pub model_warnings: Vec<String>,
     pub thinking_warning: Option<String>,
     /// 载入的技能名。
     pub skills: Vec<String>,
@@ -191,21 +191,21 @@ pub async fn prepare(
     // 只补 settings 的空缺。用 --config 另指文件时也不用：那份配置里未必有同一个模型。
     let last_model = (options.config_path.is_none() && !settings.has_default_model())
         .then(|| LastModel::new(&home));
-    let mut model_warning = None;
+    let mut model_warnings = Vec::new();
     // 命令行或环境变量指定了模型、地址或密钥时，以它们为准。
     let remembered = last_model
         .as_ref()
         .filter(|_| !options.selects_endpoint())
         .and_then(|last_model| {
             last_model.load(&settings).unwrap_or_else(|error| {
-                model_warning = Some(format!(
+                model_warnings.push(format!(
                     "无法沿用上次的模型：{error:#}；可用 /model 重新选择"
                 ));
                 None
             })
         });
-    let (provider, model) = match &remembered {
-        Some(last) => (last.provider.clone(), Some(last.model.clone())),
+    let (provider, model) = match remembered {
+        Some(Reference { provider, model }) => (provider, Some(model)),
         None => (options.provider.clone(), options.model.clone()),
     };
 
@@ -337,10 +337,7 @@ pub async fn prepare(
         thinking_level: options.thinking_level.unwrap_or(config.thinking_level),
     };
     let catalog = Arc::new(Catalog::new(settings, tuning));
-    let mut current_model = match &remembered {
-        Some(last) => catalog.entries().iter().position(|entry| last.is(entry)),
-        None => catalog.position(&config.provider, &config.model),
-    };
+    let mut current_model = catalog.of(&config);
     let mut runtime_thinking = config.thinking_level;
     let mut runtime_temperature = config.temperature;
     let mut runtime_max_tool_rounds = config.max_tool_rounds;
@@ -365,33 +362,38 @@ pub async fn prepare(
         .as_ref()
         .map(|loaded| loaded.branch(&toolset.plugin_tools()))
         .transpose()?;
-    let model = if let Some(saved) = &saved_branch {
-        let saved_position = (options.model.is_none() && options.provider.is_none())
-            .then(|| {
-                let (provider, model) = saved.model.as_ref()?;
-                catalog.position(provider, model)
-            })
-            .flatten();
-        if let Some(index) = saved_position {
+    // 命令行另外指定了模型时，不用会话里记着的。
+    let chosen = options.model.is_some() || options.provider.is_some();
+    let recorded = saved_branch
+        .as_ref()
+        .and_then(|saved| saved.model.as_ref())
+        .filter(|_| !chosen);
+    let located = recorded.and_then(|recorded| catalog.locate(recorded));
+    match (recorded, located) {
+        // 会话自己记着模型，用不到上次切换的，也就不必说那个为什么不能用。
+        (Some(recorded), Some(index)) => {
+            model_warnings = catalog.moved(recorded, index).into_iter().collect();
+        }
+        (Some(recorded), None) => {
+            let (provider, model) = (&config.provider, &config.model);
+            model_warnings.push(format!(
+                "会话使用的模型 {recorded} 不在配置里，改用 {provider}/{model}"
+            ));
+        }
+        (None, _) => {}
+    }
+    let model = match located {
+        Some(index) => {
             let switch = catalog.connect(index)?;
             current_model = Some(index);
-            // 会话自己记着模型，用不到上次切换的。
-            model_warning = None;
             runtime_temperature = switch.temperature;
             runtime_max_tool_rounds = switch.max_tool_rounds;
-            runtime_thinking = options
-                .thinking_level
-                .or(saved.entries.thinking_level)
-                .unwrap_or(runtime_thinking);
             switch.model
-        } else {
-            models::connect(&config)?
         }
-    } else {
-        models::connect(&config)?
+        None => models::connect(&config)?,
     };
     if let Some(saved) = &saved_branch
-        && saved.model.is_none()
+        && (located.is_some() || saved.model.is_none())
     {
         runtime_thinking = options
             .thinking_level
@@ -526,10 +528,9 @@ pub async fn prepare(
             agent.set_log(log.clone());
             agent.begin_session();
             if let Some(index) = current_model {
-                let entry = &catalog.entries()[index];
-                agent.record_model_change(&entry.provider, &entry.model);
+                catalog.entries()[index].record(&mut agent);
             } else {
-                agent.record_model_change(&config.provider, &config.model);
+                agent.record_model_change(&config.provider, &config.model, None);
             }
             agent.record_thinking_level();
             (agent, header, log)
@@ -575,7 +576,7 @@ pub async fn prepare(
         catalog,
         current_model,
         last_model,
-        model_warning,
+        model_warnings,
         thinking_warning,
         skills: loaded_skills
             .skills

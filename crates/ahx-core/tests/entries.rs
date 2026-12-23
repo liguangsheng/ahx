@@ -170,7 +170,7 @@ async fn entries_form_a_linear_chain_with_ids_and_timestamps() {
 async fn model_and_thinking_entries_are_not_projected() {
     let mut agent = agent(Vec::new());
     agent.set_thinking_level(ThinkingLevel::High);
-    agent.record_model_change("mock", "model-2");
+    agent.record_model_change("mock", "model-2", None);
     agent.record_message(Message::User(UserMessage {
         content: "hello".into(),
     }));

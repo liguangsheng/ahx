@@ -117,6 +117,7 @@ fn cases() -> Vec<(&'static str, Vec<EntryPayload>, u64)> {
                 EntryPayload::ModelChange {
                     provider: "fixture".into(),
                     model_id: "fixture".into(),
+                    alias: None,
                 },
                 assistant(vec![call("read", json!({"path":"a"}))]),
                 tool(&"z".repeat(400)),

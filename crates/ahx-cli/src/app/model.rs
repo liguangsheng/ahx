@@ -144,8 +144,7 @@ impl App {
             return false;
         }
         let entry = &self.catalog.entries()[index];
-        let (target, provider) = (entry.name.clone(), entry.provider.clone());
-        let model_id = entry.model.clone();
+        let target = entry.name.clone();
         let switch = match self.catalog.connect(index) {
             Ok(switch) => switch,
             Err(error) => {
@@ -161,7 +160,7 @@ impl App {
         {
             let mut agent = self.agent.lock().await;
             agent.set_model(switch.model, switch.temperature, switch.max_tool_rounds);
-            agent.record_model_change(&provider, &model_id);
+            self.catalog.entries()[index].record(&mut agent);
             self.main.context_usage.context_window = agent.context_usage().context_window;
         }
         self.main.model = switch.name.clone();

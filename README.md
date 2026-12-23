@@ -144,7 +144,7 @@ ahx --model hosted-reasoner --thinking high
 ahx --api-key-env PROJECT_LLM_KEY
 ```
 
-provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示名，`api` 是协议类型，`baseUrl` 与 Pi 使用相同名称，模型的 `id` 对应 `model`；模型放在所属 provider 的 `models` 对象中，`api` 和 `baseUrl` 既可以写在 provider 上，也可以写在单个模型上。`defaultModel` 指默认 provider 下的模型别名。`contextWindow`、价格与 thinking 配置见下文。密钥使用 `apiKeyEnv` 引用环境变量：Pi 里写成 `"$NAME"` 的 `apiKey` 对应 `apiKeyEnv: "NAME"`，不要把明文密钥抄进配置文件。旧配置中顶层 `models` 仍可读取，但建议迁移到 `providers.<provider>.models`；旧模型的 `provider` 字段迁移时不再需要。
+provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示名，`api` 是协议类型，`baseUrl` 与 Pi 使用相同名称，模型的 `id` 对应 `model`；模型放在所属 provider 的 `models` 对象中，`api`、`baseUrl` 和 `stream` 既可以写在 provider 上，也可以写在单个模型上，模型优先。`defaultModel` 指默认 provider 下的模型别名。`contextWindow`、价格与 thinking 配置见下文。密钥使用 `apiKeyEnv` 引用环境变量：Pi 里写成 `"$NAME"` 的 `apiKey` 对应 `apiKeyEnv: "NAME"`，不要把明文密钥抄进配置文件。旧配置中顶层 `models` 仍可读取，但建议迁移到 `providers.<provider>.models`；旧模型的 `provider` 字段迁移时不再需要。
 
 同一个别名出现在多个 provider 时，选择器用 `provider/别名` 区分；同一个模型 ID 出现在多个 provider 时，也可直接用 `provider/模型ID` 查找。`api` 决定使用的 adapter；目前支持 `openai-completions`、`anthropic-messages`、`openai-responses` 和 `google-generative-ai`。未支持的协议会在启动前报错，不会把请求发到错误端点；`/model` 中暂未支持的模型会标为不可用。
 
@@ -157,9 +157,24 @@ provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示
 | `openai-responses` | `https://api.openai.com/v1` | `Authorization: Bearer` |
 | `google-generative-ai` | `https://generativelanguage.googleapis.com/v1beta` | `x-goog-api-key` |
 
-兼容端点可以在 provider 或单个 model 上覆盖 `baseUrl`。
+兼容端点可以在 provider 或单个 model 上覆盖 `baseUrl`。一个网关在同一个地址上支持几种协议时，放进同一个 provider，模型各自写 `api`；地址不同就分成几个 provider。例如：
 
-`stream` 可以写在 provider 或模型上，模型优先，默认是 `true`。写成 `false` 时整条回复生成完才一次给出，用于流式有问题的上游；这时 `timeoutSeconds` 是等一条回复最长多久，思考久、输出长的模型要调大。Pi 没有这个设置。
+```json
+"gateway": {
+  "baseUrl": "https://gateway.example.com/v1",
+  "apiKeyEnv": "GATEWAY_API_KEY",
+  "models": {
+    "gpt": { "model": "vendor/gpt", "api": "openai-responses" },
+    "gpt-chat": { "model": "vendor/gpt", "api": "openai-completions", "stream": false },
+    "claude": { "model": "vendor/claude", "api": "anthropic-messages" }
+  }
+}
+```
+
+- `anthropic-messages` 的地址带不带 `/v1` 都可以，所以能和 OpenAI 的两种协议共用一个。`google-generative-ai` 的地址不带版本时用 `/v1beta`。
+- 同一个模型 ID 可以有几种配法，例如上面的 `gpt` 和 `gpt-chat`。选择器和补全用别名区分它们，续接会话时换回当时用的那一个。
+
+`stream` 默认是 `true`。写成 `false` 时整条回复生成完才一次给出，用于流式有问题的上游；这时 `timeoutSeconds` 是等一条回复最长多久，思考久、输出长的模型要调大。Pi 没有这个设置。
 
 `openai-responses` 声明工具时写明 `strict: false`。不写的话服务端按严格模式处理，GPT 会把可选的参数也都填上，例如 `read` 每次都带行数上限。Pi 默认不写，这里有意不同。
 
@@ -189,7 +204,7 @@ provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示
 
 上述片段合并到已有配置后，`hosted-coder` 请求中的 `X-Project` 为 `coding`，其他模型继承 provider 的 `my-project`；所有请求都使用顶层的 `User-Agent`。值按原样发送，不展开环境变量。同层大小写不同的重复 Header、非法名称或含换行的值会在加载配置时报错。直接在 `headers` 中提供认证信息时，无需另配 `apiKey` / `apiKeyEnv`：OpenAI 使用 `Authorization`，Anthropic 使用 `x-api-key` 或 `Authorization`，Google 使用 `x-goog-api-key` 或 `Authorization`。
 
-`model` 既可以是 `providers.<provider>.models.<alias>` 中的别名，也可以直接是 provider 接受的模型 ID。`apiKeyEnv` 只保存环境变量名，不保存密钥本身；优先级为模型、provider、顶层。命令行 `--api-key-env` 和 `AHX_API_KEY_ENV` 可覆盖配置；明文 `--api-key` / `AHX_API_KEY` 在 API key 配置中优先级最高。若 `headers` 显式设置了同名认证头，发送时仍以 `headers` 为准。
+`model` 既可以是 `providers.<provider>.models.<alias>` 中的别名，也可以直接是 provider 接受的模型 ID。指明了 provider 时，登记过的模型 ID 用它登记的设置，例如 `--provider hosted --model vendor/coder-model`；同一个 ID 有几种配法时写别名。`apiKeyEnv` 只保存环境变量名，不保存密钥本身；优先级为模型、provider、顶层。命令行 `--api-key-env` 和 `AHX_API_KEY_ENV` 可覆盖配置；明文 `--api-key` / `AHX_API_KEY` 在 API key 配置中优先级最高。若 `headers` 显式设置了同名认证头，发送时仍以 `headers` 为准。
 
 `defaultThinkingLevel` 默认是 `medium`。`--thinking <level>` 为本次运行选择档位，非法值会报错；模型不支持所选档位时，AHX 收敛到最近的受支持档位并提示。交互界面可输入 `/thinking` 打开档位选择，或用 `/thinking high` 直接切换；`Shift+Tab` 在当前模型支持的档位间循环。模型级 `reasoning` 默认 `false`；`thinkingLevelMap` 接受字符串或 `false`（隐藏档位）。未配置的 `off` 到 `high` 使用同名值，`xhigh`、`max` 只有显式映射字符串后才可选。provider 和模型都可设 `compat`，模型级覆盖 provider 级；目前支持 `thinkingFormat: "openai"`（默认）与 `"zai"`、`supportsReasoningEffort`（默认 `true`）及 `requiresReasoningContentOnAssistantMessages`（默认 `false`）。其他 thinking 格式的模型仍列在 `/model` 中，但标为不可用。
 
@@ -434,14 +449,14 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 
 - `/model`：打开选择器。当前模型（✓）和 `defaultModel`（标 `default`）排在最前；协议尚无 adapter 的颜色暗一些，排在最后，选中时显示原因。
 - 输入 `/model ` 后的词时，输入框下方实时列出模糊匹配的模型（最多 5 行）。`↑↓` 选择，`Tab` 或 `Enter` 把 `provider/模型ID` 补进输入框，再按 `Enter` 切换；`Esc` 关闭菜单，`Tab` 重新打开。输入 `/` 时同样列出命令，`Enter` 补全并执行。这套按键与 Pi 一致。
-- 不补全、直接提交 `/model <词>`：精确命中别名、`provider/模型ID` 或唯一的模型 ID 时直接切换；否则以该词为筛选词打开选择器。
+- 不补全、直接提交 `/model <词>`：精确命中别名、`provider/别名`、`provider/模型ID` 或唯一的模型 ID 时直接切换；否则以该词为筛选词打开选择器。
 - `Ctrl-L` 等同 `/model`。`Ctrl-P` / `Shift+Ctrl-P` 按目录顺序在可用模型间切到下一个 / 上一个，到头循环；当前模型不在目录里时从第一个（或最后一个）开始。
 - 筛选是模糊匹配（`nucleo-matcher`）：按空格或 `/` 拆词，每个词的字符都要在 `provider/模型ID`、显示名和别名里依次出现。结果按匹配度排序，不可用的沉底；输入 `default` 的前缀时默认模型置顶。例如 `/model glm 54`、`/model compat/flash`。
 - 选择器里直接输入继续筛选。`↑↓` 或 `Ctrl-P` / `Ctrl-N` 移动，到头循环；`PgUp` / `PgDn` 翻页；`Enter` 切换，`Ctrl-U` 清空，`Esc` 关闭。
 
 切换保留已提交的会话历史，下一轮请求起使用新模型；请求进行中不能切换模型，thinking 档位可以改，下一轮生效。端点只取 `settings.json` 中该模型的配置：`--provider`、`--base-url`、`--api-key`、`--api-key-env` 及对应环境变量只作用于启动模型，避免把密钥发往别的 provider。`--temperature`、`--max-tool-rounds`、`--timeout-seconds` 是会话级调优，切换后仍优先于 settings。不可用的模型只列出，不能切换；配置了 `apiKeyEnv` 而环境变量不存在时，切换后会提示。
 
-`settings.json` 没有写默认模型和 provider（`defaultModel`、`defaultProvider`，或旧键 `model`、`provider`）时，ahx 把每次切换到的模型记在 `~/.ahx/state.json`，下次启动沿用；写了就以配置为准，不读也不写这个文件。用 `--config` 另指配置文件时同样不读不写。启动时命令行或环境变量指定了 provider、模型、base URL 或密钥，就不用这条记录；续接会话仍用会话自己的模型，也不会改变记录。记下的模型不能用了（例如已从配置里删掉）时，启动会说明原因并改用内置默认值。这里与 Pi 不同：Pi 的切换只影响当前会话，在选择器里按 `Ctrl+S` 才存为默认模型；ahx 不改写 `settings.json`。
+`settings.json` 没有写默认模型和 provider（`defaultModel`、`defaultProvider`，或旧键 `model`、`provider`）时，ahx 把每次切换到的模型记在 `~/.ahx/state.json`，下次启动沿用；写了就以配置为准，不读也不写这个文件。用 `--config` 另指配置文件时同样不读不写。启动时命令行或环境变量指定了 provider、模型、base URL 或密钥，就不用这条记录；续接会话仍用会话自己的模型，也不会改变记录。provider 改过名、并进了别的时，按模型 ID 找到它现在的位置。记下的模型不能用了（例如已从配置里删掉）时，启动会说明原因并改用内置默认值。这里与 Pi 不同：Pi 的切换只影响当前会话，在选择器里按 `Ctrl+S` 才存为默认模型；ahx 不改写 `settings.json`。
 
 
 ### 任务计划
@@ -574,6 +589,7 @@ ahx --mode json "检查工具调用" > events.jsonl
 - 不认识的条目（例如由更新的版本写入）会跳过，其前后的历史照常接续。最后一行没写完（例如写到一半断电）时也跳过它，之后的条目另起一行。
 - 内存里只留上下文用得到的条目：最近一次压缩的摘要、它保留的部分和之后的。更早的历史和别的分支只在会话文件里，`/tree`、`/fork`、`/session` 用到时再读，所以会话跑多少天、压缩多少次，占用的内存都差不多。`--no-session` 没有文件可读，全部留在内存里；写文件失败后的条目也留在内存里。这里与 Pi 不同：Pi 把整个会话留在内存里。
 - 打印、JSON、全屏三种模式默认都落盘；`--no-session` 只留在内存，`--session-dir <DIR>` 改存放位置。运行 `ahx -c`（等同 `--continue`）继续当前工作目录最近的会话；全屏交互下 `ahx -r` 打开会话选择器，`--session <PATH|ID>` 指定会话。JSON 模式的首条 `session` 记录与文件 header 是同一个对象。
+- 续接时换回会话最后用的模型。原来的 provider 里没有它了，例如改过名、并进了别的，就按模型 ID 在其余的里找，并提示改用了哪个；这和换模型一样，之前的思考不再发给它，正文和工具结果都在。都没有时用当前的模型，同样提示。别名和模型 ID 不同时，`model_change` 多记一个 `alias`，用来分清同一个 ID 的几种配法，这个字段 Pi 没有。
 - `/compact [指令]` 生成结构化摘要并保留最近上下文；`compaction` 可配置自动压缩的 `enabled`、`reserveTokens`、`keepRecentTokens`。压缩只追加检查点，不删除原始条目。
 - 没有有效回复时，上下文占用会把系统提示词一起估算；有模型用量后以用量为准。
 

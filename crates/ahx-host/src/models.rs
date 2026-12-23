@@ -1,14 +1,15 @@
 //! 模型目录：settings 里的模型别名列成可切换的条目，并负责建立连接。
 
 use crate::{
-    config::{Config, Cost, Overrides, Settings},
+    config::{Config, Cost, Overrides, Reference, Settings},
     fuzzy,
+    session::SavedModel,
 };
 use ahx_agent::ModelChoice;
 use ahx_anthropic::{Anthropic, AnthropicConfig};
 use ahx_core::{
-    AssistantMessage, CompletionRequest, DEFAULT_CONTEXT_WINDOW, DeltaSink, Model, ModelError,
-    TextSink, ThinkingLevel, ThinkingSettings, async_trait,
+    Agent, AssistantMessage, CompletionRequest, DEFAULT_CONTEXT_WINDOW, DeltaSink, Model,
+    ModelError, TextSink, ThinkingLevel, ThinkingSettings, async_trait,
 };
 use ahx_google::{Google, GoogleConfig};
 use ahx_openai::{OpenAiCompatible, OpenAiConfig, OpenAiResponses};
@@ -18,8 +19,8 @@ use std::{cmp::Reverse, time::Duration};
 pub struct Entry {
     /// /model 接受的名称；同名模型会带 provider 前缀。
     pub alias: String,
-    model_ref: String,
-    provider_scope: Option<String>,
+    /// 登记在 settings 的哪里。不用模型 ID 代替：同一个 ID 可以配成参数不同的几个别名。
+    pub(crate) reference: Reference,
     pub name: String,
     pub model: String,
     pub provider: String,
@@ -34,10 +35,11 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// 在 settings 里的位置：所在的 provider 和别名。
-    /// 不用模型 ID：同一个 ID 可以配成参数不同的几个别名。
-    pub(crate) fn reference(&self) -> (Option<&str>, &str) {
-        (self.provider_scope.as_deref(), &self.model_ref)
+    /// 在会话里记下从这里起用的是它。别名和模型 ID 不同时才写，平常的记录同 Pi。
+    pub fn record(&self, agent: &mut Agent) {
+        let alias = &self.reference.model;
+        let alias = (*alias != self.model).then_some(alias.as_str());
+        agent.record_model_change(&self.provider, &self.model, alias);
     }
 }
 
@@ -52,10 +54,10 @@ pub(crate) struct Tuning {
 }
 
 impl Tuning {
-    fn select(self, model_ref: &str, provider: Option<&str>) -> Overrides {
+    fn select(self, reference: &Reference) -> Overrides {
         Overrides {
-            provider: provider.map(str::to_owned),
-            model: Some(model_ref.to_owned()),
+            provider: reference.provider.clone(),
+            model: Some(reference.model.clone()),
             max_tool_rounds: self.max_tool_rounds,
             timeout_seconds: self.timeout_seconds,
             temperature: self.temperature,
@@ -250,36 +252,34 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
 
 impl Catalog {
     pub(crate) fn new(settings: Settings, tuning: Tuning) -> Self {
-        let mut candidates: Vec<(String, String, Option<String>)> = settings
-            .models
-            .keys()
-            .map(|alias| (alias.clone(), alias.clone(), None))
+        let legacy = settings.models.keys().map(|alias| (None, alias));
+        let nested = settings.providers.iter().flat_map(|(provider, settings)| {
+            let aliases = settings.models.keys();
+            aliases.map(move |alias| (Some(provider), alias))
+        });
+        let candidates: Vec<_> = legacy
+            .chain(nested)
+            .map(|(provider, alias)| Reference {
+                provider: provider.cloned(),
+                model: alias.clone(),
+            })
             .collect();
-        for (provider, provider_settings) in &settings.providers {
-            candidates.extend(
-                provider_settings
-                    .models
-                    .keys()
-                    .map(|alias| (alias.clone(), alias.clone(), Some(provider.clone()))),
-            );
-        }
         let mut alias_counts = std::collections::BTreeMap::new();
-        for (_, alias, _) in &candidates {
-            *alias_counts.entry(alias.clone()).or_insert(0usize) += 1;
+        for reference in &candidates {
+            *alias_counts
+                .entry(reference.model.clone())
+                .or_insert(0usize) += 1;
         }
 
         let mut entries: Vec<Entry> = candidates
             .into_iter()
-            .map(|(model_ref, alias, provider_scope)| {
-                let display_alias = if alias_counts[&alias] > 1 {
-                    provider_scope
-                        .as_deref()
-                        .map(|provider| format!("{provider}/{alias}"))
-                        .unwrap_or_else(|| alias.clone())
+            .map(|reference| {
+                let alias = if alias_counts[&reference.model] > 1 {
+                    reference.to_string()
                 } else {
-                    alias
+                    reference.model.clone()
                 };
-                entry(&settings, tuning, &model_ref, display_alias, provider_scope)
+                entry(&settings, tuning, alias, reference)
             })
             .collect();
         // 可用的在前；其余与 Pi 一样按 provider 分组，组内按别名排序。
@@ -291,20 +291,23 @@ impl Catalog {
                 &b.alias,
             ))
         });
-        let default = settings
-            .resolve(Overrides::default())
-            .ok()
-            .and_then(|config| {
-                entries.iter().position(|entry| {
-                    entry.provider == config.provider && entry.model == config.model
-                })
-            });
-        Self {
+        let default = settings.resolve(Overrides::default());
+        let mut catalog = Self {
             settings,
             tuning,
             entries,
-            default,
-        }
+            default: None,
+        };
+        catalog.default = default.ok().and_then(|config| catalog.of(&config));
+        catalog
+    }
+
+    /// 这份配置用的是目录里的哪一个；没有登记过的模型返回 None。
+    pub(crate) fn of(&self, config: &Config) -> Option<usize> {
+        let reference = config.reference.as_ref()?;
+        self.entries
+            .iter()
+            .position(|entry| entry.reference == *reference && entry.provider == config.provider)
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -325,24 +328,77 @@ impl Catalog {
         self.default == Some(index)
     }
 
-    pub fn position(&self, provider: &str, model: &str) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|entry| entry.provider == provider && entry.model == model)
+    /// 会话里记着的模型现在是哪一个。
+    ///
+    /// 原来的 provider 里没有它了，例如 provider 改过名、并进了别的，就在其余的里找同一个 ID。
+    /// 同一个 ID 可以有几种配法，例如 `sol` 走 Responses，`sol-chat` 走 Chat Completions：
+    /// 先认记下的别名，再看当时的协议。
+    pub fn locate(&self, saved: &SavedModel) -> Option<usize> {
+        let fits = |index: &usize| {
+            let entry = &self.entries[*index];
+            (
+                saved.alias.as_ref() == Some(&entry.reference.model),
+                saved.api.as_ref() == Some(&entry.api),
+                entry.reference.model == entry.model,
+                Reverse(*index),
+            )
+        };
+        self.same_model(&saved.provider, &saved.id)
+            .into_iter()
+            .max_by_key(fits)
+    }
+
+    /// [`locate`](Self::locate) 在别的 provider 里找到时，要告诉用户的话。
+    pub fn moved(&self, saved: &SavedModel, index: usize) -> Option<String> {
+        let entry = &self.entries[index];
+        (entry.provider != saved.provider).then(|| {
+            let (provider, label) = (&entry.provider, self.label(index));
+            format!("会话使用的模型 {saved} 不在配置里，改用 {provider}/{label}")
+        })
+    }
+
+    /// 登记成这个 ID 的模型：先看这个 provider 里的，没有再看其余能用的。
+    fn same_model(&self, provider: &str, id: &str) -> Vec<usize> {
+        let (own, others): (Vec<_>, Vec<_>) = (0..self.entries.len())
+            .filter(|&index| self.entries[index].model == id)
+            .partition(|&index| self.entries[index].provider == provider);
+        if own.is_empty() {
+            let usable = |index: &usize| self.entries[*index].problem.is_none();
+            others.into_iter().filter(usable).collect()
+        } else {
+            own
+        }
     }
 
     /// 一次请求的费用（美元）；模型没有配置 `cost` 时返回 None。
     pub fn price(&self, provider: &str, model: &str, usage: &ahx_core::Usage) -> Option<f64> {
-        let entry = &self.entries[self.position(provider, model)?];
-        entry.cost.as_ref().map(|cost| cost.of(usage))
+        let mut known = self.same_model(provider, model).into_iter();
+        let cost = known.find_map(|index| self.entries[index].cost.as_ref())?;
+        Some(cost.of(usage))
+    }
+
+    /// 列表里用来称呼它的名字：模型 ID；同一个 provider 里 ID 重复时用别名。
+    pub fn label(&self, index: usize) -> &str {
+        let entry = &self.entries[index];
+        let repeated = self.entries.iter().enumerate().any(|(other, same)| {
+            other != index && same.provider == entry.provider && same.model == entry.model
+        });
+        if repeated {
+            &entry.reference.model
+        } else {
+            &entry.model
+        }
     }
 
     /// 精确引用，同 Pi：别名、provider/模型 ID，或唯一的模型 ID；不区分大小写。
+    /// ID 在 provider 里重复时写 provider/别名。
     pub fn exact(&self, term: &str) -> Option<usize> {
         let term = term.trim();
         let same = |text: &str| text.eq_ignore_ascii_case(term);
+        let within = |entry: &Entry, name: &str| same(&format!("{}/{name}", entry.provider));
         self.unique(|entry| same(&entry.alias))
-            .or_else(|| self.unique(|entry| same(&format!("{}/{}", entry.provider, entry.model))))
+            .or_else(|| self.unique(|entry| within(entry, &entry.reference.model)))
+            .or_else(|| self.unique(|entry| within(entry, &entry.model)))
             .or_else(|| self.unique(|entry| same(&entry.model)))
     }
 
@@ -414,10 +470,9 @@ impl Catalog {
         if let Some(problem) = &entry.problem {
             bail!("{problem}");
         }
-        let config = self.settings.resolve(
-            self.tuning
-                .select(&entry.model_ref, entry.provider_scope.as_deref()),
-        )?;
+        let config = self
+            .settings
+            .resolve(self.tuning.select(&entry.reference))?;
         let model = connect(&config)?;
         // 与连接时同一套取值规则：配置了 api_key_env，却取不到 key。
         let missing_key = config
@@ -441,14 +496,8 @@ impl Catalog {
     }
 }
 
-fn entry(
-    settings: &Settings,
-    tuning: Tuning,
-    model_ref: &str,
-    alias: String,
-    provider_scope: Option<String>,
-) -> Entry {
-    match settings.resolve(tuning.select(model_ref, provider_scope.as_deref())) {
+fn entry(settings: &Settings, tuning: Tuning, alias: String, reference: Reference) -> Entry {
+    match settings.resolve(tuning.select(&reference)) {
         Ok(config) => Entry {
             problem: config
                 .ensure_supported_api()
@@ -459,8 +508,7 @@ fn entry(
                 config.provider, config.model, config.model_name
             ),
             alias,
-            model_ref: model_ref.to_owned(),
-            provider_scope,
+            reference,
             name: config.model_name,
             model: config.model,
             provider: config.provider,
@@ -472,8 +520,8 @@ fn entry(
         },
         Err(error) => Entry {
             alias: alias.clone(),
-            model_ref: model_ref.to_owned(),
-            provider_scope,
+            search: reference.model.clone(),
+            reference,
             name: alias.clone(),
             model: alias,
             provider: String::new(),
@@ -483,7 +531,6 @@ fn entry(
             reads_images: false,
             context_window: DEFAULT_CONTEXT_WINDOW,
             cost: None,
-            search: model_ref.to_owned(),
         },
     }
 }
@@ -705,6 +752,128 @@ mod tests {
         let selected = catalog.connect(2).unwrap();
         assert_eq!(selected.model.provider(), Some("second"));
         assert_eq!(selected.model.model_id(), Some("second-coder"));
+    }
+
+    /// `sol` 和 `sol-chat` 是同一个模型 ID，走不同的协议；`sol-slow` 又和 `sol` 同协议。
+    fn repeated() -> Catalog {
+        let settings = r#"{
+            "defaultModel": "gateway/sol-chat",
+            "providers": {
+                "gateway": {
+                    "baseUrl": "http://gateway.invalid/v1",
+                    "models": {
+                        "gpt": {"model": "gpt", "api": "openai-responses"},
+                        "sol-chat": {"model": "gpt", "cost": {"input": 2}},
+                        "sol-slow": {"model": "gpt", "api": "openai-responses", "stream": false}
+                    }
+                },
+                "spare": {
+                    "baseUrl": "http://spare.invalid/v1",
+                    "models": {
+                        "gpt": {"model": "gpt", "api": "google-generative-ai"},
+                        "opus": {"model": "claude", "api": "anthropic-messages"},
+                        "broken": {"model": "gemini", "api": "unknown-api"}
+                    }
+                }
+            }
+        }"#;
+        Catalog::new(serde_json::from_str(settings).unwrap(), Tuning::default())
+    }
+
+    fn saved(provider: &str, id: &str) -> SavedModel {
+        SavedModel {
+            provider: provider.into(),
+            id: id.into(),
+            ..SavedModel::default()
+        }
+    }
+
+    #[test]
+    fn models_sharing_an_id_are_named_by_alias() {
+        let catalog = repeated();
+        let position = |label: &str| {
+            let entries = catalog.entries().iter();
+            let found = entries.map(|entry| entry.reference.to_string());
+            found.enumerate().find(|(_, name)| name == label).unwrap().0
+        };
+        for (reference, label) in [
+            ("gateway/gpt", "gpt"),
+            ("gateway/sol-chat", "sol-chat"),
+            ("gateway/sol-slow", "sol-slow"),
+            ("spare/gpt", "gpt"),
+            ("spare/opus", "claude"),
+        ] {
+            let index = position(reference);
+            assert_eq!(catalog.label(index), label);
+            let spelled = format!("{}/{label}", catalog.entries()[index].provider);
+            assert_eq!(catalog.exact(&spelled), Some(index), "{spelled}");
+        }
+        assert_eq!(catalog.exact("spare/opus"), Some(position("spare/opus")));
+        assert_eq!(catalog.exact("gpt"), None, "两个 provider 都有");
+        assert!(catalog.is_default(position("gateway/sol-chat")));
+    }
+
+    #[test]
+    fn a_saved_model_is_found_by_alias_then_protocol_then_id() {
+        let catalog = repeated();
+        let found = |saved: &SavedModel| {
+            let index = catalog.locate(saved)?;
+            Some(catalog.entries()[index].reference.to_string())
+        };
+        let gpt = saved("gateway", "gpt");
+        let alias = |alias: &str| SavedModel {
+            alias: Some(alias.into()),
+            api: Some("openai-responses".into()),
+            ..gpt.clone()
+        };
+        let api = |api: &str| SavedModel {
+            api: Some(api.into()),
+            ..gpt.clone()
+        };
+        for (saved, expected) in [
+            (gpt.clone(), "gateway/gpt"),
+            (alias("sol-slow"), "gateway/sol-slow"),
+            (alias("sol-chat"), "gateway/sol-chat"),
+            (alias("renamed"), "gateway/gpt"),
+            (api("openai-completions"), "gateway/sol-chat"),
+            (api("openai-responses"), "gateway/gpt"),
+        ] {
+            assert_eq!(found(&saved).as_deref(), Some(expected), "{saved:?}");
+        }
+    }
+
+    /// 例如 `gateway-chat`、`gateway-claude` 并成了 `gateway`。
+    #[test]
+    fn a_saved_model_is_found_after_its_provider_is_renamed() {
+        let catalog = repeated();
+        let moved = |saved: &SavedModel| {
+            let index = catalog.locate(saved)?;
+            catalog.moved(saved, index)
+        };
+        let mut chat = saved("gateway-chat", "gpt");
+        chat.api = Some("openai-completions".into());
+        assert_eq!(
+            moved(&chat).as_deref(),
+            Some("会话使用的模型 gateway-chat/gpt 不在配置里，改用 gateway/sol-chat")
+        );
+        assert_eq!(
+            moved(&saved("old", "claude")).as_deref(),
+            Some("会话使用的模型 old/claude 不在配置里，改用 spare/claude")
+        );
+        assert_eq!(moved(&saved("spare", "gpt")), None, "原来的还在");
+        // 不能用的不算找到；原来就在那里的照旧报出它的问题。
+        assert_eq!(catalog.locate(&saved("old", "gemini")), None);
+        assert!(catalog.locate(&saved("spare", "gemini")).is_some());
+        assert_eq!(catalog.locate(&saved("old", "nosuch")), None);
+
+        // 旧会话的费用照样算得出来；同一个 ID 只要有一个写了价格就行。
+        let usage = ahx_core::Usage {
+            input: 1_000_000,
+            ..ahx_core::Usage::default()
+        };
+        assert_eq!(catalog.price("gateway-chat", "gpt", &usage), Some(2.0));
+        assert_eq!(catalog.price("gateway", "gpt", &usage), Some(2.0));
+        assert_eq!(catalog.price("spare", "gpt", &usage), None);
     }
 
     #[test]

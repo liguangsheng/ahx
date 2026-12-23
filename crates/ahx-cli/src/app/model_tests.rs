@@ -225,6 +225,7 @@ async fn switching_is_remembered_but_resuming_a_session_is_not() {
     let model_change = EntryPayload::ModelChange {
         provider: "compat".into(),
         model_id: "glm-5.3-flash".into(),
+        alias: Some("flash".into()),
     };
     log.append(&entry("a", None, model_change));
     log.append(&entry("b", Some("a"), EntryPayload::Message(user("hello"))));
@@ -246,4 +247,68 @@ async fn failing_to_remember_is_reported_once_and_does_not_block_switching() {
     let notices = outline(&app);
     let failures = notices.iter().filter(|line| line.contains("没能记住模型"));
     assert_eq!(failures.count(), 1, "{notices:?}");
+}
+
+/// 同一个模型 ID 走两种协议。
+const SHARED_ID: &str = r#"{
+    "providers": {"gateway": {
+        "baseUrl": "http://gateway.invalid/v1",
+        "models": {
+            "sol": {"model": "gpt-sol", "name": "GPT Sol", "api": "openai-responses"},
+            "sol-chat": {"model": "gpt-sol", "name": "GPT Sol", "stream": false},
+            "luna": {"model": "gpt-luna"}
+        }
+    }}
+}"#;
+
+#[tokio::test]
+async fn models_sharing_an_id_are_told_apart_by_alias() {
+    let mut app = test_support::app();
+    app.catalog = test_support::catalog_from_settings(SHARED_ID).await;
+    let home = tempfile::tempdir().unwrap();
+    app.session_store = Some(SessionStore::new(home.path(), home.path(), None));
+    app.new_session().await.unwrap();
+
+    type_text(&mut app, "/model chat").await;
+    press(&mut app, KeyCode::Tab).await;
+    assert_eq!(app.main.editor.text(), "/model gateway/sol-chat");
+    press(&mut app, KeyCode::Enter).await;
+    assert!(app.main.dialog.is_none());
+    assert_eq!(alias(&app, app.current_model.unwrap()), "sol-chat");
+    app.agent.lock().await.record_message(user("hello"));
+    let chatted = app.log.path().unwrap().to_owned();
+
+    // 换到别的会话再回来，还是当时的那一个。
+    app.new_session().await.unwrap();
+    submit(&mut app, "/model gateway/sol").await;
+    assert_eq!(alias(&app, app.current_model.unwrap()), "sol");
+    app.resume_session(&chatted).await.unwrap();
+    assert_eq!(alias(&app, app.current_model.unwrap()), "sol-chat");
+    assert_eq!(last_notice(&app), "Resumed session");
+}
+
+#[tokio::test]
+async fn resuming_a_session_of_a_renamed_provider_says_where_it_went() {
+    let mut app = model_app().await;
+    let home = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(home.path(), home.path(), None);
+    let (_, log) = store.create(uuid::Uuid::now_v7());
+    let model_change = EntryPayload::ModelChange {
+        provider: "compat-old".into(),
+        model_id: "glm-5.3-flash".into(),
+        alias: None,
+    };
+    log.append(&entry("a", None, model_change));
+    log.append(&entry("b", Some("a"), EntryPayload::Message(user("hello"))));
+    app.session_store = Some(store);
+    app.resume_session(log.path().unwrap()).await.unwrap();
+    assert_eq!(app.main.model, "GLM 5.3 Flash");
+    assert_eq!(
+        outline(&app),
+        [
+            "user: hello",
+            "! 会话使用的模型 compat-old/glm-5.3-flash 不在配置里，改用 compat/glm-5.3-flash",
+            "· Resumed session",
+        ]
+    );
 }

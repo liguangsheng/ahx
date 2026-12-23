@@ -609,6 +609,35 @@ async fn the_model_picker_marks_the_current_and_the_selected_model() {
     assert!(screen.contains("> zzz") && screen.contains("  No matching models"));
 }
 
+#[tokio::test]
+async fn the_model_picker_shows_the_alias_when_an_id_is_repeated() {
+    let settings = r#"{"providers": {"gateway": {
+        "baseUrl": "http://gateway.invalid/v1",
+        "models": {
+            "sol": {"model": "gpt-sol", "name": "GPT Sol", "api": "openai-responses"},
+            "sol-chat": {"model": "gpt-sol", "name": "GPT Sol"},
+            "luna": {"model": "gpt-luna"}
+        }
+    }}}"#;
+    let mut app = marked();
+    app.catalog = test_support::catalog_from_settings(settings).await;
+    submit(&mut app, "/model").await;
+    let rows = Screen::of(&mut app, 80, 24).rows();
+    let listed: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.contains("[gateway]"))
+        .map(|row| row.trim_start_matches(['→', ' ']))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            "gpt-luna [gateway]",
+            "sol (GPT Sol) [gateway]",
+            "sol-chat (GPT Sol) [gateway]",
+        ]
+    );
+}
+
 #[test]
 fn the_session_picker_keeps_the_selection_in_view() {
     let sessions = (0..30)

@@ -2,7 +2,7 @@
 
 use super::*;
 use ahx_core::Branch;
-use ahx_host::{LoadedSession, ReplyUsage, SessionSummary};
+use ahx_host::{LoadedSession, ReplyUsage, SavedModel, SessionSummary};
 use anyhow::{Context, Result};
 use std::path::Path;
 
@@ -142,12 +142,12 @@ impl App {
         let store = self.session_store.as_ref().context("会话存储不可用")?;
         let loaded = store.open(path)?;
         let saved = loaded.branch(&self.plugin_tools().await)?;
-        let missing_model = self.restore_model(saved.model).await?;
+        let changed_model = self.restore_model(saved.model).await?;
         let stopped = self.enter_session(loaded, saved.entries).await;
         if let Some(name) = self.session_name_override.take() {
             self.set_session_name(Some(name)).await;
         }
-        if let Some(warning) = missing_model {
+        if let Some(warning) = changed_model {
             self.main.transcript.push(Item::warning(warning));
         }
         self.main
@@ -182,17 +182,17 @@ impl App {
         self.stopped_subagents(running)
     }
 
-    /// 换成会话里用的模型：provider 和模型 ID。配置里没有它时返回提醒。
+    /// 换成会话里用的模型。配置里没有它，或者只在别的 provider 里有时，返回提醒。
     pub(super) async fn restore_model(
         &mut self,
-        model: Option<(String, String)>,
+        model: Option<SavedModel>,
     ) -> Result<Option<String>> {
-        let Some((provider, model_id)) = model else {
+        let Some(saved) = model else {
             return Ok(None);
         };
-        let Some(index) = self.catalog.position(&provider, &model_id) else {
+        let Some(index) = self.catalog.locate(&saved) else {
             return Ok(Some(format!(
-                "会话使用的模型 {provider}/{model_id} 不在配置里，保留当前模型"
+                "会话使用的模型 {saved} 不在配置里，保留当前模型"
             )));
         };
         let switch = self.catalog.connect(index)?;
@@ -203,7 +203,7 @@ impl App {
         self.main.context_usage = agent.context_usage();
         self.main.thinking_level = agent.thinking_level();
         self.thinking_levels = agent.thinking_settings().supported_levels();
-        Ok(None)
+        Ok(self.catalog.moved(&saved, index))
     }
 
     pub(super) async fn plugin_tools(&self) -> Vec<String> {
@@ -238,8 +238,7 @@ impl App {
     /// 新会话开头记下现在的模型和思考档位。
     fn record_settings(&self, agent: &mut Agent) {
         if let Some(index) = self.current_model {
-            let model = &self.catalog.entries()[index];
-            agent.record_model_change(&model.provider, &model.model);
+            self.catalog.entries()[index].record(agent);
         }
         agent.record_thinking_level();
     }

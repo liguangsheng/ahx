@@ -208,15 +208,16 @@ impl App {
             .into_iter()
             .map(|index| {
                 let entry = &self.catalog.entries()[index];
-                // provider/模型ID 能精确定位：同一模型分属多个 provider 时也不歧义。
+                let label = self.catalog.label(index);
+                // 带上 provider 才能精确定位：同一模型可能分属多个 provider。
                 let value = if entry.provider.is_empty() {
                     entry.alias.clone()
                 } else {
-                    format!("{}/{}", entry.provider, entry.model)
+                    format!("{}/{label}", entry.provider)
                 };
                 Suggestion {
                     value,
-                    label: entry.model.clone(),
+                    label: label.to_owned(),
                     detail: entry.provider.clone(),
                     usable: entry.problem.is_none(),
                 }

@@ -380,7 +380,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     app.total_usage(&prepared.replies);
 
     let mut warnings: Vec<String> = theme_problem.into_iter().collect();
-    warnings.extend(prepared.model_warning);
+    warnings.extend(prepared.model_warnings);
     warnings.extend(prepared.thinking_warning);
     if !prepared.skipped_prompt_files.is_empty() {
         warnings.push(skipped_prompt_message(&prepared.skipped_prompt_files));
@@ -426,7 +426,7 @@ async fn run_print(options: StartupOptions, messages: Vec<InitialPrompt>) -> Res
         eprintln!("Warning: {warning}");
     }
     for warning in prepared
-        .model_warning
+        .model_warnings
         .iter()
         .chain(&prepared.thinking_warning)
     {
@@ -495,7 +495,7 @@ async fn run_json(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resu
         eprintln!("Warning: {warning}");
     }
     for warning in prepared
-        .model_warning
+        .model_warnings
         .iter()
         .chain(&prepared.thinking_warning)
     {

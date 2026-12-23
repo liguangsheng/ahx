@@ -338,10 +338,8 @@ async fn settings_headers_override_defaults_across_protocols_and_model_switches(
     for (turn, index) in [0, 1, 2, 3, 0].into_iter().enumerate() {
         let (provider, _, auth_header, endpoint) = &endpoints[index];
         if turn > 0 {
-            let index = prepared
-                .catalog
-                .position(provider, "fixture-model")
-                .unwrap();
+            let model = format!("{provider}/fixture-model");
+            let index = prepared.catalog.exact(&model).unwrap();
             let switch = prepared.catalog.connect(index).unwrap();
             prepared
                 .agent
@@ -481,7 +479,7 @@ async fn developer_prompt_tracks_current_model_after_switch_and_resume() {
             prepared
                 .agent
                 .set_model(switch.model, switch.temperature, switch.max_tool_rounds);
-            prepared.agent.record_model_change("gateway", id);
+            prepared.catalog.entries()[index].record(&mut prepared.agent);
         }
         let result = prepared
             .agent
@@ -655,12 +653,13 @@ async fn one_agent_session_switches_across_all_four_protocol_adapters() {
         ("openai", "gpt-fixture", "question-5", "reply-openai"),
     ];
     for (provider, model, question, expected_reply) in sequence {
-        let index = prepared.catalog.position(provider, model).unwrap();
+        let index = prepared.catalog.exact(&format!("{provider}/{model}"));
+        let index = index.unwrap();
         let switch = prepared.catalog.connect(index).unwrap();
         prepared
             .agent
             .set_model(switch.model, switch.temperature, switch.max_tool_rounds);
-        prepared.agent.record_model_change(provider, model);
+        prepared.catalog.entries()[index].record(&mut prepared.agent);
         let result = prepared
             .agent
             .run_turn(question, CancellationToken::new(), |_| {})

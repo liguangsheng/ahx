@@ -619,10 +619,11 @@ impl Agent {
     }
 
     /// 记录一次模型切换；投影时忽略这条条目。
-    pub fn record_model_change(&mut self, provider: &str, model_id: &str) {
+    pub fn record_model_change(&mut self, provider: &str, model_id: &str, alias: Option<&str>) {
         self.push_entry(EntryPayload::ModelChange {
             provider: provider.to_owned(),
             model_id: model_id.to_owned(),
+            alias: alias.map(str::to_owned),
         });
     }
 

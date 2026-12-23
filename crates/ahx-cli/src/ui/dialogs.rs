@@ -57,6 +57,7 @@ pub(super) fn model(picker: &mut ModelPicker, app: &Sources<'_>, width: usize) -
     for index in shown.clone() {
         let id = picker.matches[index];
         let entry = &app.catalog.entries()[id];
+        let label = app.catalog.label(id);
         let selected = index == picker.selected;
         let usable = entry.problem.is_none();
         let name = if selected {
@@ -76,9 +77,9 @@ pub(super) fn model(picker: &mut ModelPicker, app: &Sources<'_>, width: usize) -
                 },
                 accent,
             ),
-            Span::styled(plain(&entry.model), name),
+            Span::styled(plain(label), name),
         ]);
-        if adds_words(&entry.name, &entry.model) {
+        if adds_words(&entry.name, label) {
             line.push_span(Span::styled(format!(" ({})", plain(&entry.name)), muted));
         }
         if !entry.provider.is_empty() {

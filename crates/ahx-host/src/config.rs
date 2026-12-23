@@ -4,10 +4,10 @@ use ahx_core::{
 };
 use anyhow::{Context, Result, bail};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use serde::{Deserialize, de};
+use serde::{Deserialize, Serialize, de};
 use std::{
     collections::BTreeMap,
-    env, fs,
+    env, fmt, fs,
     io::ErrorKind,
     path::{Path, PathBuf},
 };
@@ -32,7 +32,7 @@ pub struct InterfaceSettings {
     pub external_editor: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Settings {
     pub(crate) default_provider: Option<String>,
@@ -179,6 +179,23 @@ pub(crate) struct ProviderSettings {
     pub(crate) models: BTreeMap<String, ModelSettings>,
 }
 
+/// 模型登记在 settings 的哪里：所在的 provider 和别名。旧格式顶层 `models` 里的模型没有 provider。
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct Reference {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) provider: Option<String>,
+    pub(crate) model: String,
+}
+
+impl fmt::Display for Reference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(provider) = &self.provider {
+            write!(f, "{provider}/")?;
+        }
+        f.write_str(&self.model)
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct CompatSettings {
@@ -286,6 +303,8 @@ pub(crate) struct Overrides {
 
 #[derive(Debug)]
 pub(crate) struct Config {
+    /// 用的是登记过的哪个模型；没有登记过、直接写模型 ID 时为 None。
+    pub(crate) reference: Option<Reference>,
     pub(crate) provider: String,
     pub(crate) provider_name: String,
     pub(crate) api: String,
@@ -364,13 +383,12 @@ impl Settings {
             || self.provider.is_some()
     }
 
-    /// 按 provider 和别名查找；旧格式顶层 `models` 里的模型没有 provider。
-    pub(crate) fn has_model(&self, provider: Option<&str>, alias: &str) -> bool {
-        let models = match provider {
+    pub(crate) fn has_model(&self, reference: &Reference) -> bool {
+        let models = match &reference.provider {
             Some(provider) => self.providers.get(provider).map(|found| &found.models),
             None => Some(&self.models),
         };
-        models.is_some_and(|models| models.contains_key(alias))
+        models.is_some_and(|models| models.contains_key(&reference.model))
     }
 
     pub(crate) fn resolve(&self, overrides: Overrides) -> Result<Config> {
@@ -385,12 +403,15 @@ impl Settings {
             .as_deref()
             .or(self.provider.as_deref())
             .or(self.default_provider.as_deref());
-        let (model_settings, model_provider) = self.model_settings(&model_ref, provider_hint)?;
+        let (reference, model_settings) = match self.find_model(&model_ref, provider_hint)? {
+            Some((reference, settings)) => (Some(reference), settings.clone()),
+            None => (None, ModelSettings::default()),
+        };
 
         let provider = overrides
             .provider
             .clone()
-            .or(model_provider)
+            .or_else(|| reference.as_ref()?.provider.clone())
             .or_else(|| model_settings.provider.clone())
             .or_else(|| self.provider.clone())
             .or_else(|| self.default_provider.clone())
@@ -406,9 +427,12 @@ impl Settings {
             || self.base_url.is_some()
             || overrides.base_url.is_some();
 
-        let model_fallback = model_ref
-            .strip_prefix(&format!("{provider}/"))
-            .unwrap_or(&model_ref);
+        let model_fallback = match &reference {
+            Some(reference) => &reference.model,
+            None => model_ref
+                .strip_prefix(&format!("{provider}/"))
+                .unwrap_or(&model_ref),
+        };
         let model = model_settings
             .model
             .clone()
@@ -520,6 +544,7 @@ impl Settings {
         }
 
         Ok(Config {
+            reference,
             provider,
             provider_name,
             api,
@@ -560,50 +585,59 @@ impl Settings {
         })
     }
 
-    fn model_settings(
+    /// `model_ref` 指的是登记过的哪个模型；没有登记过时返回 None，它就是模型 ID。
+    fn find_model(
         &self,
         model_ref: &str,
         provider_hint: Option<&str>,
-    ) -> Result<(ModelSettings, Option<String>)> {
+    ) -> Result<Option<(Reference, &ModelSettings)>> {
+        let nested = |provider: &str, alias: &str| {
+            let settings = self.providers.get(provider)?.models.get(alias)?;
+            let provider = Some(provider.to_owned());
+            let model = alias.to_owned();
+            Some((Reference { provider, model }, settings))
+        };
+
         // 顶层 models 是旧格式，保持其原有行为。
-        if let Some(model) = self.models.get(model_ref) {
-            return Ok((model.clone(), None));
+        if let Some(settings) = self.models.get(model_ref) {
+            let model = model_ref.to_owned();
+            let provider = None;
+            return Ok(Some((Reference { provider, model }, settings)));
         }
 
-        if let Some(provider) = provider_hint
-            && let Some(model) = self
-                .providers
-                .get(provider)
-                .and_then(|settings| settings.models.get(model_ref))
-        {
-            return Ok((model.clone(), Some(provider.to_owned())));
+        if let Some(found) = provider_hint.and_then(|provider| nested(provider, model_ref)) {
+            return Ok(Some(found));
         }
 
         // provider/alias 是嵌套模型的明确引用。
-        for (provider, settings) in &self.providers {
-            let Some(alias) = model_ref.strip_prefix(&format!("{provider}/")) else {
-                continue;
-            };
-            if let Some(model) = settings.models.get(alias) {
-                return Ok((model.clone(), Some(provider.clone())));
-            }
+        let qualified = |provider: &str| model_ref.strip_prefix(provider)?.strip_prefix('/');
+        let mut providers = self.providers.keys();
+        if let Some(found) = providers.find_map(|name| nested(name, qualified(name)?)) {
+            return Ok(Some(found));
         }
 
-        let mut matches = self.providers.iter().filter_map(|(provider, settings)| {
-            settings
-                .models
-                .get(model_ref)
-                .map(|model| (model.clone(), provider.clone()))
-        });
-        let Some(found) = matches.next() else {
-            return Ok((ModelSettings::default(), None));
-        };
-        if matches.next().is_some() {
-            bail!(
-                "settings: 模型别名 '{model_ref}' 在多个 provider 中重复；请指定 defaultProvider 或使用 provider/{model_ref}"
-            );
+        let mut matches = self
+            .providers
+            .keys()
+            .filter_map(|provider| nested(provider, model_ref));
+        if let Some(found) = matches.next() {
+            if matches.next().is_some() {
+                bail!(
+                    "settings: 模型别名 '{model_ref}' 在多个 provider 中重复；请指定 defaultProvider 或使用 provider/{model_ref}"
+                );
+            }
+            return Ok(Some(found));
         }
-        Ok((found.0, Some(found.1)))
+
+        // 指明了 provider 时也认模型 ID：协议可能写在模型上，找不到它就不知道该用哪一种。
+        let by_id = |provider: &str, id: &str| {
+            let mut models = self.providers.get(provider)?.models.iter();
+            let (alias, _) = models.find(|(_, model)| model.model.as_deref() == Some(id))?;
+            nested(provider, alias)
+        };
+        let hinted = provider_hint.and_then(|provider| by_id(provider, model_ref));
+        let mut providers = self.providers.keys();
+        Ok(hinted.or_else(|| providers.find_map(|name| by_id(name, qualified(name)?))))
     }
 }
 
@@ -1643,5 +1677,72 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(error.contains("解析设置文件"), "{error}");
+    }
+
+    /// 一个网关，几种协议。
+    const GATEWAY: &str = r#"{
+        "providers": {
+            "gateway": {
+                "baseUrl": "http://gateway/v1",
+                "stream": false,
+                "models": {
+                    "opus": {"model": "claude", "api": "anthropic-messages"},
+                    "sol": {"model": "gpt", "api": "openai-responses", "stream": true},
+                    "neon": {"model": "gemini", "api": "google-generative-ai"},
+                    "glm": {"model": "glm-5"}
+                }
+            }
+        }
+    }"#;
+
+    fn chosen(settings: &str, model: &str, provider: Option<&str>) -> Result<Config> {
+        let settings: Settings = serde_json::from_str(settings).unwrap();
+        settings.resolve(Overrides {
+            model: Some(model.into()),
+            provider: provider.map(str::to_owned),
+            ..Overrides::default()
+        })
+    }
+
+    #[test]
+    fn models_in_one_provider_choose_their_own_protocol_and_streaming() {
+        for (model, api, stream) in [
+            ("opus", ANTHROPIC_API, false),
+            ("sol", OPENAI_RESPONSES_API, true),
+            ("neon", GOOGLE_API, false),
+            ("glm", OPENAI_API, false),
+        ] {
+            let config = chosen(GATEWAY, model, None).unwrap();
+            assert_eq!(config.provider, "gateway");
+            assert_eq!(config.base_url, "http://gateway/v1");
+            assert_eq!(
+                (config.api.as_str(), config.stream),
+                (api, stream),
+                "{model}"
+            );
+        }
+        let streamed = chosen(r#"{"models": {"plain": {}}}"#, "plain", None).unwrap();
+        assert!(streamed.stream, "不写就是流式");
+    }
+
+    #[test]
+    fn a_model_id_finds_the_registered_model_when_the_provider_is_named() {
+        let registered = |model: &str, provider: Option<&str>| {
+            let config = chosen(GATEWAY, model, provider).unwrap();
+            assert_eq!(config.model, "claude", "{model} {provider:?}");
+            (config.reference.map(|found| found.model), config.api)
+        };
+        let opus = (Some("opus".to_owned()), ANTHROPIC_API.to_owned());
+        assert_eq!(registered("claude", Some("gateway")), opus);
+        assert_eq!(registered("gateway/claude", None), opus);
+        assert_eq!(registered("gateway/opus", None), opus);
+
+        // 没有指明 provider 时照旧：可能是配合 --base-url 直接写的。
+        assert_eq!(registered("claude", None), (None, OPENAI_API.to_owned()));
+
+        // 先认别名，例如这里的 `gpt` 不是 `sol` 的模型 ID。
+        let settings = GATEWAY.replace("\"glm\"", "\"gpt\"");
+        let config = chosen(&settings, "gpt", Some("gateway")).unwrap();
+        assert_eq!(config.model, "glm-5");
     }
 }

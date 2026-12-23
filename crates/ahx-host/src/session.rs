@@ -3,7 +3,7 @@ mod ending;
 mod log;
 mod subagent;
 
-pub use directory::{ReplyUsage, SavedBranch};
+pub use directory::{ReplyUsage, SavedBranch, SavedModel};
 pub use ending::{CANCELLED, DONE, FAILED, STOPPED, local_timestamp, record_ending};
 pub(crate) use ending::{ROUND_LIMIT, TRUNCATED, record};
 pub use log::SessionLog;
@@ -322,10 +322,17 @@ pub(crate) fn entry_value(entry: &Entry) -> Value {
             value["type"] = json!("message");
             value["message"] = message_value(message, entry.timestamp_ms);
         }
-        EntryPayload::ModelChange { provider, model_id } => {
+        EntryPayload::ModelChange {
+            provider,
+            model_id,
+            alias,
+        } => {
             value["type"] = json!("model_change");
             value["provider"] = json!(provider);
             value["modelId"] = json!(model_id);
+            if let Some(alias) = alias {
+                value["alias"] = json!(alias);
+            }
         }
         EntryPayload::ThinkingLevelChange { level } => {
             value["type"] = json!("thinking_level_change");
@@ -592,6 +599,10 @@ fn parse_entry(value: &Value) -> Option<Entry> {
         "model_change" => EntryPayload::ModelChange {
             provider: value.get("provider")?.as_str()?.to_owned(),
             model_id: value.get("modelId")?.as_str()?.to_owned(),
+            alias: value
+                .get("alias")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         },
         "thinking_level_change" => EntryPayload::ThinkingLevelChange {
             level: value.get("thinkingLevel")?.as_str()?.parse().ok()?,
@@ -1127,6 +1138,7 @@ mod tests {
             EntryPayload::ModelChange {
                 provider: "fixture".into(),
                 model_id: "fixture-model".into(),
+                alias: None,
             },
         ));
         log.append(&entry(
@@ -1203,6 +1215,7 @@ mod tests {
                 EntryPayload::ModelChange {
                     provider: "first".into(),
                     model_id: "model-a".into(),
+                    alias: None,
                 },
             ),
             entry(
@@ -1242,6 +1255,7 @@ mod tests {
                 EntryPayload::ModelChange {
                     provider: "active".into(),
                     model_id: "model-b".into(),
+                    alias: Some("careful".into()),
                 },
             ),
             entry(
@@ -1267,7 +1281,15 @@ mod tests {
         let saved = loaded.branch(&[]).unwrap();
         assert_eq!(loaded.id.to_string(), header["id"].as_str().unwrap());
         assert_eq!(loaded.name.as_deref(), Some("branch name"));
-        assert_eq!(saved.model, Some(("active".into(), "model-b".into())));
+        assert_eq!(
+            saved.model,
+            Some(SavedModel {
+                provider: "active".into(),
+                id: "model-b".into(),
+                alias: Some("careful".into()),
+                api: None,
+            })
+        );
         assert_eq!(
             saved.entries.thinking_level,
             Some(ahx_core::ThinkingLevel::High)
@@ -1341,8 +1363,15 @@ mod tests {
 
         let loaded = store.open(log.path().unwrap()).unwrap();
         let saved = loaded.branch(&[]).unwrap();
-        let identity = ("anthropic".to_owned(), "claude-fixture".to_owned());
-        assert_eq!(saved.model, Some(identity));
+        assert_eq!(
+            saved.model,
+            Some(SavedModel {
+                provider: "anthropic".into(),
+                id: "claude-fixture".into(),
+                alias: None,
+                api: Some("anthropic-messages".into()),
+            })
+        );
         let EntryPayload::Message(Message::Assistant(message)) = &saved.entries.context[0].payload
         else {
             panic!("expected assistant entry");

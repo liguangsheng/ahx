@@ -1,5 +1,5 @@
 use super::*;
-use crate::session::SessionStore;
+use crate::session::{SavedModel, SessionStore};
 use ahx_core::{
     AssistantMessage, Branch, CompactionEntry, ImageContent, StopReason, SystemMessage,
     ThinkingLevel, ToolResultMessage, Usage, UserMessage,
@@ -140,6 +140,7 @@ impl Random {
             13 => EntryPayload::ModelChange {
                 provider: "gateway".into(),
                 model_id: ["third", "fourth"][self.below(2)].into(),
+                alias: None,
             },
             14 => EntryPayload::ContextOmission {
                 target_id: id(some(self)),
@@ -238,7 +239,7 @@ fn branches_match_the_ones_taken_from_the_whole_session() {
                     EntryPayload::Message(Message::Assistant(reply)) => reply.model.as_ref(),
                     _ => None,
                 });
-                assert_eq!(saved.model.map(|(_, model)| model).as_ref(), model);
+                assert_eq!(saved.model.map(|model| model.id).as_ref(), model);
             }
             assert!(reopened.log.contains(&leaf.id));
         }
@@ -378,5 +379,57 @@ fn sessions_without_a_header_are_rejected() {
         let error = store.open(&path).err().unwrap();
         assert_eq!(error.to_string(), "Invalid session data", "{text:?}");
         assert!(store.cwd_of(&path).is_err());
+    }
+}
+
+/// 别名跟着切换走，协议看最后一条回复；换了模型却没有记切换的，别名不算数。
+#[test]
+fn the_saved_model_carries_its_alias_and_protocol() {
+    let change = |alias: Option<&str>| EntryPayload::ModelChange {
+        provider: "gateway".into(),
+        model_id: "gpt".into(),
+        alias: alias.map(str::to_owned),
+    };
+    let answered = |model: &str, api: &str| {
+        EntryPayload::Message(Message::Assistant(AssistantMessage {
+            api: Some(api.into()),
+            provider: Some("gateway".into()),
+            model: Some(model.into()),
+            content: Vec::new(),
+            usage: Usage::default(),
+            stop_reason: StopReason::Stop,
+            error_message: None,
+        }))
+    };
+    let (_root, store) = store();
+    let (_, log) = store.create(uuid::Uuid::now_v7());
+    chain(
+        &log,
+        [
+            change(Some("sol-chat")),
+            user("hi"),
+            answered("gpt", "openai-completions"),
+            answered("other", "openai-responses"),
+            change(None),
+        ],
+    );
+
+    let reopened = store.open(log.path().unwrap()).unwrap().log;
+    for (leaf, id, alias, api) in [
+        ("b", "gpt", Some("sol-chat"), None),
+        ("c", "gpt", Some("sol-chat"), Some("openai-completions")),
+        ("d", "other", None, Some("openai-responses")),
+        ("e", "gpt", None, None),
+    ] {
+        for log in [&log, &reopened] {
+            let saved = log.branch(Some(leaf), &[]).unwrap().model;
+            let expected = SavedModel {
+                provider: "gateway".into(),
+                id: id.into(),
+                alias: alias.map(str::to_owned),
+                api: api.map(str::to_owned),
+            };
+            assert_eq!(saved, Some(expected), "{leaf}");
+        }
     }
 }
