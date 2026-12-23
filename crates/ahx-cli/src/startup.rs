@@ -1,7 +1,7 @@
 //! 进入主界面之前的提问。需要问的时候才进入全屏。
 
 use crate::{
-    terminal::Session,
+    terminal::{self, Session},
     theme::Theme,
     ui::trust::{self, Question},
 };
@@ -150,7 +150,11 @@ async fn ask(
         session
             .terminal
             .draw(|frame| trust::draw(frame, question, selected, &theme))?;
-        let Some(event) = input.next().await else {
+        let event = tokio::select! {
+            event = input.next() => event,
+            () = terminal::lost() => None,
+        };
+        let Some(event) = event else {
             return Ok(Answer::Quit);
         };
         let Event::Key(key) = event? else {

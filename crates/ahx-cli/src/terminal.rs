@@ -24,13 +24,17 @@ use ratatui::{
 use std::{
     env,
     io::{self, IsTerminal},
+    mem::ManuallyDrop,
+    time::Duration,
 };
 
 /// 还原光标的颜色，OSC 112。
 const CURSOR_COLOR_RESET: &str = "\x1b]112\x07";
 
 pub(crate) struct Session {
-    pub(crate) terminal: DefaultTerminal,
+    /// 不让它自己析构：那时会再恢复一次光标，恢复不了就用 `eprintln!` 报错；终端已经关掉时
+    /// 报错也写不出去，又会 panic。
+    pub(crate) terminal: ManuallyDrop<DefaultTerminal>,
     pub(crate) display: Display,
     /// 查询颜色期间用户已经敲下的文字，交给输入框。
     pub(crate) typed: String,
@@ -57,17 +61,18 @@ impl Session {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             bail!("fullscreen 模式需要交互式终端；请直接运行 ahx，而不是通过管道调用");
         }
-        let terminal = ratatui::try_init().inspect_err(|_| ratatui::restore())?;
+        let report = std::panic::take_hook();
+        let terminal = ratatui::try_init().inspect_err(|_| restore())?;
         let mut session = Self {
-            terminal,
+            terminal: ManuallyDrop::new(terminal),
             display: Display::default(),
             typed: String::new(),
             look: None,
         };
-        let previous = std::panic::take_hook();
+        // 取代 ratatui 装上的那个：它恢复不了终端时也用 `eprintln!` 报错。
         std::panic::set_hook(Box::new(move |info| {
-            leave_input_modes();
-            previous(info);
+            restore();
+            report(info);
         }));
         let (colors, typed) = query::colors();
         session.display = Display {
@@ -212,7 +217,26 @@ fn dark_hint(value: &str) -> Option<bool> {
     (index < 16).then_some(index <= 6 || index == 8)
 }
 
-// 退出和 panic 共用。键盘协议单独恢复：在不支持它的平台上失败，也不能挡住后面的恢复。
+/// 终端已经关掉。平常先收到 SIGHUP；ahx 不归那个终端管时收不到，例如经 `setsid` 启动，
+/// 而读键盘的线程只会空转，要自己看。
+pub(crate) fn gone() -> bool {
+    !io::stdin().is_terminal()
+}
+
+/// 等到终端关掉。
+pub(crate) async fn lost() {
+    while !gone() {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+/// 离开全屏，退出和 panic 共用。终端可能已经关掉，恢复不了就算了。
+fn restore() {
+    leave_input_modes();
+    let _ = ratatui::try_restore();
+}
+
+// 键盘协议单独恢复：在不支持它的平台上失败，也不能挡住后面的恢复。
 fn leave_input_modes() {
     let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
     let _ = execute!(
@@ -226,9 +250,8 @@ fn leave_input_modes() {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        leave_input_modes();
         let _ = self.terminal.show_cursor();
-        ratatui::restore();
+        restore();
     }
 }
 

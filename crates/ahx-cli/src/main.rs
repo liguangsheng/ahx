@@ -27,7 +27,7 @@ use clap::{CommandFactory, FromArgMatches, Parser, ValueEnum};
 use crossterm::event::EventStream;
 use futures::StreamExt;
 use serde_json::Value;
-use signals::ExitSignals;
+use signals::{ExitSignals, HANGUP};
 use std::{
     io::{self, BufWriter, IsTerminal, Read, Write},
     path::{Path, PathBuf},
@@ -403,7 +403,11 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     app.shutdown().await;
     // 先离开全屏，下面的话才会留在屏幕上。
     drop(session);
-    let signal = result?;
+    let signal = match result {
+        // 终端关掉时，可能先画不上去，再收到信号。
+        Err(_) if terminal::gone() => Some(HANGUP),
+        result => result?,
+    };
     if signal.is_none()
         && let Some(command) = app.resume_command()
     {
@@ -557,7 +561,8 @@ async fn run_turn_with_signals(
 
 fn print_exit_code(reason: &TurnEndReason, interrupted: Option<u8>) -> ExitCode {
     if let Some(code) = interrupted {
-        eprintln!("已中断");
+        // 可能就是终端关掉了，写不出去也照样用约定的退出码。
+        let _ = writeln!(io::stderr(), "已中断");
         return ExitCode::from(code);
     }
     match reason {
@@ -651,6 +656,9 @@ async fn run_loop(
                 dirty = true;
             }
             _ = sleep_until(next_frame) => {
+                if terminal::gone() {
+                    return Ok(Some(HANGUP));
+                }
                 let was_animating = app.animating();
                 app.tick();
                 dirty |= app.poll_plugins();

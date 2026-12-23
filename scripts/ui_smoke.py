@@ -581,13 +581,14 @@ def startup_errors(binary, env, workspace):
         fails([], "defaultTools：未知工具 'nope'", home)
 
 
-def open_terminal(command, env):
+def open_terminal(command, env, controlling=True):
     master, slave = pty.openpty()
     resize(slave, 120, 36)
 
     def setup():
         os.setsid()
-        fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        if controlling:
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
     process = subprocess.Popen(command, stdin=slave, stdout=slave, stderr=slave, env=env, preexec_fn=setup)
     os.close(slave)
@@ -699,6 +700,24 @@ def switched_model_survives_restart(command, restart, env, server):
     assert settings.read_bytes() == original, "不应改写用户的 settings.json"
 
 
+def closing_terminal_ends_an_idle_session(command, env):
+    # 不归那个终端管时收不到 SIGHUP，也要自己发现终端没了，不能留在后台空转。
+    for controlling in (True, False):
+        process, master = open_terminal(command, env, controlling)
+        try:
+            _, _, wait = watch(process, master)
+            wait("启动", lambda text: "128k" in text)
+        finally:
+            os.close(master)
+        try:
+            code = process.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            code = "还在运行"
+        assert code == 129, f"关闭终端后没有正常退出（控制终端：{controlling}）：{code}"
+
+
 def closing_terminal_ends_commands(command, env, workspace):
     # 关闭终端后 ahx 应正常退出，并结束仍在执行的命令。
     process, master = open_terminal(command + ["hangup smoke"], env)
@@ -710,7 +729,7 @@ def closing_terminal_ends_commands(command, env, workspace):
             answer(master, os.read(master, 65536))
     command_pid = int(pid_file.read_text())
     os.close(master)
-    process.wait(timeout=8)
+    assert process.wait(timeout=8) == 129, f"关闭终端后没有正常退出：{process.returncode}"
 
     def alive():
         try:
@@ -1204,7 +1223,8 @@ def main():
                 env, server,
             )
             closing_terminal_ends_commands(launch + ["--no-session"], env, workspace)
-            print("PASS: 信任对话框、步骤归并与点击展开、改动直接列出、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、重启后沿用切换的模型、关闭终端时结束命令")
+            closing_terminal_ends_an_idle_session(launch + ["--no-session"], env)
+            print("PASS: 信任对话框、步骤归并与点击展开、改动直接列出、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、重启后沿用切换的模型、关闭终端时正常退出并结束命令")
     finally:
         if process and process.poll() is None:
             process.kill()

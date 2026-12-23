@@ -2,6 +2,9 @@
 
 pub(crate) use imp::ExitSignals;
 
+/// 终端关掉时的退出码，同收到 SIGHUP。
+pub(crate) const HANGUP: u8 = 129;
+
 #[cfg(unix)]
 mod imp {
     use std::{future::pending, io, mem::MaybeUninit};
@@ -40,7 +43,7 @@ mod imp {
             tokio::select! {
                 _ = self.interrupt.recv() => 130,
                 _ = self.terminate.recv() => 143,
-                _ = hangup => 129,
+                _ = hangup => super::HANGUP,
             }
         }
 
