@@ -37,6 +37,8 @@ class Screen:
         self.saved_cursor = (0, 0)
         self.decoder = codecs.getincrementaldecoder("utf-8")()
         self.dirty = set()
+        # 每一行的文字，和每个字在第几列。
+        self.lines = [("", ())] * rows
         self.frames = []
         self.alternate = None
 
@@ -64,6 +66,7 @@ class Screen:
         self.column = min(self.column, columns)
         self.scroll_top = 0
         self.scroll_bottom = rows - 1
+        self.lines = [("", ())] * rows
         self.dirty.update((y, x) for y in range(rows) for x in range(columns))
         self._snapshot()
 
@@ -310,8 +313,11 @@ class Screen:
     def _snapshot(self):
         if not self.dirty:
             return
-        lines = tuple(self._line(row)[0] for row in range(self.height))
-        columns = tuple(tuple(self._line(row)[1]) for row in range(self.height))
+        # 只重算变过的行：流光每一格都要记一次，整屏重算会跟不上输出，机器忙时误报超时。
+        for row in {row for row, _ in self.dirty}:
+            text, columns = self._line(row)
+            self.lines[row] = (text, tuple(columns))
+        lines, columns = zip(*self.lines)
         self.frames.append((lines, columns, frozenset(self.dirty)))
         self.dirty.clear()
 
