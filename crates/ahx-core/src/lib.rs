@@ -15,15 +15,16 @@ pub use compaction::{
     should_compact, summary_prompt,
 };
 pub use context::{
-    Branch, bash_execution_text, compaction_summary_text, context_start, estimate_context_tokens,
-    estimate_entries_tokens, project_context, project_entries, transform_messages,
+    Branch, bash_execution_text, compaction_summary_text, context_start, context_usage,
+    estimate_context_tokens, estimate_entries_tokens, project_context, project_entries,
+    transform_messages,
 };
 pub use model::{AdapterIdentity, DeltaSink, Model, ModelError, RetryInfo, TextSink};
 pub use plugin::{
     Boundary, History, Plugin, PluginManifest, Plugins, RegistryError, Tool, ToolError, ToolOutput,
     ToolPrompt, ToolRegistry,
 };
-pub use queue::{AgentQueue, QueueSnapshot};
+pub use queue::{AgentQueue, QueueSnapshot, Receipt};
 pub use tokio_util::sync::CancellationToken;
 pub use types::{
     AgentConfig, AgentEvent, AssistantMessage, BashExecutionMessage, CompletionRequest,

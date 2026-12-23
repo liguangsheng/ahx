@@ -383,7 +383,7 @@ fn notice(text: &str) -> CustomMessage {
 
 /// 模型回复的同时送来一条结果。
 fn posting(queue: AgentQueue, text: &'static str) -> Hook {
-    Box::new(move || queue.post(notice(text)))
+    Box::new(move || drop(queue.post(notice(text))))
 }
 
 #[tokio::test]
@@ -447,6 +447,70 @@ async fn idle_notices_start_a_turn_of_their_own() {
     rig.turn("next").await;
     let request = rig.requests()[1].clone();
     assert_eq!(request[request.len() - 2..], ["user:THREE", "user:next"]);
+}
+
+/// 例如用户自己停掉的子代理：他已经知道了，不值得为它再请求一次。
+#[tokio::test]
+async fn a_notice_left_for_later_waits_for_the_next_request() {
+    let mut rig = rig(true);
+    let queue = rig.agent.queue_handle();
+    let left = queue.leave(notice("LEFT"));
+    let nothing = rig.agent.run_queued(CancellationToken::new(), |_| {}).await;
+    assert!(nothing.is_none() && left.waiting());
+    rig.then(say("ok"));
+    rig.turn("go").await;
+    assert_eq!(rig.requests()[0], ["user:LEFT", "user:go"]);
+    assert!(!left.waiting());
+
+    // 最后一条回复的同时留下的，也不为它接着请求。
+    let hook: Hook = Box::new(move || drop(queue.leave(notice("LATE"))));
+    rig.then_with(say("bye"), hook);
+    let result = rig
+        .agent
+        .run_turn("next", CancellationToken::new(), |_| {})
+        .await;
+    assert_eq!((result.response.as_str(), result.rounds), ("bye", 1));
+}
+
+#[tokio::test]
+async fn an_attributed_interjection_is_read_like_any_other() {
+    let mut rig = rig(true);
+    let queue = rig.agent.queue_handle();
+    let said = |text: &str| CustomMessage {
+        custom_type: "user".into(),
+        ..notice(text)
+    };
+    let first = queue.steer_as(said("ONE"));
+    let unsaid = queue.steer_as(said("NEVER MIND"));
+    queue.steer("two");
+    assert_eq!(queue.snapshot().steering, ["ONE", "NEVER MIND", "two"]);
+    assert!(queue.retract(&unsaid) && !queue.retract(&unsaid));
+    assert!(first.waiting() && !unsaid.waiting());
+
+    rig.then(say("a")).then(say("b"));
+    let mut added = Vec::new();
+    let result = rig
+        .agent
+        .run_queued(CancellationToken::new(), |event| {
+            if let AgentEvent::MessageAdded { message } = event {
+                added.push(message);
+            }
+        })
+        .await;
+    assert_eq!(result.unwrap().rounds, 2);
+    assert_eq!(
+        rig.requests(),
+        [
+            vec!["user:ONE"],
+            vec!["user:ONE", "assistant:a", "user:two"]
+        ]
+    );
+    // 会话里留着来历。
+    let [Message::Custom(message), ..] = added.as_slice() else {
+        panic!("{added:?}");
+    };
+    assert_eq!(message.custom_type, "user");
+    assert!(!first.waiting() && !queue.retract(&first));
 }
 
 #[tokio::test]

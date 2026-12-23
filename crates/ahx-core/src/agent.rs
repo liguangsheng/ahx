@@ -749,14 +749,8 @@ impl Agent {
         };
         self.emit_queue_update(&mut emit);
         Some(
-            self.run_prompt(
-                input.as_deref(),
-                Vec::new(),
-                skip_initial_steering,
-                cancellation,
-                emit,
-            )
-            .await,
+            self.run_prompt(input, skip_initial_steering, cancellation, emit)
+                .await,
         )
     }
 
@@ -778,20 +772,31 @@ impl Agent {
         cancellation: CancellationToken,
         emit: impl FnMut(AgentEvent) + Send,
     ) -> TurnResult {
-        self.run_prompt(Some(input), images, false, cancellation, emit)
+        let content = input.to_owned();
+        let input = if images.is_empty() {
+            Message::User(UserMessage { content })
+        } else {
+            Message::UserWithImages { content, images }
+        };
+        self.run_prompt(Some(input), false, cancellation, emit)
             .await
     }
 
     /// `input` 为 None 时没有用户的话，这一轮是为后台的事的结果起的。
     async fn run_prompt(
         &mut self,
-        input: Option<&str>,
-        images: Vec<crate::ImageContent>,
+        input: Option<Message>,
         mut skip_initial_steering: bool,
         cancellation: CancellationToken,
         mut emit: impl FnMut(AgentEvent) + Send,
     ) -> TurnResult {
-        if input.is_some_and(|input| input.trim().is_empty()) {
+        let blank = match &input {
+            Some(
+                Message::User(UserMessage { content }) | Message::UserWithImages { content, .. },
+            ) => content.trim().is_empty(),
+            _ => false,
+        };
+        if blank {
             emit(AgentEvent::RunStarted);
             return finish_run(
                 String::new(),
@@ -823,19 +828,11 @@ impl Agent {
         }
         let mut overflow_recovery_attempted = false;
         emit(AgentEvent::RunStarted);
-        let user_message = input.map(|input| {
-            let content = input.to_owned();
-            if images.is_empty() {
-                Message::User(UserMessage { content })
-            } else {
-                Message::UserWithImages { content, images }
-            }
-        });
         // 排在用户消息之前：模型看到的最后一条仍是用户的话。
         self.append_custom_messages(1, &mut emit);
         let mut boundary_done = true;
-        if let Some(message) = user_message {
-            self.append_message(message, &mut emit);
+        if let Some(input) = input {
+            self.append_message(input, &mut emit);
         }
         if let Some(message) = self.image_input_error() {
             self.append_message(
@@ -876,7 +873,7 @@ impl Agent {
                     self.append_custom_messages(round + 1, &mut emit);
                 }
                 if let Some(input) = queued_input {
-                    self.append_message(Message::User(UserMessage { content: input }), &mut emit);
+                    self.append_message(input, &mut emit);
                 }
                 let mut retries = RetrySchedule::new(&self.config.retry);
                 let message = loop {

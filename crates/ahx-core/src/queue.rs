@@ -1,7 +1,7 @@
-use crate::CustomMessage;
+use crate::{CustomMessage, Message, UserMessage};
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
 };
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -13,6 +13,17 @@ pub struct QueueSnapshot {
 impl QueueSnapshot {
     pub fn is_empty(&self) -> bool {
         self.steering.is_empty() && self.follow_up.is_empty()
+    }
+}
+
+/// 递进去的一条的回执。
+#[derive(Clone, Debug)]
+pub struct Receipt(Weak<()>);
+
+impl Receipt {
+    /// 还没有读到，也没有收回。
+    pub fn waiting(&self) -> bool {
+        self.0.strong_count() > 0
     }
 }
 
@@ -34,27 +45,87 @@ impl Default for AgentQueue {
 
 #[derive(Default)]
 struct QueueState {
-    steering: VecDeque<String>,
+    steering: VecDeque<Posted<Speech>>,
     follow_up: VecDeque<String>,
     /// 后台的事的结果，不是用户说的话，界面取回用户消息时不动它。
-    notices: VecDeque<CustomMessage>,
+    notices: VecDeque<Posted<Notice>>,
+}
+
+/// 队列里的一条；取走之后，它的回执就不再有效。
+struct Posted<T> {
+    item: T,
+    held: Arc<()>,
+}
+
+/// 插进当前这一轮的一句话。
+enum Speech {
+    User(String),
+    /// 写明了来历的，例如用户直接对子代理说的。
+    Attributed(CustomMessage),
+}
+
+struct Notice {
+    message: CustomMessage,
+    /// 空闲时值得为它起一轮。
+    wakes: bool,
 }
 
 impl QueueState {
     fn snapshot(&self) -> QueueSnapshot {
         QueueSnapshot {
-            steering: self.steering.iter().cloned().collect(),
+            steering: self.steering.iter().map(|said| said.item.text()).collect(),
             follow_up: self.follow_up.iter().cloned().collect(),
+        }
+    }
+}
+
+impl<T> Posted<T> {
+    fn new(item: T) -> (Self, Receipt) {
+        let held = Arc::new(());
+        let receipt = Receipt(Arc::downgrade(&held));
+        (Self { item, held }, receipt)
+    }
+
+    fn holds(&self, receipt: &Receipt) -> bool {
+        std::ptr::eq(Arc::as_ptr(&self.held), receipt.0.as_ptr())
+    }
+}
+
+impl Speech {
+    fn text(&self) -> String {
+        match self {
+            Self::User(text) => text.clone(),
+            Self::Attributed(message) => message.content.clone(),
+        }
+    }
+}
+
+impl From<Speech> for Message {
+    fn from(speech: Speech) -> Self {
+        match speech {
+            Speech::User(content) => Self::User(UserMessage { content }),
+            Speech::Attributed(message) => Self::Custom(message),
         }
     }
 }
 
 impl AgentQueue {
     pub fn steer(&self, message: impl Into<String>) -> QueueSnapshot {
+        self.interject(Speech::User(message.into()));
+        self.snapshot()
+    }
+
+    /// 插一句写明了来历的话，和 [`steer`](Self::steer) 的排在一起。
+    pub fn steer_as(&self, message: CustomMessage) -> Receipt {
+        self.interject(Speech::Attributed(message))
+    }
+
+    fn interject(&self, speech: Speech) -> Receipt {
+        let (posted, receipt) = Posted::new(speech);
         let mut state = self.state.lock().expect("agent queue poisoned");
-        state.steering.push_back(message.into());
+        state.steering.push_back(posted);
         self.changes.send_replace(state.snapshot());
-        state.snapshot()
+        receipt
     }
 
     pub fn follow_up(&self, message: impl Into<String>) -> QueueSnapshot {
@@ -66,20 +137,33 @@ impl AgentQueue {
 
     /// 送来后台的事的结果。Agent 正在跑时随下一次请求送达；空闲时由宿主用
     /// [`run_queued`](crate::Agent::run_queued) 再起一轮。
-    pub fn post(&self, notice: CustomMessage) {
-        let mut state = self.state.lock().expect("agent queue poisoned");
-        state.notices.push_back(notice);
+    pub fn post(&self, notice: CustomMessage) -> Receipt {
+        self.notify(notice, true)
     }
 
-    pub fn has_notices(&self) -> bool {
-        let state = self.state.lock().expect("agent queue poisoned");
-        !state.notices.is_empty()
+    /// 留一条不急的：随下一次请求送达，不为它起一轮，也不为它多请求一次。
+    pub fn leave(&self, notice: CustomMessage) -> Receipt {
+        self.notify(notice, false)
+    }
+
+    fn notify(&self, message: CustomMessage, wakes: bool) -> Receipt {
+        let (posted, receipt) = Posted::new(Notice { message, wakes });
+        let mut state = self.state.lock().expect("agent queue poisoned");
+        state.notices.push_back(posted);
+        receipt
     }
 
     /// 逐个看还没送到的通知。
-    pub fn each_notice(&self, visit: impl FnMut(&CustomMessage)) {
+    pub fn each_notice(&self, mut visit: impl FnMut(&CustomMessage)) {
         let state = self.state.lock().expect("agent queue poisoned");
-        state.notices.iter().for_each(visit);
+        let notices = state.notices.iter();
+        notices.for_each(|notice| visit(&notice.item.message));
+    }
+
+    /// 有值得起一轮的通知；[`leave`](Self::leave) 留下的不算。
+    pub fn has_notices(&self) -> bool {
+        let state = self.state.lock().expect("agent queue poisoned");
+        state.notices.iter().any(|notice| notice.item.wakes)
     }
 
     /// 收回还没送到的某一类通知，例如换了分支，没有人要它们了。
@@ -87,12 +171,25 @@ impl AgentQueue {
         let mut state = self.state.lock().expect("agent queue poisoned");
         state
             .notices
-            .retain(|notice| notice.custom_type != custom_type);
+            .retain(|notice| notice.item.message.custom_type != custom_type);
+    }
+
+    /// 收回还没读到的一句插话；已经读到时返回 false。
+    pub fn retract(&self, receipt: &Receipt) -> bool {
+        let mut state = self.state.lock().expect("agent queue poisoned");
+        let mut steering = state.steering.iter();
+        let Some(at) = steering.position(|said| said.holds(receipt)) else {
+            return false;
+        };
+        state.steering.remove(at);
+        self.changes.send_replace(state.snapshot());
+        true
     }
 
     pub(crate) fn take_notices(&self) -> Vec<CustomMessage> {
         let mut state = self.state.lock().expect("agent queue poisoned");
-        state.notices.drain(..).collect()
+        let notices = state.notices.drain(..);
+        notices.map(|notice| notice.item.message).collect()
     }
 
     /// 等到用户插话；已经有插话在排队时马上返回。
@@ -109,10 +206,9 @@ impl AgentQueue {
     /// 取回还没送出的用户消息，例如中断后放回输入框；通知留着。
     pub fn clear(&self) -> QueueSnapshot {
         let mut state = self.state.lock().expect("agent queue poisoned");
-        let pending = QueueSnapshot {
-            steering: state.steering.drain(..).collect(),
-            follow_up: state.follow_up.drain(..).collect(),
-        };
+        let pending = state.snapshot();
+        state.steering.clear();
+        state.follow_up.clear();
         self.changes.send_replace(state.snapshot());
         pending
     }
@@ -133,22 +229,18 @@ impl AgentQueue {
         self.changes.subscribe()
     }
 
-    pub(crate) fn pop_steering(&self) -> Option<String> {
+    pub(crate) fn pop_steering(&self) -> Option<Message> {
         let mut state = self.state.lock().expect("agent queue poisoned");
-        let message = state.steering.pop_front();
-        if message.is_some() {
-            self.changes.send_replace(state.snapshot());
-        }
-        message
+        let said = state.steering.pop_front()?;
+        self.changes.send_replace(state.snapshot());
+        Some(said.item.into())
     }
 
-    pub(crate) fn pop_follow_up(&self) -> Option<String> {
+    pub(crate) fn pop_follow_up(&self) -> Option<Message> {
         let mut state = self.state.lock().expect("agent queue poisoned");
-        let message = state.follow_up.pop_front();
-        if message.is_some() {
-            self.changes.send_replace(state.snapshot());
-        }
-        message
+        let content = state.follow_up.pop_front()?;
+        self.changes.send_replace(state.snapshot());
+        Some(Message::User(UserMessage { content }))
     }
 }
 
@@ -173,9 +265,13 @@ mod tests {
                 follow_up: vec!["after".into()]
             }
         );
-        assert_eq!(queue.pop_steering().as_deref(), Some("guide"));
+        let user = |content: &str| {
+            let content = content.to_owned();
+            Some(Message::User(UserMessage { content }))
+        };
+        assert_eq!(queue.pop_steering(), user("guide"));
         assert_eq!(queue.pop_steering(), None);
-        assert_eq!(queue.pop_follow_up().as_deref(), Some("after"));
+        assert_eq!(queue.pop_follow_up(), user("after"));
         assert!(!queue.has_items());
         queue.steer("restore");
         assert_eq!(queue.clear().steering, ["restore"]);
@@ -191,20 +287,22 @@ mod tests {
                 content: "done".into(),
                 display: true,
                 details: None,
-            });
+            })
         };
         queue.steer("guide");
-        post("job");
+        let job = post("job");
         // 放回输入框的只有用户的话。
         assert_eq!(queue.clear().steering, ["guide"]);
         assert!(queue.has_notices() && !queue.has_items());
 
-        post("other");
+        let other = post("other");
         queue.withdraw("job");
+        assert!(!job.waiting() && other.waiting());
         assert_eq!(queue.take_notices().len(), 1);
-        post("job");
+        assert!(!other.waiting());
+        let last = post("job");
         queue.reset();
-        assert!(!queue.has_notices());
+        assert!(!queue.has_notices() && !last.waiting());
     }
 
     #[tokio::test]

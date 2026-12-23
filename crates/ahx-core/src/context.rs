@@ -290,10 +290,8 @@ pub fn estimate_entries_tokens(entries: &[Entry]) -> u64 {
     context_usage(&active_branch(entries), 0).used_tokens
 }
 
-pub(crate) fn context_usage<E: Borrow<Entry>>(
-    branch: &[E],
-    context_window: u64,
-) -> crate::ContextUsage {
+/// 一条分支占了上下文多少：有回复报过用量就以它为准，之后的按字数估计。
+pub fn context_usage<E: Borrow<Entry>>(branch: &[E], context_window: u64) -> crate::ContextUsage {
     let projected = projected_entries(branch);
     // 第 `index` 条之后有没有带用量的回复。上下文的末尾就是它之后的那些条目。
     let answered_since = |index: usize| {
