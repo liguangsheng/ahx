@@ -1,13 +1,13 @@
-//! 插件钩子的语义：状态跟随分支、请求边界上的插话、启用条件。
+//! 插件钩子的语义：状态跟随分支、请求边界上的插话、启用条件；以及后台的事的结果怎么送达。
 
 mod common;
 
 use ahx_core::{
     Agent, AgentConfig, AgentEvent, AgentQueue, AssistantMessage, Boundary, Branch,
-    CancellationToken, CompactionSettings, CompletionRequest, ContentBlock, CustomMessage, Entry,
-    EntryPayload, Message, Model, ModelError, Plugin, PluginManifest, SessionId, StopReason,
-    TextSink, Tool, ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry,
-    TurnEndReason, Usage, async_trait,
+    CancellationToken, CompactionSettings, CompletionRequest, ContentBlock, CustomMessage,
+    EntryPayload, History, Message, Model, ModelError, Plugin, PluginManifest, SessionId,
+    StopReason, TextSink, Tool, ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput,
+    ToolRegistry, TurnEndReason, Usage, async_trait,
 };
 use common::Log;
 use serde_json::{Value, json};
@@ -135,9 +135,9 @@ impl Plugin for Plan {
         vec![Box::new(PlanTool(self.clone()))]
     }
 
-    fn load_branch(&self, branch: &[&Entry]) {
+    fn load_branch(&self, history: History<'_>) {
         *self.current.lock().unwrap() =
-            branch.iter().rev().find_map(|entry| match &entry.payload {
+            history.iter().rev().find_map(|entry| match &entry.payload {
                 EntryPayload::Message(Message::ToolResult(result))
                     if result.tool_name == "plan" =>
                 {
@@ -369,4 +369,96 @@ async fn plugin_without_selected_tools_is_inactive() {
     rig.turn("one").await;
     assert!(rig.boundaries().is_empty());
     assert!(rig.agent.plugins().manifests().is_empty());
+}
+
+/// 后台的事的结果。
+fn notice(text: &str) -> CustomMessage {
+    CustomMessage {
+        custom_type: "job".into(),
+        content: text.into(),
+        display: true,
+        details: None,
+    }
+}
+
+/// 模型回复的同时送来一条结果。
+fn posting(queue: AgentQueue, text: &'static str) -> Hook {
+    Box::new(move || queue.post(notice(text)))
+}
+
+#[tokio::test]
+async fn notice_while_busy_joins_the_next_request() {
+    let mut rig = rig(true);
+    let queue = rig.agent.queue_handle();
+    let both: Hook = Box::new(move || {
+        queue.steer("adjust");
+        queue.post(notice("REPORT"));
+    });
+    rig.then_with(save_plan("a"), both).then(say("ok"));
+    rig.turn("go").await;
+    // 排在工具结果之后；用户插的话仍是最后一条。
+    assert_eq!(
+        rig.requests()[1],
+        [
+            "user:go",
+            "assistant:",
+            "tool:saved",
+            "user:REPORT",
+            "user:adjust"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn notice_arriving_with_the_last_reply_extends_the_turn() {
+    let mut rig = rig(true);
+    let hook = posting(rig.agent.queue_handle(), "REPORT");
+    rig.then_with(say("bye"), hook).then(say("noted"));
+    let result = rig
+        .agent
+        .run_turn("go", CancellationToken::new(), |_| {})
+        .await;
+    assert_eq!((result.response.as_str(), result.rounds), ("noted", 2));
+    assert_eq!(
+        rig.requests()[1],
+        ["user:go", "assistant:bye", "user:REPORT"]
+    );
+}
+
+#[tokio::test]
+async fn idle_notices_start_a_turn_of_their_own() {
+    let mut rig = rig(true);
+    let cancellation = CancellationToken::new;
+    assert!(rig.agent.run_queued(cancellation(), |_| {}).await.is_none());
+
+    let queue = rig.agent.queue_handle();
+    queue.post(notice("ONE"));
+    queue.post(notice("TWO"));
+    rig.then(say("noted"));
+    let result = rig.agent.run_queued(cancellation(), |_| {}).await.unwrap();
+    assert_eq!(result.end_reason, TurnEndReason::Completed);
+    // 同时到的合并在一次请求里，不带用户消息。
+    assert_eq!(rig.requests(), [["user:ONE", "user:TWO"]]);
+    assert!(!queue.has_notices());
+
+    // 用户先说了话，就随那句话送达。
+    queue.post(notice("THREE"));
+    rig.then(say("ok"));
+    rig.turn("next").await;
+    let request = rig.requests()[1].clone();
+    assert_eq!(request[request.len() - 2..], ["user:THREE", "user:next"]);
+}
+
+#[tokio::test]
+async fn notices_do_not_reach_another_session() {
+    let mut rig = rig(true);
+    let queue = rig.agent.queue_handle();
+    queue.post(notice("STALE"));
+    rig.agent.start_new_session(SessionId::now_v7());
+    queue.post(notice("STALE"));
+    rig.agent
+        .replace_session(SessionId::now_v7(), Branch::default());
+    rig.then(say("ok"));
+    rig.turn("fresh").await;
+    assert_eq!(rig.requests(), [["user:fresh"]]);
 }

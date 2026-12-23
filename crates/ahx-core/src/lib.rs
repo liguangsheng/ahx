@@ -20,7 +20,7 @@ pub use context::{
 };
 pub use model::{AdapterIdentity, DeltaSink, Model, ModelError, RetryInfo, TextSink};
 pub use plugin::{
-    Boundary, Plugin, PluginManifest, Plugins, RegistryError, Tool, ToolError, ToolOutput,
+    Boundary, History, Plugin, PluginManifest, Plugins, RegistryError, Tool, ToolError, ToolOutput,
     ToolPrompt, ToolRegistry,
 };
 pub use queue::{AgentQueue, QueueSnapshot};

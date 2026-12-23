@@ -152,12 +152,17 @@ impl Agent {
             output_tokens: 0,
             compacted,
         };
-        let branch: Vec<&Entry> = earlier_results.iter().chain(&self.entries).collect();
-        self.plugins.load_branch(&branch);
+        self.plugins.load_branch(crate::History {
+            earlier_results,
+            context: &self.entries,
+        });
     }
 
-    /// 请求模型之前让插件插话；返回的消息写入日志，随这次请求发出。
-    fn append_plugin_messages(&mut self, round: usize, emit: &mut impl FnMut(AgentEvent)) {
+    /// 请求模型之前先送到后台的事的结果，再让插件插话；都写入日志，随这次请求发出。
+    fn append_custom_messages(&mut self, round: usize, emit: &mut impl FnMut(AgentEvent)) {
+        for notice in self.queue.take_notices() {
+            self.append_message(Message::Custom(notice), emit);
+        }
         let SinceRequest {
             output_tokens,
             compacted,
@@ -233,7 +238,7 @@ impl Agent {
 
     /// 换到另一个会话的一条分支；`set_log` 由调用方另外设。
     pub fn replace_session(&mut self, session_id: SessionId, branch: impl Into<Branch>) {
-        self.queue.clear();
+        self.queue.reset();
         self.session_id = session_id;
         self.open_branch(branch);
     }
@@ -278,7 +283,7 @@ impl Agent {
 
     /// 新会话保留模型和工具，清除消息与待发队列。
     pub fn start_new_session(&mut self, session_id: SessionId) {
-        self.queue.clear();
+        self.queue.reset();
         self.session_id = session_id;
         self.entries.clear();
         self.context_usage.used_tokens = 0;
@@ -691,7 +696,7 @@ impl Agent {
     }
 
     pub fn clear_history(&mut self) {
-        self.queue.clear();
+        self.queue.reset();
         self.entries.clear();
         self.session_id = SessionId::new_v4();
         self.count_context();
@@ -726,6 +731,7 @@ impl Agent {
         .is_ok()
     }
 
+    /// 为排队的内容起一轮：先是用户的话，没有时为后台的事的结果，都没有时返回 None。
     pub async fn run_queued(
         &mut self,
         cancellation: CancellationToken,
@@ -735,14 +741,16 @@ impl Agent {
             return None;
         }
         let (input, skip_initial_steering) = if let Some(message) = self.queue.pop_steering() {
-            (message, true)
+            (Some(message), true)
+        } else if let Some(message) = self.queue.pop_follow_up() {
+            (Some(message), false)
         } else {
-            (self.queue.pop_follow_up()?, false)
+            self.queue.has_notices().then_some((None, false))?
         };
         self.emit_queue_update(&mut emit);
         Some(
             self.run_prompt(
-                &input,
+                input.as_deref(),
                 Vec::new(),
                 skip_initial_steering,
                 cancellation,
@@ -770,19 +778,20 @@ impl Agent {
         cancellation: CancellationToken,
         emit: impl FnMut(AgentEvent) + Send,
     ) -> TurnResult {
-        self.run_prompt(input, images, false, cancellation, emit)
+        self.run_prompt(Some(input), images, false, cancellation, emit)
             .await
     }
 
+    /// `input` 为 None 时没有用户的话，这一轮是为后台的事的结果起的。
     async fn run_prompt(
         &mut self,
-        input: &str,
+        input: Option<&str>,
         images: Vec<crate::ImageContent>,
         mut skip_initial_steering: bool,
         cancellation: CancellationToken,
         mut emit: impl FnMut(AgentEvent) + Send,
     ) -> TurnResult {
-        if input.trim().is_empty() {
+        if input.is_some_and(|input| input.trim().is_empty()) {
             emit(AgentEvent::RunStarted);
             return finish_run(
                 String::new(),
@@ -814,20 +823,20 @@ impl Agent {
         }
         let mut overflow_recovery_attempted = false;
         emit(AgentEvent::RunStarted);
-        let user_message = if images.is_empty() {
-            Message::User(UserMessage {
-                content: input.to_owned(),
-            })
-        } else {
-            Message::UserWithImages {
-                content: input.to_owned(),
-                images,
+        let user_message = input.map(|input| {
+            let content = input.to_owned();
+            if images.is_empty() {
+                Message::User(UserMessage { content })
+            } else {
+                Message::UserWithImages { content, images }
             }
-        };
-        // 插件消息排在用户消息之前：模型看到的最后一条仍是用户的话。
-        self.append_plugin_messages(1, &mut emit);
+        });
+        // 排在用户消息之前：模型看到的最后一条仍是用户的话。
+        self.append_custom_messages(1, &mut emit);
         let mut boundary_done = true;
-        self.append_message(user_message, &mut emit);
+        if let Some(message) = user_message {
+            self.append_message(message, &mut emit);
+        }
         if let Some(message) = self.image_input_error() {
             self.append_message(
                 Message::Assistant(error_assistant(Vec::new(), message.clone())),
@@ -864,7 +873,7 @@ impl Agent {
                     round = 0;
                 }
                 if !std::mem::take(&mut boundary_done) && !cancellation.is_cancelled() {
-                    self.append_plugin_messages(round + 1, &mut emit);
+                    self.append_custom_messages(round + 1, &mut emit);
                 }
                 if let Some(input) = queued_input {
                     self.append_message(Message::User(UserMessage { content: input }), &mut emit);
@@ -1064,7 +1073,9 @@ impl Agent {
                 // 压缩后已有成功回复，说明任务在推进；之后再溢出可以重新压缩，同 Pi。
                 overflow_recovery_attempted = false;
                 if calls.is_empty() {
-                    if !cancellation.is_cancelled() && !self.queue.snapshot().steering.is_empty() {
+                    if !cancellation.is_cancelled()
+                        && (self.queue.has_notices() || !self.queue.snapshot().steering.is_empty())
+                    {
                         if crate::compaction::should_compact(
                             self.context_usage.used_tokens,
                             self.model.context_window(),
@@ -1082,7 +1093,7 @@ impl Agent {
                         }
                         if !cancellation.is_cancelled() {
                             pending_input = self.queue.pop_steering();
-                            if pending_input.is_some() {
+                            if pending_input.is_some() || self.queue.has_notices() {
                                 continue;
                             }
                         }

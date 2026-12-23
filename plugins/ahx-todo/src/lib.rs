@@ -13,7 +13,7 @@ pub use record::record;
 
 use action::Action;
 use ahx_core::{
-    Boundary, CustomMessage, Entry, EntryPayload, Message, Plugin, PluginManifest, Tool,
+    Boundary, CustomMessage, Entry, EntryPayload, History, Message, Plugin, PluginManifest, Tool,
     ToolContext, ToolDefinition, ToolError, ToolOutput, ToolPrompt, async_trait,
 };
 use ahx_view::PluginView;
@@ -138,12 +138,11 @@ impl Plugin for TodoPlugin {
         vec![Box::new(TodoTool(self.clone()))]
     }
 
-    fn load_branch(&self, branch: &[&Entry]) {
+    fn load_branch(&self, history: History<'_>) {
         *self.state() = State {
-            plan: branch
+            plan: history
                 .iter()
                 .rev()
-                .copied()
                 .find_map(saved_plan)
                 .unwrap_or_default(),
             ..State::default()

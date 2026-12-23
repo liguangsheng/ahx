@@ -65,6 +65,22 @@ pub enum Boundary {
     },
 }
 
+/// 插件看得到的活动分支。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct History<'a> {
+    /// 已经压缩掉的那一段里，插件的工具留下的结果；那一段的其余内容不在里面。
+    pub earlier_results: &'a [Entry],
+    /// 还在上下文里的条目。
+    pub context: &'a [Entry],
+}
+
+impl<'a> History<'a> {
+    /// 从前往后，先是压缩掉的那一段。
+    pub fn iter(self) -> impl DoubleEndedIterator<Item = &'a Entry> {
+        self.earlier_results.iter().chain(self.context)
+    }
+}
+
 /// 插件和它的工具共用一份内部状态。`load_branch`、`on_boundary` 在 Agent 任务上同步调用，
 /// 只应读写内存。
 pub trait Plugin: Send + Sync {
@@ -77,8 +93,7 @@ pub trait Plugin: Send + Sync {
     }
 
     /// 从活动分支重建状态：会话开始后，以及每次切换分支后调用。
-    /// 里面有上下文里的条目，以及更早的、插件的工具留下的结果；其余压缩掉的内容不在里面。
-    fn load_branch(&self, _: &[&Entry]) {}
+    fn load_branch(&self, _: History<'_>) {}
 
     /// 返回的消息写入会话，随下一次请求发给模型。
     fn on_boundary(&self, _: &Boundary) -> Vec<CustomMessage> {
@@ -95,9 +110,9 @@ impl Plugins {
         self.0.iter().map(|plugin| plugin.manifest()).collect()
     }
 
-    pub(crate) fn load_branch(&self, branch: &[&Entry]) {
+    pub(crate) fn load_branch(&self, history: History<'_>) {
         for plugin in &self.0 {
-            plugin.load_branch(branch);
+            plugin.load_branch(history);
         }
     }
 

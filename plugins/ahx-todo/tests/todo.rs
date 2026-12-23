@@ -1,7 +1,7 @@
 //! 期望值由 scripts/pi_todo_fixtures.mjs 驱动原扩展生成。
 use ahx_core::{
-    Boundary, Entry, EntryPayload, Message, Plugin, SessionId, Tool, ToolContext, ToolOutput,
-    ToolResultMessage,
+    Boundary, Entry, EntryPayload, History, Message, Plugin, SessionId, Tool, ToolContext,
+    ToolOutput, ToolResultMessage,
 };
 use ahx_todo::TodoPlugin;
 use serde_json::{Value, json};
@@ -118,10 +118,13 @@ async fn plan_is_restored_from_the_latest_usable_result_on_the_branch() {
         result_entry(1, &second, true),
         result_entry(2, &broken, false),
     ];
-    plugin.load_branch(&branch.each_ref());
+    plugin.load_branch(History {
+        context: &branch,
+        ..History::default()
+    });
     assert_eq!(panel(&plugin), ["1. A · 0/1", "   ○ first"]);
 
-    plugin.load_branch(&[]);
+    plugin.load_branch(History::default());
     assert!(panel(&plugin).is_empty());
     assert_eq!(
         call(&plugin, &json!({"action":"view"}))
@@ -143,6 +146,9 @@ async fn finished_plan_from_an_old_session_is_not_shown() {
     assert_eq!(panel(&source), ["1. A · 1/1", "   1 项完成"]);
 
     let plugin = TodoPlugin::default();
-    plugin.load_branch(&[&result_entry(0, &output, false)]);
+    plugin.load_branch(History {
+        context: &[result_entry(0, &output, false)],
+        ..History::default()
+    });
     assert!(panel(&plugin).is_empty());
 }
