@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     app::{
-        tree::{TreeMode, TreePicker},
+        tree::{Row, TreeMode, TreePicker},
         window,
     },
     text::{plain, truncate},
@@ -57,20 +57,21 @@ pub(super) fn panel(picker: &TreePicker, theme: &Theme, width: usize, height: us
     // 列表之后还有计数、空行和底边。
     let rows = height.saturating_sub(lines.len() + 3).max(1);
     let visible = picker.visible();
-    let shape = Shape::new(&picker.entries, &visible, picker.current_leaf.as_deref());
+    let shape = Shape::new(&picker.rows, &visible, picker.current_leaf.as_deref());
     let shown = window(picker.selected, visible.len(), rows);
     for index in shown.clone() {
-        let entry = visible[index];
+        let row = visible[index];
         let selected = index == picker.selected;
         let mut line = Line::from(vec![
             Span::styled(if selected { "› " } else { "  " }, theme.fg(Token::Accent)),
-            Span::styled(shape.guide(entry), dim),
+            Span::styled(shape.guide(row), dim),
         ]);
-        if shape.active.contains(entry.id.as_str()) {
+        if shape.active.contains(row.id.as_str()) {
             line.push_span(Span::styled("• ", theme.fg(Token::Accent)));
         }
-        line.spans.extend(shape.describe(entry, theme));
-        line = truncate(&line, width, "");
+        let label = row.label.iter();
+        line.extend(label.map(|(token, text)| Span::styled(text.as_str(), theme.fg(*token))));
+        let mut line = truncate(&line, width, "");
         if selected {
             for span in &mut line.spans {
                 span.style = span.style.add_modifier(Modifier::BOLD);
@@ -108,25 +109,23 @@ struct Shape<'a> {
     parents: HashMap<&'a str, Option<&'a str>>,
     /// 每个父条目的子条目，按先后排列。
     children: HashMap<Option<&'a str>, Vec<&'a str>>,
-    calls: HashMap<&'a str, &'a ToolCall>,
     active: HashSet<&'a str>,
 }
 
 impl<'a> Shape<'a> {
-    /// `entries` 里父条目总在子条目前面，见 `TreePicker::entries`。
-    fn new(entries: &'a [Entry], visible: &[&'a Entry], leaf: Option<&'a str>) -> Self {
-        let visible: HashSet<&str> = visible.iter().map(|entry| entry.id.as_str()).collect();
+    /// `rows` 里父条目总在子条目前面，见 `TreePicker::rows`。
+    fn new(rows: &'a [Row], visible: &[&'a Row], leaf: Option<&'a str>) -> Self {
+        let visible: HashSet<&str> = visible.iter().map(|row| row.id.as_str()).collect();
         // 每个条目往上最近的、显示出来的一条，自己也算。
         let mut nearest: HashMap<&str, Option<&str>> = HashMap::new();
         let mut shape = Self {
             parents: HashMap::new(),
             children: HashMap::new(),
-            calls: HashMap::new(),
             active: HashSet::new(),
         };
-        for entry in entries {
-            let id = entry.id.as_str();
-            let parent = entry.parent_id.as_deref();
+        for row in rows {
+            let id = row.id.as_str();
+            let parent = row.parent.as_deref();
             let parent = parent.and_then(|parent| nearest.get(parent).copied().flatten());
             if visible.contains(id) {
                 shape.parents.insert(id, parent);
@@ -135,28 +134,23 @@ impl<'a> Shape<'a> {
             } else {
                 nearest.insert(id, parent);
             }
-            if let EntryPayload::Message(Message::Assistant(message)) = &entry.payload {
-                for call in message.tool_calls() {
-                    shape.calls.insert(&call.id, call);
-                }
-            }
         }
         let mut current = leaf;
-        for entry in entries.iter().rev() {
-            if current == Some(entry.id.as_str()) {
-                shape.active.insert(&entry.id);
-                current = entry.parent_id.as_deref();
+        for row in rows.iter().rev() {
+            if current == Some(row.id.as_str()) {
+                shape.active.insert(&row.id);
+                current = row.parent.as_deref();
             }
         }
         shape
     }
 
     /// 只在分叉处缩进，例如 `├─ `、`│  └─ `。
-    fn guide(&self, entry: &'a Entry) -> String {
+    fn guide(&self, row: &'a Row) -> String {
         let above = |id: &str| self.parents.get(id).copied().flatten();
-        let mut path = vec![entry.id.as_str()];
-        let mut seen = HashSet::from([entry.id.as_str()]);
-        let mut parent = above(&entry.id);
+        let mut path = vec![row.id.as_str()];
+        let mut seen = HashSet::from([row.id.as_str()]);
+        let mut parent = above(&row.id);
         while let Some(id) = parent
             && seen.insert(id)
         {
@@ -180,81 +174,71 @@ impl<'a> Shape<'a> {
         }
         guide
     }
+}
 
-    fn describe(&self, entry: &Entry, theme: &Theme) -> Vec<Span<'static>> {
-        let paint = |text: String, token| Span::styled(text, theme.fg(token));
-        let labelled = |label: &str, token, text: &str| {
-            vec![
-                paint(label.to_owned(), token),
-                paint(one_line(text), Token::Text),
-            ]
-        };
-        match &entry.payload {
-            EntryPayload::Message(message) => match message {
-                Message::User(user) => labelled("user: ", Token::Accent, &user.content),
-                Message::UserWithImages { content, .. } => {
-                    labelled("user: ", Token::Accent, content)
+/// 条目显示成什么文字，各段是什么颜色。`calls` 是工具调用的编号和写法，见 [`describe_call`]。
+pub(crate) fn describe(entry: &Entry, calls: &HashMap<String, String>) -> Vec<(Token, String)> {
+    let labelled = |label: &str, token, text: &str| {
+        vec![(token, label.to_owned()), (Token::Text, one_line(text))]
+    };
+    match &entry.payload {
+        EntryPayload::Message(message) => match message {
+            Message::User(user) => labelled("user: ", Token::Accent, &user.content),
+            Message::UserWithImages { content, .. } => labelled("user: ", Token::Accent, content),
+            Message::Assistant(message) => {
+                let text = message.text();
+                if !text.trim().is_empty() {
+                    return labelled("assistant: ", Token::Success, &text);
                 }
-                Message::Assistant(message) => {
-                    let text = message.text();
-                    if !text.trim().is_empty() {
-                        return labelled("assistant: ", Token::Success, &text);
+                let note = match &message.error_message {
+                    Some(error) => (Token::Error, one_line(error)),
+                    None if message.stop_reason == ahx_core::StopReason::Aborted => {
+                        (Token::Muted, "(aborted)".into())
                     }
-                    let (note, token) = match &message.error_message {
-                        Some(error) => (one_line(error), Token::Error),
-                        None if message.stop_reason == ahx_core::StopReason::Aborted => {
-                            ("(aborted)".into(), Token::Muted)
-                        }
-                        None => ("(no content)".into(), Token::Muted),
-                    };
-                    vec![
-                        paint("assistant: ".into(), Token::Success),
-                        paint(note, token),
-                    ]
-                }
-                Message::ToolResult(result) | Message::ToolResultWithImages { result, .. } => {
-                    let text = match self.calls.get(result.tool_call_id.as_str()) {
-                        Some(call) => describe_call(call),
-                        None => format!("[{}]", result.tool_name),
-                    };
-                    vec![paint(text, Token::Muted)]
-                }
-                Message::BashExecution(bash) => {
-                    let text = format!("[bash]: {}", one_line(&bash.command));
-                    vec![paint(text, Token::Dim)]
-                }
-                Message::System(_) => vec![paint("[system]".into(), Token::Dim)],
-                Message::Custom(custom) => {
-                    let label = format!("[{}]: ", plain(&custom.custom_type));
-                    labelled(&label, Token::CustomMessageLabel, &custom.content)
-                }
-                Message::CompactionSummary { tokens_before, .. } => {
-                    vec![paint(compaction(*tokens_before), Token::BorderAccent)]
-                }
-            },
-            EntryPayload::Compaction(entry) => {
-                vec![paint(compaction(entry.tokens_before), Token::BorderAccent)]
+                    None => (Token::Muted, "(no content)".into()),
+                };
+                vec![(Token::Success, "assistant: ".into()), note]
             }
-            EntryPayload::CompactionFailure { error_message, .. } => {
-                labelled("[compaction failed]: ", Token::Error, error_message)
+            Message::ToolResult(result) | Message::ToolResultWithImages { result, .. } => {
+                let call = calls.get(&result.tool_call_id).cloned();
+                let text = call.unwrap_or_else(|| format!("[{}]", result.tool_name));
+                vec![(Token::Muted, text)]
             }
-            EntryPayload::ModelChange { model_id, .. } => {
-                vec![paint(format!("[model: {}]", plain(model_id)), Token::Dim)]
+            Message::BashExecution(bash) => {
+                let text = format!("[bash]: {}", one_line(&bash.command));
+                vec![(Token::Dim, text)]
             }
-            EntryPayload::ThinkingLevelChange { level } => {
-                vec![paint(format!("[thinking: {level}]"), Token::Dim)]
+            Message::System(_) => vec![(Token::Dim, "[system]".into())],
+            Message::Custom(custom) => {
+                let label = format!("[{}]: ", plain(&custom.custom_type));
+                labelled(&label, Token::CustomMessageLabel, &custom.content)
             }
-            EntryPayload::SessionInfo { name } => {
-                let name = name.as_deref().unwrap_or("empty");
-                vec![paint(format!("[title: {}]", one_line(name)), Token::Dim)]
+            Message::CompactionSummary { tokens_before, .. } => {
+                vec![(Token::BorderAccent, compaction(*tokens_before))]
             }
-            EntryPayload::ContextOmission { target_id } => {
-                vec![paint(format!("[context omit: {target_id}]"), Token::Dim)]
-            }
-            EntryPayload::TurnStatus {
-                outcome, ended_at, ..
-            } => vec![paint(format!("[turn: {outcome} · {ended_at}]"), Token::Dim)],
+        },
+        EntryPayload::Compaction(entry) => {
+            vec![(Token::BorderAccent, compaction(entry.tokens_before))]
         }
+        EntryPayload::CompactionFailure { error_message, .. } => {
+            labelled("[compaction failed]: ", Token::Error, error_message)
+        }
+        EntryPayload::ModelChange { model_id, .. } => {
+            vec![(Token::Dim, format!("[model: {}]", plain(model_id)))]
+        }
+        EntryPayload::ThinkingLevelChange { level } => {
+            vec![(Token::Dim, format!("[thinking: {level}]"))]
+        }
+        EntryPayload::SessionInfo { name } => {
+            let name = name.as_deref().unwrap_or("empty");
+            vec![(Token::Dim, format!("[title: {}]", one_line(name)))]
+        }
+        EntryPayload::ContextOmission { target_id } => {
+            vec![(Token::Dim, format!("[context omit: {target_id}]"))]
+        }
+        EntryPayload::TurnStatus {
+            outcome, ended_at, ..
+        } => vec![(Token::Dim, format!("[turn: {outcome} · {ended_at}]"))],
     }
 }
 
@@ -269,7 +253,7 @@ fn one_line(text: &str) -> String {
 }
 
 /// 例如 `[read: src/main.rs:5-7]`、`[bash: cargo test]`。
-fn describe_call(call: &ToolCall) -> String {
+pub(crate) fn describe_call(call: &ToolCall) -> String {
     let argument = |key: &str| call.arguments[key].as_str().unwrap_or_default();
     let path = |default: &str| {
         let path = argument("path");

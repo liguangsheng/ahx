@@ -6,7 +6,7 @@ use crate::transcript::{
     TurnSummary,
 };
 use ahx_core::EntryPayload;
-use ahx_host::{AssistantMessage, StopReason};
+use ahx_host::{AssistantMessage, ReplyUsage, StopReason};
 use serde_json::Value;
 
 pub(super) fn local_timestamp() -> String {
@@ -332,7 +332,7 @@ impl App {
     }
 
     fn show_assistant(&mut self, message: &AssistantMessage) {
-        self.add_usage(message);
+        self.add_usage(&message.into());
         if !std::mem::take(&mut self.streamed) {
             for block in &message.content {
                 match block {
@@ -424,20 +424,20 @@ impl App {
         }
     }
 
-    pub(super) fn add_usage(&mut self, message: &AssistantMessage) {
+    pub(super) fn add_usage(&mut self, reply: &ReplyUsage) {
         let Usage {
             input,
             output,
             cache_read,
             cache_write,
             ..
-        } = message.usage;
+        } = reply.usage;
         self.spending.input += input;
         self.spending.output += output;
         self.spending.cache_read += cache_read;
         self.spending.cache_write += cache_write;
-        if let (Some(provider), Some(model)) = (&message.provider, &message.model)
-            && let Some(price) = self.catalog.price(provider, model, &message.usage)
+        if let (Some(provider), Some(model)) = (&reply.provider, &reply.model)
+            && let Some(price) = self.catalog.price(provider, model, &reply.usage)
         {
             self.spending.cost += price;
         }

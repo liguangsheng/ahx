@@ -184,18 +184,18 @@ pub enum EntryPayload {
 
 /// 条目 id：8 位十六进制，同 Pi 的常见形状。
 /// 位数少，长会话里会碰巧重复：和祖先重复时父子链绕成一圈，更早的历史就不再发给模型。
-/// 所以避开 `entries` 里已有的；`entries` 是整个会话的，各条分支都算。
-pub fn new_entry_id(entries: &[Entry]) -> String {
-    unused_id(entries, || {
+/// 所以避开已经用过的；`taken` 要看整个会话，各条分支都算。
+pub fn new_entry_id(taken: impl Fn(&str) -> bool) -> String {
+    unused_id(taken, || {
         let hex = Uuid::new_v4().simple().to_string();
         hex[..8].to_owned()
     })
 }
 
-fn unused_id(entries: &[Entry], mut random: impl FnMut() -> String) -> String {
+fn unused_id(taken: impl Fn(&str) -> bool, mut random: impl FnMut() -> String) -> String {
     loop {
         let id = random();
-        if entries.iter().all(|entry| entry.id != id) {
+        if !taken(&id) {
             return id;
         }
     }
@@ -256,22 +256,19 @@ mod entry_tests {
 
     #[test]
     fn entry_ids_are_eight_hex_characters() {
-        let id = new_entry_id(&[]);
+        let id = new_entry_id(|_| false);
         assert_eq!(id.len(), 8);
         assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]
     fn entry_ids_skip_the_ones_in_use() {
-        let used = ["aaaaaaaa", "bbbbbbbb"].map(|id| Entry {
-            id: id.into(),
-            parent_id: None,
-            timestamp: now_iso8601(),
-            timestamp_ms: 0,
-            payload: EntryPayload::SessionInfo { name: None },
-        });
+        let used = ["aaaaaaaa", "bbbbbbbb"];
         let mut candidates = ["bbbbbbbb", "aaaaaaaa", "cccccccc"].into_iter();
-        let id = unused_id(&used, || candidates.next().unwrap().into());
+        let id = unused_id(
+            |id| used.contains(&id),
+            || candidates.next().unwrap().into(),
+        );
         assert_eq!(id, "cccccccc");
     }
 }
@@ -698,6 +695,7 @@ pub enum AgentEvent {
         aborted: bool,
         will_retry: bool,
         error_message: Option<String>,
+        /// 压缩后还在上下文里的条目；没有压缩成功时为空。
         entries: Vec<Entry>,
     },
     SummarizationRetryScheduled {

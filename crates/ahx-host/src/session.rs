@@ -1,126 +1,19 @@
+mod directory;
+mod log;
+
+pub use directory::{ReplyUsage, SavedBranch};
+pub use log::SessionLog;
+
 use ahx_core::{Entry, EntryPayload, Message};
+use anyhow::Context;
+use directory::{Directory, Head, copy_all, field};
+use log::Lines;
 use serde_json::{Value, json};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
+    fs::{self, File},
+    io::BufReader,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
 };
-
-#[derive(Clone)]
-pub(crate) struct Recorder {
-    inner: Arc<RecorderInner>,
-}
-
-struct RecorderInner {
-    path: PathBuf,
-    state: Mutex<RecorderState>,
-}
-
-enum RecorderState {
-    Pending(Vec<Value>),
-    Open(File),
-    Disabled,
-}
-
-impl Recorder {
-    pub(crate) fn path(&self) -> &Path {
-        &self.inner.path
-    }
-
-    fn open_existing(path: &Path) -> io::Result<Self> {
-        let file = OpenOptions::new().append(true).open(path)?;
-        Ok(Self {
-            inner: Arc::new(RecorderInner {
-                path: path.to_path_buf(),
-                state: Mutex::new(RecorderState::Open(file)),
-            }),
-        })
-    }
-
-    fn pending(path: PathBuf, header: Value) -> Self {
-        Self {
-            inner: Arc::new(RecorderInner {
-                path,
-                state: Mutex::new(RecorderState::Pending(vec![header])),
-            }),
-        }
-    }
-
-    pub(crate) fn append(&self, entry: &Entry) {
-        self.append_value(entry_value(entry));
-    }
-
-    fn append_value(&self, value: Value) {
-        let starts_conversation = value["type"] == "message"
-            && matches!(
-                value["message"]["role"].as_str(),
-                Some("user" | "assistant")
-            );
-        let mut state = self.inner.state.lock().expect("session file lock");
-        let result = match &mut *state {
-            RecorderState::Open(file) => write_entry(file, &value),
-            RecorderState::Pending(pending) => {
-                pending.push(value);
-                if !starts_conversation {
-                    return;
-                }
-                let result = (|| {
-                    let parent = self.inner.path.parent().ok_or_else(|| {
-                        io::Error::new(io::ErrorKind::InvalidInput, "session path has no parent")
-                    })?;
-                    fs::create_dir_all(parent)?;
-                    let mut file = OpenOptions::new()
-                        .create_new(true)
-                        .append(true)
-                        .open(&self.inner.path)?;
-                    for entry in pending.iter() {
-                        write_entry(&mut file, entry)?;
-                    }
-                    file.flush()?;
-                    Ok(file)
-                })();
-                match result {
-                    Ok(file) => {
-                        *state = RecorderState::Open(file);
-                        return;
-                    }
-                    Err(error) => Err(error),
-                }
-            }
-            RecorderState::Disabled => return,
-        };
-        if let Err(error) = result {
-            eprintln!(
-                "Warning: 会话写入失败（{}），后续条目不再写入：{error}",
-                self.inner.path.display()
-            );
-            *state = RecorderState::Disabled;
-        }
-    }
-}
-
-fn write_entry(file: &mut File, entry: &Value) -> io::Result<()> {
-    let line = serde_json::to_vec(entry).map_err(io::Error::other)?;
-    file.write_all(&line)?;
-    file.write_all(b"\n")?;
-    file.flush()
-}
-
-pub(crate) fn start(
-    cwd: &Path,
-    home: &Path,
-    session_dir: Option<&Path>,
-    header: &Value,
-) -> io::Result<Recorder> {
-    let directory = session_dir
-        .map(expand_tilde)
-        .unwrap_or_else(|| default_dir(home, cwd));
-    let timestamp = header["timestamp"].as_str().unwrap_or_default();
-    let id = header["id"].as_str().unwrap_or_default();
-    let filename = format!("{}_{}.jsonl", timestamp.replace([':', '.'], "-"), id);
-    Ok(Recorder::pending(directory.join(filename), header.clone()))
-}
 
 fn default_dir(home: &Path, cwd: &Path) -> PathBuf {
     let text = cwd.to_string_lossy();
@@ -163,31 +56,40 @@ pub struct SessionSummary {
     pub modified: std::time::SystemTime,
 }
 
-#[derive(Clone, Debug)]
+/// 打开的会话。条目还在记录里，用 [`branch`](Self::branch) 取出要接着往下的那一支。
 pub struct LoadedSession {
     pub header: Value,
-    pub entries: Vec<Entry>,
     pub id: uuid::Uuid,
     pub cwd: PathBuf,
     pub name: Option<String>,
-    pub provider: Option<String>,
-    pub api: Option<String>,
-    pub model_id: Option<String>,
-    pub thinking_level: Option<ahx_core::ThinkingLevel>,
+    pub log: SessionLog,
+    directory: Directory,
 }
 
-#[derive(Clone)]
-pub struct SessionWriter {
-    recorder: Recorder,
-}
-
-impl SessionWriter {
-    pub fn path(&self) -> &Path {
-        self.recorder.path()
+impl LoadedSession {
+    fn read(log: SessionLog) -> anyhow::Result<Self> {
+        let directory = Directory::read(&log)?;
+        log.add_ids(directory.ids());
+        let header = directory.header.clone();
+        let id = header["id"].as_str().context("Session header has no id")?;
+        Ok(Self {
+            id: uuid::Uuid::parse_str(id)?,
+            cwd: header["cwd"].as_str().unwrap_or_default().into(),
+            header,
+            name: directory.name.clone(),
+            log,
+            directory,
+        })
     }
 
-    pub fn append(&self, entry: &Entry) {
-        self.recorder.append(entry);
+    /// 最后写入的条目所在的分支。`plugin_tools` 见 [`SessionLog::branch`]。
+    pub fn branch(&self, plugin_tools: &[String]) -> anyhow::Result<SavedBranch> {
+        self.directory.branch(self.directory.last(), plugin_tools)
+    }
+
+    /// 全部回复的用量，包括别的分支和已经压缩掉的。
+    pub fn replies(&self) -> Vec<ReplyUsage> {
+        self.directory.replies().cloned().collect()
     }
 }
 
@@ -196,6 +98,7 @@ pub struct SessionStore {
     home: PathBuf,
     cwd: PathBuf,
     custom_dir: Option<PathBuf>,
+    read_only: bool,
 }
 
 impl SessionStore {
@@ -208,7 +111,14 @@ impl SessionStore {
             home: home.into(),
             cwd: cwd.into(),
             custom_dir: custom_dir.map(|path| expand_tilde(&path)),
+            read_only: false,
         }
+    }
+
+    /// 只读已有的会话文件，新内容都留在内存里（`--no-session`）。
+    pub fn read_only(mut self, read_only: bool) -> Self {
+        self.read_only = read_only;
+        self
     }
 
     pub fn cwd(&self) -> &Path {
@@ -315,205 +225,68 @@ impl SessionStore {
         anyhow::bail!("No session found matching '{argument}'")
     }
 
-    pub fn load(&self, path: &Path) -> anyhow::Result<LoadedSession> {
-        load_session(path)
+    pub fn open(&self, path: &Path) -> anyhow::Result<LoadedSession> {
+        LoadedSession::read(SessionLog::open(path, self.read_only)?)
     }
 
-    pub fn open(&self, path: &Path) -> anyhow::Result<(LoadedSession, SessionWriter)> {
-        let loaded = load_session(path)?;
-        let recorder = Recorder::open_existing(path)?;
-        Ok((loaded, SessionWriter { recorder }))
+    /// 会话文件里记的工作目录；只读开头，不必打开整个会话。
+    pub fn cwd_of(&self, path: &Path) -> anyhow::Result<PathBuf> {
+        let mut lines = Lines::new(BufReader::new(File::open(path)?));
+        let header = read_header(&mut lines)?;
+        Ok(header["cwd"].as_str().unwrap_or_default().into())
     }
 
-    pub fn create(&self) -> anyhow::Result<(Value, SessionWriter)> {
-        self.create_with_parent(None)
+    /// 新会话，同时返回它的 header。第一次对话之前不建文件。
+    pub fn create(&self, id: uuid::Uuid) -> (Value, SessionLog) {
+        self.create_from(id, None)
     }
 
-    pub fn start_for_session(&self, id: uuid::Uuid) -> anyhow::Result<(Value, SessionWriter)> {
-        let header = crate::json::session_header(id, &self.cwd.display().to_string());
-        let recorder = start(&self.cwd, &self.home, self.custom_dir.as_deref(), &header)?;
-        Ok((header, SessionWriter { recorder }))
-    }
-
-    pub fn create_with_parent(
-        &self,
-        parent_session: Option<&str>,
-    ) -> anyhow::Result<(Value, SessionWriter)> {
-        let id = uuid::Uuid::now_v7();
-        let timestamp = ahx_core::now_iso8601();
-        let mut header = json!({
-            "type": "session",
-            "version": 3,
-            "id": id.to_string(),
-            "timestamp": timestamp,
-            "cwd": self.cwd.display().to_string(),
-        });
-        if let Some(parent) = parent_session {
-            header["parentSession"] = json!(parent);
+    fn create_from(&self, id: uuid::Uuid, parent: Option<&Path>) -> (Value, SessionLog) {
+        let mut header = crate::json::session_header(id, &self.cwd.display().to_string());
+        if let Some(parent) = parent {
+            header["parentSession"] = json!(parent.display().to_string());
         }
-        let recorder = start(&self.cwd, &self.home, self.custom_dir.as_deref(), &header)?;
-        Ok((header, SessionWriter { recorder }))
+        let started = header["timestamp"].as_str().unwrap_or_default();
+        let filename = format!("{}_{id}.jsonl", started.replace([':', '.'], "-"));
+        let path = (!self.read_only).then(|| self.current_dir().join(filename));
+        let log = SessionLog::new(path, &header);
+        (header, log)
     }
 
+    /// 把 `source` 到 `leaf` 为止的一条分支抄成新会话。
     pub fn fork_branch(
         &self,
-        source: Option<&Path>,
-        branch: &[Entry],
-    ) -> anyhow::Result<(LoadedSession, SessionWriter)> {
-        let parent = source.map(|path| path.display().to_string());
-        let (header, writer) = self.create_with_parent(parent.as_deref())?;
-        let mut raw = vec![header];
-        let mut parent_id = None;
-        for original in branch {
-            let mut entry = original.clone();
-            entry.parent_id = parent_id.clone();
-            parent_id = Some(entry.id.clone());
-            raw.push(entry_value(&entry));
-            writer.append(&entry);
-        }
-        let loaded = load_session_entries(raw)?;
-        Ok((loaded, writer))
+        source: &SessionLog,
+        leaf: Option<&str>,
+    ) -> anyhow::Result<LoadedSession> {
+        let (_, log) = self.create_from(uuid::Uuid::now_v7(), source.path());
+        Directory::read(source)?.copy_branch(leaf, &log)?;
+        LoadedSession::read(log)
     }
 
     /// Fork 完整复制 source 条目，写入新 header 并将 source 路径记为 parentSession。
-    pub fn fork(&self, source: &Path) -> anyhow::Result<(LoadedSession, SessionWriter)> {
-        let mut forked = load_session(source)?;
-        let (header, writer) = self.create_with_parent(Some(&source.display().to_string()))?;
-        let copied = load_raw_entries(source)?;
-        for entry in copied
-            .into_iter()
-            .filter(|entry| entry["type"] != "session")
-        {
-            writer.recorder.append_value(entry);
-        }
-        forked.header = header;
-        forked.id = uuid::Uuid::parse_str(forked.header["id"].as_str().unwrap_or_default())?;
-        forked.cwd = self.cwd.clone();
-        Ok((forked, writer))
+    pub fn fork(&self, source: &Path) -> anyhow::Result<LoadedSession> {
+        let (_, log) = self.create_from(uuid::Uuid::now_v7(), Some(source));
+        copy_all(&SessionLog::open(source, true)?, &log)?;
+        LoadedSession::read(log)
     }
 }
 
-fn load_raw_entries(path: &Path) -> anyhow::Result<Vec<Value>> {
-    let text = fs::read_to_string(path).map_err(|error| anyhow::anyhow!("{}", error))?;
-    Ok(text
-        .lines()
-        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .collect())
-}
-
-fn load_session(path: &Path) -> anyhow::Result<LoadedSession> {
-    load_session_entries(load_raw_entries(path)?)
-}
-
-fn load_session_entries(raw: Vec<Value>) -> anyhow::Result<LoadedSession> {
-    let header = raw
-        .first()
-        .filter(|value| value["type"] == "session")
-        .cloned()
-        .ok_or_else(|| anyhow::anyhow!("Invalid session data"))?;
-    let id = uuid::Uuid::parse_str(
-        header["id"]
-            .as_str()
-            .ok_or_else(|| anyhow::anyhow!("Session header has no id"))?,
-    )?;
-    let cwd = PathBuf::from(header["cwd"].as_str().unwrap_or_default());
-    let mut all_entries = Vec::new();
-    // 不认识的条目 → 它最近的已知祖先。跳过它们，但父子链不能断，否则之前的历史会丢失。
-    let mut skipped = std::collections::HashMap::new();
-    let mut name = None;
-    for raw_entry in raw.iter().skip(1) {
-        if raw_entry["type"] == "session_info" {
-            name = raw_entry["name"]
-                .as_str()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned);
-        }
-        let known_ancestor = |parent: Option<String>| match &parent {
-            Some(id) => skipped.get(id).cloned().unwrap_or(parent),
-            None => None,
-        };
-        if let Some(mut entry) = parse_entry(raw_entry) {
-            entry.parent_id = known_ancestor(entry.parent_id);
-            all_entries.push(entry);
-        } else if let Some(id) = raw_entry["id"].as_str() {
-            let parent = known_ancestor(raw_entry["parentId"].as_str().map(str::to_owned));
-            skipped.insert(id.to_owned(), parent);
+/// 开头第一条能认出来的记录，应当是会话的 header。
+fn read_header(lines: &mut Lines<'_>) -> anyhow::Result<Value> {
+    while let Some((_, line)) = lines.next()? {
+        if let Ok(header) = serde_json::from_slice::<Value>(line) {
+            anyhow::ensure!(header["type"] == "session", "Invalid session data");
+            return Ok(header);
         }
     }
-    let entries = all_entries;
-    let active_entries = active_branch(&entries);
-    let raw_by_id: std::collections::HashMap<_, _> = raw
-        .iter()
-        .skip(1)
-        .filter_map(|entry| Some((entry.get("id")?.as_str()?, entry)))
-        .collect();
-    let mut provider = None;
-    let mut api = None;
-    let mut model_id = None;
-    let mut thinking_level = None;
-    for entry in &active_entries {
-        match &entry.payload {
-            EntryPayload::ModelChange {
-                provider: value,
-                model_id: model,
-            } => {
-                provider = Some(value.clone());
-                model_id = Some(model.clone());
-            }
-            EntryPayload::ThinkingLevelChange { level } => thinking_level = Some(*level),
-            EntryPayload::Message(Message::Assistant(_)) => {
-                if let Some(message) = raw_by_id
-                    .get(entry.id.as_str())
-                    .and_then(|entry| entry.get("message"))
-                {
-                    if let Some(value) = message.get("api").and_then(Value::as_str) {
-                        api = Some(value.to_owned());
-                    }
-                    if let Some(value) = message.get("provider").and_then(Value::as_str) {
-                        provider = Some(value.to_owned());
-                    }
-                    if let Some(value) = message.get("model").and_then(Value::as_str) {
-                        model_id = Some(value.to_owned());
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(LoadedSession {
-        header,
-        entries,
-        id,
-        cwd,
-        name,
-        provider,
-        api,
-        model_id,
-        thinking_level,
-    })
+    anyhow::bail!("Invalid session data")
 }
 
-fn active_branch(entries: &[Entry]) -> Vec<Entry> {
-    let by_id: std::collections::HashMap<_, _> = entries
-        .iter()
-        .map(|entry| (entry.id.as_str(), entry))
-        .collect();
-    let mut branch = Vec::new();
-    let mut visited = std::collections::HashSet::new();
-    let mut current = entries.last();
-    while let Some(entry) = current {
-        if !visited.insert(entry.id.as_str()) {
-            break;
-        }
-        branch.push(entry.clone());
-        current = entry
-            .parent_id
-            .as_deref()
-            .and_then(|parent| by_id.get(parent).copied());
-    }
-    branch.reverse();
-    branch
+/// `session_info` 里的会话名，空的不算。
+fn session_name(raw: &Value) -> Option<String> {
+    let name = raw["name"].as_str()?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
 }
 
 pub(crate) fn entry_value(entry: &Entry) -> Value {
@@ -748,6 +521,17 @@ fn usage_value(usage: &ahx_core::Usage) -> Value {
     })
 }
 
+/// 一条回复的用量，缺的按 0 算。
+fn read_usage(usage: &Value) -> ahx_core::Usage {
+    ahx_core::Usage {
+        cache_read: usage["cacheRead"].as_u64().unwrap_or_default(),
+        cache_write: usage["cacheWrite"].as_u64().unwrap_or_default(),
+        input: usage["input"].as_u64().unwrap_or_default(),
+        output: usage["output"].as_u64().unwrap_or_default(),
+        total_tokens: usage["totalTokens"].as_u64().unwrap_or_default(),
+    }
+}
+
 fn parse_usage(value: &Value) -> Option<ahx_core::Usage> {
     Some(ahx_core::Usage {
         cache_read: value
@@ -774,10 +558,10 @@ fn parse_entry(value: &Value) -> Option<Entry> {
         .and_then(Value::as_str)
         .map(str::to_owned);
     let timestamp = value.get("timestamp")?.as_str()?.to_owned();
-    let timestamp_ms = value
-        .get("message")
-        .and_then(|message| message.get("timestamp"))
-        .and_then(Value::as_u64)
+    // 压缩条目里的时间在它带的系统提示词上。
+    let timestamp_ms = ["message", "systemMessage"]
+        .iter()
+        .find_map(|key| value.get(key)?.get("timestamp")?.as_u64())
         .unwrap_or_default();
     let payload = match value.get("type")?.as_str()? {
         "message" => EntryPayload::Message(parse_message(value.get("message")?)?),
@@ -925,14 +709,6 @@ fn parse_message(value: &Value) -> Option<Message> {
                     _ => None,
                 })
                 .collect();
-            let usage = &value["usage"];
-            let usage = ahx_core::Usage {
-                cache_read: usage["cacheRead"].as_u64().unwrap_or_default(),
-                cache_write: usage["cacheWrite"].as_u64().unwrap_or_default(),
-                input: usage["input"].as_u64().unwrap_or_default(),
-                output: usage["output"].as_u64().unwrap_or_default(),
-                total_tokens: usage["totalTokens"].as_u64().unwrap_or_default(),
-            };
             let stop_reason = match value["stopReason"].as_str().unwrap_or("stop") {
                 "toolUse" => ahx_core::StopReason::ToolUse,
                 "length" => ahx_core::StopReason::Length,
@@ -951,7 +727,7 @@ fn parse_message(value: &Value) -> Option<Message> {
                     .and_then(Value::as_str)
                     .map(str::to_owned),
                 content,
-                usage,
+                usage: read_usage(&value["usage"]),
                 stop_reason,
                 error_message: value
                     .get("errorMessage")
@@ -1014,8 +790,8 @@ fn parse_message(value: &Value) -> Option<Message> {
 }
 
 fn summarize(path: &Path) -> Option<SessionSummary> {
-    let raw = load_raw_entries(path).ok()?;
-    let header = raw.first().filter(|entry| entry["type"] == "session")?;
+    let mut lines = Lines::new(BufReader::new(File::open(path).ok()?));
+    let header = read_header(&mut lines).ok()?;
     let id = header["id"].as_str()?.to_owned();
     let cwd = header["cwd"].as_str().unwrap_or_default().to_owned();
     let mut name = None;
@@ -1023,29 +799,28 @@ fn summarize(path: &Path) -> Option<SessionSummary> {
     let mut search_text = Vec::new();
     let mut message_count = 0;
     let mut last_activity = 0u64;
-    for entry in raw.iter().skip(1) {
-        if entry["type"] == "session_info" {
-            name = entry["name"]
-                .as_str()
-                .map(str::trim)
-                .filter(|name| !name.is_empty())
-                .map(str::to_owned);
-        }
-        if entry["type"] != "message" {
+    while let Some((_, line)) = lines.next().ok()? {
+        let Ok(head) = serde_json::from_slice::<Head>(line) else {
             continue;
+        };
+        let kind = field::<String>(head.kind);
+        if kind.as_deref() == Some("session_info") {
+            name = session_name(&serde_json::from_slice(line).unwrap_or_default());
         }
+        let Some(message) = head.message.filter(|_| kind.as_deref() == Some("message")) else {
+            continue;
+        };
         message_count += 1;
-        let message = &entry["message"];
-        let timestamp = message["timestamp"].as_u64().unwrap_or_default();
-        last_activity = last_activity.max(timestamp);
-        if !matches!(message["role"].as_str(), Some("user" | "assistant")) {
+        last_activity = last_activity.max(field(message.timestamp).unwrap_or_default());
+        let role = field::<String>(message.role);
+        if !matches!(role.as_deref(), Some("user" | "assistant")) {
             continue;
         }
-        let text = text_content(&message["content"]);
+        let text = text_content(&field(message.content).unwrap_or_default());
         if text.is_empty() {
             continue;
         }
-        if message["role"] == "user" && first_message.is_none() {
+        if role.as_deref() == Some("user") && first_message.is_none() {
             first_message = Some(text.clone());
         }
         search_text.push(text);
@@ -1102,6 +877,25 @@ fn sort_summaries(sessions: &mut [SessionSummary]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ahx_core::EntryLog;
+
+    fn all(log: &SessionLog) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        log.each(|entry| entries.push(entry)).unwrap();
+        entries
+    }
+
+    fn ids(entries: &[Entry]) -> Vec<&str> {
+        entries.iter().map(|entry| entry.id.as_str()).collect()
+    }
+
+    fn lines(path: &Path) -> Vec<Value> {
+        let text = fs::read_to_string(path).unwrap();
+        let lines = text.lines();
+        lines
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
 
     fn entry(id: &str, parent_id: Option<&str>, payload: EntryPayload) -> Entry {
         Entry {
@@ -1172,7 +966,7 @@ mod tests {
                 "type":"future", "id":id, "parentId":parent, "timestamp":"2026-12-22T00:00:00.000Z"
             })
         };
-        let loaded = load_session_entries(vec![
+        let records = [
             json!({"type":"session", "id":uuid::Uuid::now_v7().to_string(), "cwd":"/tmp"}),
             unknown("00000001", None),
             user("00000002", Some("00000001"), "first"),
@@ -1184,10 +978,16 @@ mod tests {
                 "timestamp":"2026-12-22T00:00:00.000Z"
             }),
             user("00000007", Some("00000006"), "third"),
-        ])
-        .unwrap();
+            unknown("00000008", Some("00000007")),
+        ];
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("session.jsonl");
+        fs::write(&path, records.map(|record| format!("{record}\n")).concat()).unwrap();
 
-        let branch = active_branch(&loaded.entries);
+        let loaded = SessionStore::new(root.path(), "/tmp", None)
+            .open(&path)
+            .unwrap();
+        let branch = loaded.branch(&[]).unwrap().entries.context;
         let links: Vec<_> = branch
             .iter()
             .map(|entry| (entry.id.as_str(), entry.parent_id.as_deref()))
@@ -1200,6 +1000,7 @@ mod tests {
                 ("00000007", Some("00000005")),
             ]
         );
+        assert_eq!(all(&loaded.log), branch);
     }
 
     #[test]
@@ -1259,25 +1060,23 @@ mod tests {
     fn resume_arguments_reopen_the_same_session() {
         let root = tempfile::tempdir().unwrap();
         let store = SessionStore::new(root.path(), "/work", None);
-        let (header, writer) = store.create().unwrap();
-        assert_eq!(store.resume_arguments(writer.path()), None, "还没有对话");
+        let (header, log) = store.create(uuid::Uuid::now_v7());
+        let path = log.path().unwrap();
+        assert_eq!(store.resume_arguments(path), None, "还没有对话");
 
         fs::create_dir_all(store.current_dir()).unwrap();
-        fs::write(writer.path(), "").unwrap();
+        fs::write(path, "").unwrap();
         let id = header["id"].as_str().unwrap();
-        assert_eq!(
-            store.resume_arguments(writer.path()).unwrap(),
-            ["--session", id]
-        );
+        assert_eq!(store.resume_arguments(path).unwrap(), ["--session", id]);
 
         let other = SessionStore::new(root.path(), "/other", Some(root.path().join("mine")));
         assert_eq!(
-            other.resume_arguments(writer.path()).unwrap(),
+            other.resume_arguments(path).unwrap(),
             [
                 "--session-dir".to_owned(),
                 root.path().join("mine").display().to_string(),
                 "--session".to_owned(),
-                writer.path().display().to_string(),
+                path.display().to_string(),
             ]
         );
     }
@@ -1300,25 +1099,17 @@ mod tests {
         let home = root.path().join("home");
         let cwd = root.path().join("repo");
         fs::create_dir_all(&cwd).unwrap();
-        let header = json!({
-            "type": "session",
-            "version": 3,
-            "id": uuid::Uuid::now_v7().to_string(),
-            "timestamp": "2026-12-16T05:38:39.424Z",
-            "cwd": cwd.display().to_string(),
-        });
-        let recorder = start(&cwd, &home, None, &header).unwrap();
-        let path = recorder.path().to_path_buf();
+        let store = SessionStore::new(&home, &cwd, None);
+        let id = uuid::Uuid::now_v7();
+        let (header, log) = store.create(id);
+        let path = log.path().unwrap();
         assert_eq!(path.parent().unwrap(), default_dir(&home, &cwd));
-        assert!(
-            path.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("2026-12-16T05-38-39-424Z_")
+        let started = header["timestamp"].as_str().unwrap();
+        assert_eq!(
+            path.file_name().unwrap().to_string_lossy(),
+            format!("{}_{id}.jsonl", started.replace([':', '.'], "-"))
         );
-        assert!(!path.exists());
-        assert!(!path.parent().unwrap().exists());
-        recorder.append(&entry(
+        log.append(&entry(
             "00000001",
             None,
             EntryPayload::ModelChange {
@@ -1326,7 +1117,7 @@ mod tests {
                 model_id: "fixture-model".into(),
             },
         ));
-        recorder.append(&entry(
+        log.append(&entry(
             "00000002",
             Some("00000001"),
             EntryPayload::SessionInfo {
@@ -1335,27 +1126,24 @@ mod tests {
         ));
         assert!(!path.exists());
         assert!(!path.parent().unwrap().exists());
-        recorder.append(&entry(
+        assert_eq!(all(&log).len(), 2);
+        log.append(&entry(
             "abcd1234",
             Some("00000002"),
             EntryPayload::Message(Message::User(ahx_core::UserMessage {
                 content: "hi".into(),
             })),
         ));
-        assert!(path.parent().unwrap().is_dir());
-        let lines: Vec<Value> = fs::read_to_string(&path)
-            .unwrap()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
+        let lines = lines(path);
         assert_eq!(lines.len(), 4);
         assert_eq!(lines[0], header);
         assert_eq!(lines[1]["type"], "model_change");
         assert_eq!(lines[2]["type"], "session_info");
         assert_eq!(lines[3]["type"], "message");
         assert_eq!(lines[3]["message"]["role"], "user");
+        assert_eq!(all(&log).len(), 3);
         assert_eq!(
-            load_session(&path).unwrap().name.as_deref(),
+            store.open(path).unwrap().name.as_deref(),
             Some("pending name")
         );
     }
@@ -1387,7 +1175,7 @@ mod tests {
         let cwd = root.path().join("workspace");
         fs::create_dir_all(&cwd).unwrap();
         let store = SessionStore::new(root.path(), &cwd, None);
-        let (header, writer) = store.create().unwrap();
+        let (header, log) = store.create(uuid::Uuid::now_v7());
         let session_info_id = "00000009";
         let entries = [
             entry(
@@ -1460,21 +1248,22 @@ mod tests {
             ),
         ];
         for entry in &entries {
-            writer.append(entry);
+            log.append(entry);
         }
 
-        let loaded = store.load(writer.path()).unwrap();
+        let loaded = store.open(log.path().unwrap()).unwrap();
+        let saved = loaded.branch(&[]).unwrap();
         assert_eq!(loaded.id.to_string(), header["id"].as_str().unwrap());
         assert_eq!(loaded.name.as_deref(), Some("branch name"));
-        assert_eq!(loaded.provider.as_deref(), Some("active"));
-        assert_eq!(loaded.model_id.as_deref(), Some("model-b"));
-        assert_eq!(loaded.thinking_level, Some(ahx_core::ThinkingLevel::High));
-        assert_eq!(loaded.entries.len(), entries.len());
-        assert!(loaded.entries.iter().any(|entry| matches!(
-            &entry.payload,
-            EntryPayload::Message(Message::User(user)) if user.content == "abandoned branch"
-        )));
-        let messages: Vec<_> = active_branch(&loaded.entries)
+        assert_eq!(saved.model, Some(("active".into(), "model-b".into())));
+        assert_eq!(
+            saved.entries.thinking_level,
+            Some(ahx_core::ThinkingLevel::High)
+        );
+        assert_eq!(ids(&all(&loaded.log)), ids(&entries));
+        let messages: Vec<_> = saved
+            .entries
+            .context
             .iter()
             .filter_map(|entry| match &entry.payload {
                 EntryPayload::Message(Message::User(user)) => Some(user.content.clone()),
@@ -1490,8 +1279,8 @@ mod tests {
         let cwd = root.path().join("workspace");
         fs::create_dir_all(&cwd).unwrap();
         let store = SessionStore::new(root.path(), &cwd, None);
-        let (_header, writer) = store.create().unwrap();
-        writer.append(&entry(
+        let (_, log) = store.create(uuid::Uuid::now_v7());
+        log.append(&entry(
             "00000001",
             None,
             EntryPayload::Message(Message::Assistant(ahx_core::AssistantMessage {
@@ -1522,14 +1311,7 @@ mod tests {
                 error_message: None,
             })),
         ));
-        let raw: Value = serde_json::from_str(
-            fs::read_to_string(writer.path())
-                .unwrap()
-                .lines()
-                .nth(1)
-                .unwrap(),
-        )
-        .unwrap();
+        let raw = &lines(log.path().unwrap())[1];
         assert_eq!(raw["message"]["api"], "anthropic-messages");
         assert_eq!(raw["message"]["provider"], "anthropic");
         assert_eq!(raw["message"]["model"], "claude-fixture");
@@ -1545,12 +1327,23 @@ mod tests {
         );
         assert_eq!(raw["message"]["content"][0]["redacted"], true);
 
-        let loaded = store.load(writer.path()).unwrap();
-        assert_eq!(loaded.api.as_deref(), Some("anthropic-messages"));
-        assert_eq!(loaded.provider.as_deref(), Some("anthropic"));
-        let EntryPayload::Message(Message::Assistant(message)) = &loaded.entries[0].payload else {
+        let loaded = store.open(log.path().unwrap()).unwrap();
+        let saved = loaded.branch(&[]).unwrap();
+        let identity = ("anthropic".to_owned(), "claude-fixture".to_owned());
+        assert_eq!(saved.model, Some(identity));
+        let EntryPayload::Message(Message::Assistant(message)) = &saved.entries.context[0].payload
+        else {
             panic!("expected assistant entry");
         };
+        assert_eq!(
+            loaded.replies(),
+            [ReplyUsage {
+                provider: message.provider.clone(),
+                model: message.model.clone(),
+                usage: message.usage.clone(),
+            }]
+        );
+        assert_eq!(message.api.as_deref(), Some("anthropic-messages"));
         assert_eq!(message.model.as_deref(), Some("claude-fixture"));
         assert_eq!(message.usage.cache_read, 4);
         assert_eq!(message.usage.cache_write, 1);
@@ -1571,8 +1364,7 @@ mod tests {
         let cwd = root.path().join("workspace");
         fs::create_dir_all(&cwd).unwrap();
         let store = SessionStore::new(root.path(), &cwd, None);
-        let (_header, source_writer) = store.create().unwrap();
-        let source = source_writer.path().to_path_buf();
+        let (header, source) = store.create(uuid::Uuid::now_v7());
         let original = vec![
             entry(
                 "00000001",
@@ -1607,25 +1399,17 @@ mod tests {
             ),
         ];
         for item in &original {
-            source_writer.append(item);
+            source.append(item);
         }
 
-        let (forked, fork_writer) = store.fork_branch(Some(&source), &original[..2]).unwrap();
-        assert_ne!(
-            forked.id,
-            uuid::Uuid::parse_str(
-                load_raw_entries(&source).unwrap()[0]["id"]
-                    .as_str()
-                    .unwrap()
-            )
-            .unwrap()
-        );
+        let forked = store.fork_branch(&source, Some("00000002")).unwrap();
+        assert_ne!(forked.header["id"], header["id"]);
+        let source = source.path().unwrap();
         assert_eq!(forked.header["parentSession"], source.display().to_string());
-        assert_eq!(forked.entries.len(), 2);
-        assert_eq!(forked.entries[0].parent_id, None);
-        assert_eq!(forked.entries[1].parent_id.as_deref(), Some("00000001"));
-        assert_eq!(load_raw_entries(&source).unwrap().len(), 4);
-        assert_eq!(store.load(fork_writer.path()).unwrap().entries.len(), 2);
+        assert_eq!(all(&forked.log), original[..2]);
+        assert_eq!(lines(source).len(), 4);
+        assert_eq!(lines(forked.log.path().unwrap()).len(), 3);
+        assert!(store.fork_branch(&forked.log, Some("00000003")).is_err());
     }
 
     #[test]
@@ -1634,7 +1418,7 @@ mod tests {
         let cwd = root.path().join("workspace");
         fs::create_dir_all(&cwd).unwrap();
         let store = SessionStore::new(root.path(), &cwd, None);
-        let (_header, writer) = store.create().unwrap();
+        let (_, log) = store.create(uuid::Uuid::now_v7());
         let entries = [
             entry(
                 "00000001",
@@ -1698,18 +1482,19 @@ mod tests {
             ),
         ];
         for entry in &entries {
-            writer.append(entry);
+            log.append(entry);
         }
 
-        let loaded = store.load(writer.path()).unwrap();
-        let projected = ahx_core::project_entries(&loaded.entries);
+        let loaded = store.open(log.path().unwrap()).unwrap();
+        let context = loaded.branch(&[]).unwrap().entries.context;
+        assert_eq!(context, entries[3..]);
+        let projected = ahx_core::project_entries(&context);
         assert_eq!(projected.len(), 2);
         assert!(
             matches!(&projected[0], Message::User(user) if user.content.contains("<summary>\ncheckpoint"))
         );
         assert!(matches!(&projected[1], Message::User(user) if user.content == "kept tail"));
-        let compaction = loaded
-            .entries
+        let compaction = context
             .iter()
             .find_map(|entry| match &entry.payload {
                 EntryPayload::Compaction(compaction) => Some(compaction),

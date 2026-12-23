@@ -347,7 +347,12 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
             .map(|plugin| format!("{} v{}", plugin.name, plugin.version))
             .collect(),
     };
-    let mut app = App::new(prepared.agent, prepared.workspace, prepared.no_motion);
+    let mut app = App::new(
+        prepared.agent,
+        prepared.session_log,
+        prepared.workspace,
+        prepared.no_motion,
+    );
     let interface = prepared.interface;
     let (theme, theme_problem) = Theme::load(
         interface.theme.as_deref(),
@@ -363,16 +368,14 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     app.auto_compact = prepared.auto_compact;
     app.shell = prepared.shell;
     app.session_store = Some(prepared.session_store);
-    app.session_path = prepared.session_path;
     app.session_name = prepared.session_name;
     app.session_name_override = prepared.session_name_override;
-    app.session_enabled = prepared.session_enabled;
     app.resume_on_start = prepared.resume_on_start;
     app.current_model = prepared.current_model;
     app.last_model = prepared.last_model;
     app.catalog = prepared.catalog;
-    app.show_entries(&prepared.session_entries);
-    app.total_usage().await;
+    app.show_session().await;
+    app.total_usage(&prepared.replies);
 
     let mut warnings: Vec<String> = theme_problem.into_iter().collect();
     warnings.extend(prepared.model_warning);

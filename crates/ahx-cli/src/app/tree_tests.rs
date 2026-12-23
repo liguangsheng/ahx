@@ -1,13 +1,13 @@
 //! 会话树：跳转、分叉、过滤和搜索。
 
 use super::{
-    tree::{TreeMode, TreePicker, entry_text},
+    tree::{Row, TreeMode, TreePicker},
     *,
 };
 use crate::test_support::{
     self, chain, chord, ctrl, entry, last_notice, outline, press, reply, submit, type_text, user,
 };
-use ahx_core::{Entry, EntryPayload};
+use ahx_core::{Entry, EntryLog, EntryPayload};
 use crossterm::event::{KeyCode, KeyModifiers};
 use std::{fs, path::Path};
 
@@ -34,12 +34,17 @@ fn picker(app: &App) -> &TreePicker {
     }
 }
 
+/// 一行的正文，不含 `user: ` 这样的开头。
+fn shown(row: &Row) -> &str {
+    row.label.last().map_or("", |(_, text)| text)
+}
+
 fn select(app: &mut App, text: &str) {
     let Some(Dialog::Tree(picker)) = &mut app.dialog else {
         panic!("会话树没有打开");
     };
     let visible = picker.visible();
-    let index = visible.iter().position(|entry| entry_text(entry) == text);
+    let index = visible.iter().position(|row| shown(row) == text);
     picker.selected = index.unwrap();
 }
 
@@ -54,10 +59,20 @@ async fn prompts(app: &App) -> Vec<String> {
 
 async fn app_with(entries: impl IntoIterator<Item = Entry>) -> App {
     let app = test_support::app();
+    let entries: Vec<Entry> = entries.into_iter().collect();
+    for entry in &entries {
+        app.log.append(entry);
+    }
     let id = uuid::Uuid::now_v7();
-    let entries = entries.into_iter().collect();
     app.agent.lock().await.replace_session(id, entries);
     app
+}
+
+/// 整个会话的条目，不只是 Agent 手上的。
+fn logged(log: &SessionLog) -> Vec<Entry> {
+    let mut entries = Vec::new();
+    log.each(|entry| entries.push(entry)).unwrap();
+    entries
 }
 
 #[tokio::test]
@@ -134,8 +149,8 @@ async fn entries_with_broken_links_are_still_listed() {
     ])
     .await;
     submit(&mut app, "/tree").await;
-    let visible = picker(&app).visible();
-    let texts: Vec<String> = visible.into_iter().map(entry_text).collect();
+    let visible = picker(&app).visible().into_iter();
+    let texts: Vec<String> = visible.map(|row| shown(row).to_owned()).collect();
     assert_eq!(
         texts,
         ["root", "next", "same id", "orphan", "loop a", "loop b"]
@@ -148,11 +163,11 @@ fn save(root: &Path, entries: &[Entry]) -> (SessionStore, PathBuf) {
     let workspace = root.join("workspace");
     fs::create_dir_all(&workspace).unwrap();
     let store = SessionStore::new(root, &workspace, None);
-    let (_, writer) = store.create().unwrap();
+    let (_, log) = store.create(uuid::Uuid::now_v7());
     for entry in entries {
-        writer.append(entry);
+        log.append(entry);
     }
-    let path = writer.path().to_owned();
+    let path = log.path().unwrap().to_owned();
     (store, path)
 }
 
@@ -178,8 +193,13 @@ async fn startup_restores_the_active_branch_and_keeps_the_other_in_the_tree() {
             .await
             .unwrap()
             .unwrap();
-        let mut app = App::new(prepared.agent, prepared.workspace, true);
-        app.show_entries(&prepared.session_entries);
+        let mut app = App::new(
+            prepared.agent,
+            prepared.session_log,
+            prepared.workspace,
+            true,
+        );
+        app.show_session().await;
         assert_eq!(
             outline(&app),
             [
@@ -219,7 +239,7 @@ async fn choosing_a_prompt_goes_back_before_it_and_puts_it_in_the_editor() {
     assert!(app.dialog.is_none());
     assert_eq!(app.editor.text(), "old prompt");
     assert_eq!(prompts(&app).await, ["root"]);
-    assert_eq!(app.agent.lock().await.entries().len(), 6);
+    assert_eq!(logged(&app.log).len(), 6);
 }
 
 #[tokio::test]
@@ -268,13 +288,87 @@ async fn forking_copies_the_path_before_the_chosen_prompt() {
 
     assert_eq!(app.editor.text(), "second task");
     assert_eq!(prompts(&app).await, ["first task"]);
-    let path = app.session_path.clone().unwrap();
+    let path = app.log.path().unwrap();
     assert_ne!(path, source);
-    assert_eq!(store.load(&source).unwrap().entries.len(), 4);
-    let forked = store.load(&path).unwrap();
-    assert_eq!(forked.entries.len(), 2);
+    assert_eq!(logged(&store.open(&source).unwrap().log).len(), 4);
+    let forked = store.open(path).unwrap();
     assert_eq!(forked.header["parentSession"], source.display().to_string());
-    assert_eq!(forked.entries[1].parent_id.as_deref(), Some("00000001"));
+    let copied = logged(&forked.log);
+    assert_eq!(copied.len(), 2);
+    assert_eq!(copied[1].parent_id.as_deref(), Some("00000001"));
+}
+
+/// 压缩掉的历史不在内存里了，会话树里照样看得到、回得去，也能从那里分叉。
+#[tokio::test]
+async fn compacted_history_is_read_back_from_the_session() {
+    let mut entries = chain([
+        user("first task"),
+        reply("first answer"),
+        user("second task"),
+        reply("second answer"),
+    ]);
+    let compaction = ahx_core::CompactionEntry {
+        summary: "checkpoint".into(),
+        first_kept_entry_id: "00000003".into(),
+        tokens_before: 20_000,
+        usage: None,
+        details: None,
+        from_hook: Some(false),
+        system_message: None,
+    };
+    entries.extend([
+        entry(
+            "00000005",
+            Some("00000004"),
+            EntryPayload::Compaction(compaction),
+        ),
+        message("00000006", Some("00000005"), user("third task")),
+        message("00000007", Some("00000006"), reply("third answer")),
+    ]);
+    for read_only in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (store, path) = save(root.path(), &entries);
+        let mut app = test_support::app();
+        app.session_store = Some(store.read_only(read_only));
+        app.resume_session(&path).await.unwrap();
+        assert_eq!(app.agent.lock().await.entries().len(), 5);
+        let compacted = outline(&app);
+
+        submit(&mut app, "/tree").await;
+        assert_eq!(picker(&app).visible().len(), 7);
+        select(&mut app, "first answer");
+        press(&mut app, KeyCode::Enter).await;
+        assert_eq!(
+            outline(&app),
+            [
+                "user: first task",
+                "reply: first answer",
+                "· Navigated to selected point",
+            ]
+        );
+        app.agent.lock().await.record_message(user("another way"));
+        assert_eq!(prompts(&app).await, ["first task", "another way"]);
+
+        // 回到压缩之后，内容和刚打开时一样。
+        submit(&mut app, "/tree").await;
+        assert_eq!(picker(&app).visible().len(), 8);
+        select(&mut app, "third answer");
+        press(&mut app, KeyCode::Enter).await;
+        let shown = outline(&app);
+        assert_eq!(
+            shown[..shown.len() - 1],
+            compacted[..compacted.len() - 1],
+            "只有最后的提示不同"
+        );
+
+        submit(&mut app, "/fork").await;
+        select(&mut app, "second task");
+        press(&mut app, KeyCode::Enter).await;
+        assert_eq!(app.editor.text(), "second task");
+        assert_eq!(prompts(&app).await, ["first task"]);
+        assert_eq!(logged(&app.log).len(), 2);
+        assert_eq!(app.log.path().is_none(), read_only);
+    }
 }
 
 #[tokio::test]
@@ -284,8 +378,8 @@ async fn forking_the_first_prompt_starts_an_unwritten_session() {
     submit(&mut app, "/fork").await;
     press(&mut app, KeyCode::Enter).await;
     assert_eq!(app.editor.text(), "first prompt");
-    assert!(!app.session_path.clone().unwrap().exists());
-    let entries = app.agent.lock().await.active_entries();
+    assert!(!app.log.path().unwrap().exists());
+    let entries = logged(&app.log);
     assert!(matches!(
         entries.as_slice(),
         [

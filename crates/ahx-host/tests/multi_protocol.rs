@@ -470,7 +470,7 @@ async fn developer_prompt_tracks_current_model_after_switch_and_resume() {
         .await
         .unwrap()
         .unwrap();
-    let session_path = prepared.session_path.clone().unwrap();
+    let session_path = prepared.session_log.path().unwrap().to_path_buf();
     for (alias, name, id, role) in [
         ("first", "First Model", "first-id", "system"),
         ("second", "Second Model", "second-id", "developer"),

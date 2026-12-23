@@ -4,7 +4,7 @@ use super::*;
 use crate::test_support::{
     self, chord, ctrl, entry, last_notice, outline, press, submit, type_text, user,
 };
-use ahx_core::EntryPayload;
+use ahx_core::{EntryLog, EntryPayload};
 use crossterm::event::{KeyCode, KeyModifiers};
 
 async fn model_app() -> App {
@@ -221,15 +221,15 @@ async fn switching_is_remembered_but_resuming_a_session_is_not() {
 
     // 会话里用的是 flash：续接后换成它，但这不是用户选的。
     let store = SessionStore::new(home.path(), home.path(), None);
-    let (_, writer) = store.create().unwrap();
+    let (_, log) = store.create(uuid::Uuid::now_v7());
     let model_change = EntryPayload::ModelChange {
         provider: "compat".into(),
         model_id: "glm-5.3-flash".into(),
     };
-    writer.append(&entry("a", None, model_change));
-    writer.append(&entry("b", Some("a"), EntryPayload::Message(user("hello"))));
+    log.append(&entry("a", None, model_change));
+    log.append(&entry("b", Some("a"), EntryPayload::Message(user("hello"))));
     app.session_store = Some(store);
-    app.resume_session(writer.path()).await.unwrap();
+    app.resume_session(log.path().unwrap()).await.unwrap();
     assert_eq!(app.model, "GLM 5.3 Flash");
     assert_eq!(remembered(), "opus");
 }

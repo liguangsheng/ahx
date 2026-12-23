@@ -5,7 +5,7 @@ use crate::test_support::{
     self, assistant, chain, entry, last_notice, outline, press, reply, submit, text, thought,
     type_text, user,
 };
-use ahx_core::EntryPayload;
+use ahx_core::{EntryLog, EntryPayload};
 use ahx_host::StopReason;
 use crossterm::event::KeyCode;
 use std::{fs, path::Path};
@@ -17,11 +17,11 @@ fn store(root: &Path, directory: &str) -> SessionStore {
 }
 
 fn save(store: &SessionStore, messages: impl IntoIterator<Item = Message>) -> PathBuf {
-    let (_, writer) = store.create().unwrap();
+    let (_, log) = store.create(uuid::Uuid::now_v7());
     for entry in chain(messages) {
-        writer.append(&entry);
+        log.append(&entry);
     }
-    writer.path().to_owned()
+    log.path().unwrap().to_owned()
 }
 
 fn picker(app: &App) -> &SessionPicker {
@@ -59,7 +59,7 @@ async fn the_resume_picker_searches_and_restores_a_session() {
     press(&mut app, KeyCode::Enter).await;
 
     assert!(app.dialog.is_none());
-    assert_eq!(app.session_path.as_deref(), Some(path.as_path()));
+    assert_eq!(app.log.path(), Some(path.as_path()));
     assert_eq!(
         outline(&app),
         [
@@ -99,7 +99,7 @@ async fn new_and_name_leave_an_empty_session_unwritten() {
     submit(&mut app, "/new").await;
     assert_eq!(outline(&app), ["· New session started"]);
     assert_eq!(app.spending, Spending::default());
-    let path = app.session_path.clone().unwrap();
+    let path = app.log.path().unwrap().to_owned();
 
     submit(&mut app, "/name").await;
     assert_eq!(last_notice(&app), "Usage: /name <name>");

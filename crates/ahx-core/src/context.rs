@@ -1,6 +1,6 @@
 use crate::types::{BashExecutionMessage, Entry, EntryPayload};
 use crate::{
-    AdapterIdentity, AssistantMessage, ContentBlock, Message, StopReason, ToolCall,
+    AdapterIdentity, AssistantMessage, ContentBlock, Message, StopReason, ThinkingLevel, ToolCall,
     ToolResultMessage, UserMessage,
 };
 use std::{
@@ -98,12 +98,7 @@ fn utf16_len(text: &str) -> usize {
 }
 
 /// 从叶节点沿 parentId 回溯，返回 root-first 的真实分支。
-pub fn branch_entries(entries: &[Entry], leaf_id: Option<&str>) -> Vec<Entry> {
-    branch(entries, leaf_id).into_iter().cloned().collect()
-}
-
-/// 同 [`branch_entries`]，只借用。跑了几天的会话有几百 MB，每条消息都要用到，不能每次复制。
-pub(crate) fn branch<'a>(entries: &'a [Entry], leaf_id: Option<&str>) -> Vec<&'a Entry> {
+fn branch<'a>(entries: &'a [Entry], leaf_id: Option<&str>) -> Vec<&'a Entry> {
     let by_id: HashMap<_, _> = entries
         .iter()
         .map(|entry| (entry.id.as_str(), entry))
@@ -126,12 +121,84 @@ pub(crate) fn branch<'a>(entries: &'a [Entry], leaf_id: Option<&str>) -> Vec<&'a
 }
 
 /// 最新追加条目作为叶节点，供持久化会话恢复时选择活动分支。
-pub fn active_branch_entries(entries: &[Entry]) -> Vec<Entry> {
-    active_branch(entries).into_iter().cloned().collect()
+fn active_branch(entries: &[Entry]) -> Vec<&Entry> {
+    branch(entries, entries.last().map(|entry| entry.id.as_str()))
 }
 
-pub(crate) fn active_branch(entries: &[Entry]) -> Vec<&Entry> {
-    branch(entries, entries.last().map(|entry| entry.id.as_str()))
+/// 一条分支上 [`Agent`](crate::Agent) 要用的部分；其余的留在宿主保管的记录里。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Branch {
+    /// 上下文用得到的条目，从前往后：最近一次压缩保留下来的、那次压缩，以及之后的。
+    pub context: Vec<Entry>,
+    /// 更早的工具结果，插件用来重建状态。
+    pub earlier_results: Vec<Entry>,
+    /// 这条分支最后选的思考档位。
+    pub thinking_level: Option<ThinkingLevel>,
+}
+
+impl Branch {
+    /// 从完整的记录里取出到 `leaf` 为止的一条。
+    pub fn of(entries: &[Entry], leaf: Option<&str>) -> Self {
+        let branch = branch(entries, leaf);
+        let (earlier, context) = branch.split_at(entries_start(&branch));
+        let owned = |entries: &[&Entry]| entries.iter().map(|entry| (*entry).clone()).collect();
+        let results: Vec<&Entry> = earlier
+            .iter()
+            .copied()
+            .filter(|entry| {
+                matches!(
+                    entry.payload,
+                    EntryPayload::Message(
+                        Message::ToolResult(_) | Message::ToolResultWithImages { .. }
+                    )
+                )
+            })
+            .collect();
+        Self {
+            context: owned(context),
+            earlier_results: owned(&results),
+            thinking_level: branch.iter().rev().find_map(|entry| match entry.payload {
+                EntryPayload::ThinkingLevelChange { level } => Some(level),
+                _ => None,
+            }),
+        }
+    }
+}
+
+/// 最后一条所在的分支。
+impl From<Vec<Entry>> for Branch {
+    fn from(entries: Vec<Entry>) -> Self {
+        Self::of(&entries, entries.last().map(|entry| entry.id.as_str()))
+    }
+}
+
+/// 上下文从分支的第几条开始：最近一次压缩保留的第一条；找不到它就从那次压缩开始，没压缩过就从头。
+/// `kept` 给出一条压缩记录里保留的第一条的编号，别的条目没有。
+pub fn context_start<T>(
+    branch: &[T],
+    id: impl Fn(&T) -> &str,
+    kept: impl Fn(&T) -> Option<&str>,
+) -> usize {
+    let mut items = branch.iter().enumerate().rev();
+    let Some((checkpoint, kept)) = items.find_map(|(index, item)| Some((index, kept(item)?)))
+    else {
+        return 0;
+    };
+    let mut before = branch[..checkpoint].iter();
+    before
+        .position(|item| id(item) == kept)
+        .unwrap_or(checkpoint)
+}
+
+pub(crate) fn entries_start<E: Borrow<Entry>>(branch: &[E]) -> usize {
+    context_start(
+        branch,
+        |entry| &entry.borrow().id,
+        |entry| match &entry.borrow().payload {
+            EntryPayload::Compaction(compaction) => Some(&compaction.first_kept_entry_id),
+            _ => None,
+        },
+    )
 }
 
 fn borrowed<E: Borrow<Entry>>(
@@ -141,7 +208,7 @@ fn borrowed<E: Borrow<Entry>>(
 }
 
 /// 最新检查点、保留的尾部以及检查点之后的条目。
-pub fn context_entries<E: Borrow<Entry>>(branch: &[E]) -> Vec<&Entry> {
+fn context_entries<E: Borrow<Entry>>(branch: &[E]) -> Vec<&Entry> {
     let mut entries = borrowed(branch).enumerate().rev();
     let checkpoint = entries.find_map(|(index, entry)| match &entry.payload {
         EntryPayload::Compaction(compaction) => Some((index, entry, compaction)),
@@ -213,18 +280,6 @@ pub(crate) fn project_branch<E: Borrow<Entry>>(
         .into_iter()
         .filter(|message| !matches!(message, Message::System(_)))
         .collect()
-}
-
-pub fn project_entries_for_model(
-    entries: &[Entry],
-    target: &AdapterIdentity,
-    normalize_tool_call_id: impl FnMut(&str, &AssistantMessage) -> String,
-) -> Vec<Message> {
-    project_branch(
-        &active_branch(entries),
-        Some(target),
-        normalize_tool_call_id,
-    )
 }
 
 pub fn project_entries(entries: &[Entry]) -> Vec<Message> {

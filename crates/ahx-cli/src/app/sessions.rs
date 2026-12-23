@@ -1,10 +1,10 @@
 //! 会话：新建、续接、命名、压缩，以及把会话记录还原成对话流。
 
 use super::*;
-use ahx_core::{Entry, EntryPayload};
-use ahx_host::SessionSummary;
-use anyhow::Result;
-use std::{collections::HashSet, path::Path};
+use ahx_core::{Branch, Entry, EntryPayload};
+use ahx_host::{LoadedSession, ReplyUsage, SessionSummary};
+use anyhow::{Context, Result};
+use std::path::Path;
 
 /// /resume 打开的会话列表。
 pub(crate) struct SessionPicker {
@@ -103,7 +103,7 @@ impl App {
 
     /// 退出后回到这个会话的命令。
     pub(crate) fn resume_command(&self) -> Option<String> {
-        let path = self.session_path.as_ref()?;
+        let path = self.log.path()?;
         let arguments = self.session_store.as_ref()?.resume_arguments(path)?;
         let words = std::iter::once("ahx".to_owned()).chain(arguments);
         let quoted: Vec<String> = words.map(|word| shell_word(&word)).collect();
@@ -136,49 +136,14 @@ impl App {
     }
 
     pub(crate) async fn resume_session(&mut self, path: &Path) -> Result<()> {
-        let store = self
-            .session_store
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("会话存储不可用"))?;
-        let (loaded, writer) = if self.session_enabled {
-            let (loaded, writer) = store.open(path)?;
-            (loaded, Some(writer))
-        } else {
-            (store.load(path)?, None)
-        };
-        let mut missing_model = None;
-        if let (Some(provider), Some(model_id)) = (&loaded.provider, &loaded.model_id) {
-            if let Some(index) = self.catalog.position(provider, model_id) {
-                let switch = self.catalog.connect(index)?;
-                let mut agent = self.agent.lock().await;
-                agent.set_model(switch.model, switch.temperature, switch.max_tool_rounds);
-                self.current_model = Some(index);
-                self.model = switch.name;
-            } else {
-                missing_model = Some(format!(
-                    "会话使用的模型 {provider}/{model_id} 不在配置里，保留当前模型"
-                ));
-            }
-        }
-        let active_entries = {
-            let mut agent = self.agent.lock().await;
-            agent.clear_entry_sink();
-            agent.replace_session(loaded.id, loaded.entries);
-            if let Some(writer) = writer {
-                agent.set_entry_sink(move |entry| writer.append(entry));
-            }
-            self.context_usage = agent.context_usage();
-            self.thinking_level = agent.thinking_level();
-            self.thinking_levels = agent.thinking_settings().supported_levels();
-            agent.active_entries()
-        };
-        self.session_path = self.session_enabled.then(|| path.to_path_buf());
-        self.session_name = loaded.name;
+        let store = self.session_store.as_ref().context("会话存储不可用")?;
+        let loaded = store.open(path)?;
+        let saved = loaded.branch(&self.plugin_tools().await)?;
+        let missing_model = self.restore_model(saved.model).await?;
+        self.enter_session(loaded, saved.entries).await;
         if let Some(name) = self.session_name_override.take() {
             self.set_session_name(Some(name)).await;
         }
-        self.show_entries(&active_entries);
-        self.total_usage().await;
         if let Some(warning) = missing_model {
             self.transcript.push(Item::warning(warning));
         }
@@ -186,29 +151,68 @@ impl App {
         Ok(())
     }
 
-    pub(crate) async fn new_session(&mut self) -> Result<()> {
-        let Some(store) = self.session_store.clone() else {
-            anyhow::bail!("会话存储不可用");
+    /// 换到打开的会话，从 `branch` 的末尾接着往下。
+    pub(super) async fn enter_session(&mut self, loaded: LoadedSession, branch: Branch) {
+        let agent = Arc::clone(&self.agent);
+        let mut agent = agent.lock().await;
+        let empty = branch.context.is_empty();
+        agent.replace_session(loaded.id, branch);
+        agent.set_log(loaded.log.clone());
+        // 例如从第一条消息分叉：没有历史，开头的设置要重新记下。
+        if empty {
+            agent.begin_session();
+            self.record_settings(&mut agent);
+        }
+        self.context_usage = agent.context_usage();
+        self.thinking_level = agent.thinking_level();
+        self.thinking_levels = agent.thinking_settings().supported_levels();
+        drop(agent);
+        self.total_usage(&loaded.replies());
+        self.log = loaded.log;
+        self.session_name = loaded.name;
+        self.show_session().await;
+    }
+
+    /// 换成会话里用的模型：provider 和模型 ID。配置里没有它时返回提醒。
+    pub(super) async fn restore_model(
+        &mut self,
+        model: Option<(String, String)>,
+    ) -> Result<Option<String>> {
+        let Some((provider, model_id)) = model else {
+            return Ok(None);
         };
+        let Some(index) = self.catalog.position(&provider, &model_id) else {
+            return Ok(Some(format!(
+                "会话使用的模型 {provider}/{model_id} 不在配置里，保留当前模型"
+            )));
+        };
+        let switch = self.catalog.connect(index)?;
         let mut agent = self.agent.lock().await;
-        if self.session_enabled {
-            let (header, writer) = store.create()?;
-            let id = uuid::Uuid::parse_str(header["id"].as_str().unwrap_or_default())?;
-            self.session_path = Some(writer.path().to_path_buf());
-            agent.set_entry_sink(move |entry| writer.append(entry));
-            agent.start_new_session(id);
-        } else {
-            agent.clear_entry_sink();
-            agent.start_new_session(uuid::Uuid::now_v7());
-            self.session_path = None;
-        }
-        if let Some(index) = self.current_model {
-            let model = &self.catalog.entries()[index];
-            agent.record_model_change(&model.provider, &model.model);
-        }
-        agent.record_thinking_level();
+        agent.set_model(switch.model, switch.temperature, switch.max_tool_rounds);
+        self.model = switch.name;
+        self.current_model = Some(index);
+        self.context_usage = agent.context_usage();
+        self.thinking_level = agent.thinking_level();
+        self.thinking_levels = agent.thinking_settings().supported_levels();
+        Ok(None)
+    }
+
+    pub(super) async fn plugin_tools(&self) -> Vec<String> {
+        self.agent.lock().await.tools().plugin_tools()
+    }
+
+    pub(crate) async fn new_session(&mut self) -> Result<()> {
+        let store = self.session_store.as_ref().context("会话存储不可用")?;
+        let id = uuid::Uuid::now_v7();
+        let (_, log) = store.create(id);
+        let agent = Arc::clone(&self.agent);
+        let mut agent = agent.lock().await;
+        agent.set_log(log.clone());
+        agent.start_new_session(id);
+        self.record_settings(&mut agent);
         self.context_usage = agent.context_usage();
         drop(agent);
+        self.log = log;
         self.session_name = None;
         self.spending = Spending::default();
         self.clear_transcript();
@@ -216,26 +220,24 @@ impl App {
         Ok(())
     }
 
+    /// 新会话开头记下现在的模型和思考档位。
+    fn record_settings(&self, agent: &mut Agent) {
+        if let Some(index) = self.current_model {
+            let model = &self.catalog.entries()[index];
+            agent.record_model_change(&model.provider, &model.model);
+        }
+        agent.record_thinking_level();
+    }
+
     pub(crate) async fn set_session_name(&mut self, name: Option<String>) {
         self.session_name = self.agent.lock().await.record_session_name(name);
     }
 
-    /// 用整个会话（包括别的分支）重新累计用量。
-    pub(crate) async fn total_usage(&mut self) {
-        let messages: Vec<_> = {
-            let agent = self.agent.lock().await;
-            let assistants = agent
-                .entries()
-                .iter()
-                .filter_map(|entry| match &entry.payload {
-                    EntryPayload::Message(Message::Assistant(message)) => Some(message.clone()),
-                    _ => None,
-                });
-            assistants.collect()
-        };
+    /// 重新累计用量；`replies` 是整个会话的，包括别的分支和已经压缩掉的。
+    pub(crate) fn total_usage(&mut self, replies: &[ReplyUsage]) {
         self.spending = Spending::default();
-        for message in &messages {
-            self.add_usage(message);
+        for reply in replies {
+            self.add_usage(reply);
         }
     }
 
@@ -245,11 +247,16 @@ impl App {
         self.transcript.push(Item::Header(self.header.clone()));
     }
 
-    /// 换到一条分支：重建对话流和输入历史。
+    /// 换过会话或分支之后，重建对话流和输入历史。
+    pub(crate) async fn show_session(&mut self) {
+        let agent = Arc::clone(&self.agent);
+        self.show_entries(agent.lock().await.entries());
+    }
+
     pub(crate) fn show_entries(&mut self, entries: &[Entry]) {
         self.rebuild_transcript(entries);
         self.editor.forget_history();
-        for entry in ahx_core::context_entries(entries) {
+        for entry in entries {
             if let EntryPayload::Message(
                 Message::User(ahx_core::UserMessage { content })
                 | Message::UserWithImages { content, .. },
@@ -260,16 +267,12 @@ impl App {
         }
     }
 
-    /// 只重建对话流，例如压缩之后。
+    /// 只重建对话流，例如压缩之后。`entries` 是上下文用得到的条目。
     pub(super) fn rebuild_transcript(&mut self, entries: &[Entry]) {
         let spending = self.spending;
         self.clear_transcript();
         self.streamed = false;
 
-        let in_context: HashSet<&str> = ahx_core::context_entries(entries)
-            .into_iter()
-            .map(|entry| entry.id.as_str())
-            .collect();
         let last_compaction = entries
             .iter()
             .rposition(|entry| matches!(entry.payload, EntryPayload::Compaction(_)));
@@ -283,7 +286,6 @@ impl App {
         for (index, entry) in entries.iter().enumerate() {
             match &entry.payload {
                 EntryPayload::TurnStatus { .. } => self.show_turn_status(&entry.payload),
-                _ if !in_context.contains(entry.id.as_str()) => {}
                 EntryPayload::Compaction(compaction) if Some(index) == last_compaction => {
                     self.transcript.push(Item::Compaction {
                         summary: compaction.summary.clone(),

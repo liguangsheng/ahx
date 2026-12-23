@@ -9,7 +9,9 @@ mod models;
 mod prompt;
 mod session;
 mod skills;
-pub use session::{LoadedSession, SessionStore, SessionSummary, SessionWriter};
+pub use session::{
+    LoadedSession, ReplyUsage, SavedBranch, SessionLog, SessionStore, SessionSummary,
+};
 mod tools;
 mod trust;
 
@@ -147,14 +149,14 @@ pub struct PreparedHost {
     pub shell: Shell,
     /// JSON 模式首行与文件 header 共用这个值。
     pub session_header: Value,
-    pub session_path: Option<PathBuf>,
+    /// 会话的全部条目；`agent` 里只有上下文用得到的。
+    pub session_log: SessionLog,
     pub session_store: SessionStore,
     pub session_name: Option<String>,
     pub session_name_override: Option<String>,
     pub resume_on_start: bool,
-    pub session_enabled: bool,
-    /// 启动时用于重建对话和输入历史的活动分支。完整会话树保留在 `agent.entries()` 中。
-    pub session_entries: Vec<ahx_core::Entry>,
+    /// 会话里已有的回复用了多少。
+    pub replies: Vec<ReplyUsage>,
 }
 
 pub type ModelCatalog = Catalog;
@@ -211,7 +213,7 @@ pub async fn prepare(
         config.workspace.clone(),
         options.session_dir.clone(),
     );
-    let mut loaded_session: Option<(LoadedSession, SessionWriter)> = None;
+    let mut loaded_session: Option<LoadedSession> = None;
     let mut opened_as_fork = false;
     let mut continue_in_current_directory = false;
     if !options.no_session {
@@ -223,7 +225,7 @@ pub async fn prepare(
             let source_path = session_lookup.resolve(source)?;
             let is_path =
                 source.contains('/') || source.contains('\\') || source.ends_with(".jsonl");
-            let source_cwd = session_lookup.load(&source_path)?.cwd;
+            let source_cwd = session_lookup.cwd_of(&source_path)?;
             let source_cwd_exists = source_cwd.is_dir();
             let same_cwd = source_cwd
                 .canonicalize()
@@ -296,7 +298,7 @@ pub async fn prepare(
     }
     if !opened_as_fork
         && !continue_in_current_directory
-        && let Some((loaded, _)) = &loaded_session
+        && let Some(loaded) = &loaded_session
     {
         config.workspace = loaded
             .cwd
@@ -307,7 +309,8 @@ pub async fn prepare(
         home.clone(),
         config.workspace.clone(),
         options.session_dir.clone(),
-    );
+    )
+    .read_only(options.no_session);
 
     let tuning = Tuning {
         max_tool_rounds: options.max_tool_rounds,
@@ -344,14 +347,15 @@ pub async fn prepare(
     } = toolset(&config, &choice, options.interactive)?;
     let shell = shell(&config);
 
-    let model = if let Some((loaded, _)) = &loaded_session {
+    let saved_branch = loaded_session
+        .as_ref()
+        .map(|loaded| loaded.branch(&registry.plugin_tools()))
+        .transpose()?;
+    let model = if let Some(saved) = &saved_branch {
         let saved_position = (options.model.is_none() && options.provider.is_none())
             .then(|| {
-                loaded
-                    .provider
-                    .as_deref()
-                    .zip(loaded.model_id.as_deref())
-                    .and_then(|(provider, model)| catalog.position(provider, model))
+                let (provider, model) = saved.model.as_ref()?;
+                catalog.position(provider, model)
             })
             .flatten();
         if let Some(index) = saved_position {
@@ -361,11 +365,10 @@ pub async fn prepare(
             model_warning = None;
             runtime_temperature = switch.temperature;
             runtime_max_tool_rounds = switch.max_tool_rounds;
-            runtime_thinking = if options.thinking_level.is_none() {
-                loaded.thinking_level.unwrap_or(runtime_thinking)
-            } else {
-                options.thinking_level.unwrap_or(runtime_thinking)
-            };
+            runtime_thinking = options
+                .thinking_level
+                .or(saved.entries.thinking_level)
+                .unwrap_or(runtime_thinking);
             switch.model
         } else {
             models::connect(&config)?
@@ -373,15 +376,13 @@ pub async fn prepare(
     } else {
         models::connect(&config)?
     };
-    if let Some((loaded, _)) = &loaded_session
-        && loaded.provider.is_none()
-        && loaded.model_id.is_none()
+    if let Some(saved) = &saved_branch
+        && saved.model.is_none()
     {
-        runtime_thinking = if options.thinking_level.is_none() {
-            loaded.thinking_level.unwrap_or(runtime_thinking)
-        } else {
-            options.thinking_level.unwrap_or(runtime_thinking)
-        };
+        runtime_thinking = options
+            .thinking_level
+            .or(saved.entries.thinking_level)
+            .unwrap_or(runtime_thinking);
     }
 
     let project = workspace.join(prompt::PROJECT_DIR);
@@ -452,37 +453,29 @@ pub async fn prepare(
         compaction: config.compaction,
     };
     let mut resumed_name = None;
+    let mut replies = Vec::new();
     let resume_on_start = !options.no_session && options.resume_session && loaded_session.is_none();
-    let (mut agent, session_header, session_path) = match loaded_session {
-        Some((loaded, writer)) => {
-            resumed_name = loaded.name.clone();
+    let (mut agent, session_header, session_log) = match loaded_session.zip(saved_branch) {
+        Some((loaded, saved)) => {
+            replies = loaded.replies();
+            resumed_name = loaded.name;
             let mut agent = Agent::restore_with_session(
                 loaded.id,
                 model,
                 registry,
                 agent_config,
-                loaded.entries,
+                saved.entries,
             );
             if let Some(level) = options.thinking_level {
                 agent.set_thinking_level(level);
             }
-            let path = writer.path().to_path_buf();
-            agent.set_entry_sink(move |entry| writer.append(entry));
-            (agent, loaded.header, Some(path))
+            agent.set_log(loaded.log.clone());
+            (agent, loaded.header, loaded.log)
         }
         None => {
             let mut agent = Agent::new(model, registry, agent_config);
-            let (header, path) = if options.no_session || options.resume_session {
-                (
-                    json::session_header(agent.session_id(), &workspace.display().to_string()),
-                    None,
-                )
-            } else {
-                let (header, writer) = session_store.start_for_session(agent.session_id())?;
-                let path = writer.path().to_path_buf();
-                agent.set_entry_sink(move |entry| writer.append(entry));
-                (header, Some(path))
-            };
+            let (header, log) = session_store.create(agent.session_id());
+            agent.set_log(log.clone());
             agent.begin_session();
             if let Some(index) = current_model {
                 let entry = &catalog.entries()[index];
@@ -491,7 +484,7 @@ pub async fn prepare(
                 agent.record_model_change(&config.provider, &config.model);
             }
             agent.record_thinking_level();
-            (agent, header, path)
+            (agent, header, log)
         }
     };
     agent.set_system_prompt_renderer(move |model| prompt_template.render(Some(model)));
@@ -499,7 +492,6 @@ pub async fn prepare(
         resumed_name = agent.record_session_name(Some(name.clone()));
     }
 
-    let session_entries = agent.active_entries();
     let thinking_warning = (thinking_selection_explicit
         && agent.thinking_level() != requested_thinking_level)
         .then(|| {
@@ -532,15 +524,14 @@ pub async fn prepare(
         skipped_prompt_files,
         shell,
         session_header,
-        session_path,
+        session_log,
         session_store,
         session_name: resumed_name,
         session_name_override: resume_on_start
             .then(|| options.session_name.clone())
             .flatten(),
         resume_on_start,
-        session_enabled: !options.no_session,
-        session_entries,
+        replies,
     }))
 }
 

@@ -1,8 +1,8 @@
 use crate::{
-    AgentConfig, AgentEvent, AgentQueue, AssistantMessage, CompletionRequest, ContextUsage, Entry,
-    EntryPayload, Message, Model, ModelError, SessionId, StopReason, StreamDelta, SystemMessage,
-    ThinkingLevel, ToolCall, ToolContext, ToolError, ToolRegistry, ToolResultMessage,
-    TurnEndReason, TurnResult, Usage, UserMessage,
+    AgentConfig, AgentEvent, AgentQueue, AssistantMessage, Branch, CompletionRequest, ContextUsage,
+    Entry, EntryPayload, Message, Model, ModelError, SessionId, StopReason, StreamDelta,
+    SystemMessage, ThinkingLevel, ToolCall, ToolContext, ToolError, ToolRegistry,
+    ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage,
     compaction::CompactionError,
     new_entry_id, now_iso8601, now_unix_ms,
     retry::{self, CallFailure, RetrySchedule},
@@ -37,7 +37,15 @@ struct SinceRequest {
     compacted: bool,
 }
 
-type EntrySink = Box<dyn Fn(&Entry) + Send + Sync>;
+/// 会话的全部条目存在哪里，由宿主提供，例如会话文件。`Agent` 自己只留上下文用得到的。
+pub trait EntryLog: Send + Sync {
+    /// 记下一条新条目。
+    fn append(&self, entry: &Entry);
+
+    /// 会话里已经用过这个编号，各条分支都算。
+    fn contains(&self, id: &str) -> bool;
+}
+
 type SystemPromptRenderer = Box<dyn Fn(&dyn Model) -> String + Send + Sync>;
 const CANCELLED: &str = "Tool execution cancelled.";
 
@@ -85,10 +93,10 @@ pub struct Agent {
     system_prompt_renderer: Option<SystemPromptRenderer>,
     thinking_level: ThinkingLevel,
     context_usage: ContextUsage,
+    /// 活动分支上、上下文用得到的条目，从前往后。更早的和别的分支只在 `log` 里：
+    /// 跑了几天的会话有几百 MB，不能都留在内存里。
     entries: Vec<Entry>,
-    active_leaf_id: Option<String>,
-    last_entry_id: Option<String>,
-    entry_sink: Option<EntrySink>,
+    log: Option<Box<dyn EntryLog>>,
     queue: AgentQueue,
     plugins: crate::Plugins,
     since_request: SinceRequest,
@@ -115,9 +123,7 @@ impl Agent {
             thinking_level,
             context_usage,
             entries: Vec::new(),
-            active_leaf_id: None,
-            last_entry_id: None,
-            entry_sink: None,
+            log: None,
             queue: AgentQueue::default(),
             plugins,
             since_request: SinceRequest::default(),
@@ -130,10 +136,10 @@ impl Agent {
     }
 
     /// 活动分支变了：让插件重建状态。
-    fn load_plugins(&mut self) {
-        let branch = self.active_entries();
+    fn load_plugins(&mut self, earlier_results: &[Entry]) {
         // 分支停在压缩条目上，之后还没有请求过模型。
-        let compacted = branch
+        let compacted = self
+            .entries
             .iter()
             .rev()
             .find_map(|entry| match &entry.payload {
@@ -146,6 +152,7 @@ impl Agent {
             output_tokens: 0,
             compacted,
         };
+        let branch: Vec<&Entry> = earlier_results.iter().chain(&self.entries).collect();
         self.plugins.load_branch(&branch);
     }
 
@@ -187,9 +194,9 @@ impl Agent {
             .join("\n\n");
     }
 
-    /// 挂上条目写入回调（会话落盘）；之后每条新条目都会交出去。
-    pub fn set_entry_sink(&mut self, sink: impl Fn(&Entry) + Send + Sync + 'static) {
-        self.entry_sink = Some(Box::new(sink));
+    /// 之后每条新条目都记进 `log`；已有的条目应当已经在里面。
+    pub fn set_log(&mut self, log: impl EntryLog + 'static) {
+        self.log = Some(Box::new(log));
     }
 
     /// 会话开始：把当前系统提示词记成一条 system 消息条目，占用随条目计算。
@@ -199,7 +206,7 @@ impl Agent {
         })));
         self.count_context();
         self.context_usage.unknown = false;
-        self.load_plugins();
+        self.load_plugins(&[]);
     }
 
     pub fn restore_with_session(
@@ -207,11 +214,10 @@ impl Agent {
         model: impl Model + 'static,
         tools: ToolRegistry,
         config: AgentConfig,
-        entries: Vec<Entry>,
+        branch: impl Into<Branch>,
     ) -> Self {
         let mut agent = Self::new(model, tools, config);
-        agent.entry_sink = None;
-        agent.replace_session(session_id, entries);
+        agent.replace_session(session_id, branch);
         agent
     }
 
@@ -220,16 +226,26 @@ impl Agent {
         model: impl Model + 'static,
         tools: ToolRegistry,
         config: AgentConfig,
-        entries: Vec<Entry>,
+        branch: impl Into<Branch>,
     ) -> Self {
-        Self::restore_with_session(uuid::Uuid::now_v7(), model, tools, config, entries)
+        Self::restore_with_session(uuid::Uuid::now_v7(), model, tools, config, branch)
     }
 
-    /// 同 `restore`，并沿用会话文件里的 id。
-    pub fn replace_session(&mut self, session_id: SessionId, entries: Vec<Entry>) {
+    /// 换到另一个会话的一条分支；`set_log` 由调用方另外设。
+    pub fn replace_session(&mut self, session_id: SessionId, branch: impl Into<Branch>) {
         self.queue.clear();
-        let active = crate::context::active_branch_entries(&entries);
-        if let Some(system) = active.iter().rev().find_map(|entry| match &entry.payload {
+        self.session_id = session_id;
+        self.open_branch(branch);
+    }
+
+    /// 切到一条分支，之后从它的末尾接着写。
+    pub fn open_branch(&mut self, branch: impl Into<Branch>) {
+        let Branch {
+            context,
+            earlier_results,
+            thinking_level,
+        } = branch.into();
+        if let Some(system) = context.iter().rev().find_map(|entry| match &entry.payload {
             EntryPayload::Compaction(compaction) => compaction
                 .system_message
                 .as_ref()
@@ -239,23 +255,13 @@ impl Agent {
         }) {
             self.system_prompt = system;
         }
-        if let Some(level) = active.iter().rev().find_map(|entry| match &entry.payload {
-            EntryPayload::ThinkingLevelChange { level } => Some(*level),
-            _ => None,
-        }) {
+        if let Some(level) = thinking_level {
             self.thinking_level = self.model.thinking_settings().clamp(level);
         }
         self.refresh_system_prompt();
-        self.session_id = session_id;
-        self.active_leaf_id = entries.last().map(|entry| entry.id.clone());
-        self.last_entry_id = self.active_leaf_id.clone();
-        self.entries = entries;
-        self.context_usage = crate::context::context_usage(&active, self.model.context_window());
-        self.load_plugins();
-    }
-
-    pub fn clear_entry_sink(&mut self) {
-        self.entry_sink = None;
+        self.entries = context;
+        self.count_context();
+        self.load_plugins(&earlier_results);
     }
 
     pub fn queue_handle(&self) -> AgentQueue {
@@ -275,8 +281,6 @@ impl Agent {
         self.queue.clear();
         self.session_id = session_id;
         self.entries.clear();
-        self.active_leaf_id = None;
-        self.last_entry_id = None;
         self.context_usage.used_tokens = 0;
         self.begin_session();
     }
@@ -305,62 +309,30 @@ impl Agent {
         })
     }
 
+    /// 活动分支上、上下文用得到的条目；压缩掉的和别的分支不在里面。
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
 
-    pub fn active_entries(&self) -> Vec<Entry> {
-        self.branch().into_iter().cloned().collect()
-    }
-
-    /// 活动分支，从前往后。
-    fn branch(&self) -> Vec<&Entry> {
-        crate::context::branch(&self.entries, self.active_leaf_id.as_deref())
+    /// 压缩之后，放掉上下文不再用到的条目。
+    fn release_compacted(&mut self) {
+        let start = crate::context::entries_start(&self.entries);
+        self.entries.drain(..start);
     }
 
     /// 重新估算上下文占用。
     fn count_context(&mut self) {
         self.context_usage =
-            crate::context::context_usage(&self.branch(), self.model.context_window());
+            crate::context::context_usage(&self.entries, self.model.context_window());
     }
 
     fn can_compact(&self) -> bool {
-        crate::compaction::prepare_compaction(&self.branch(), self.config.compaction).is_some()
+        crate::compaction::prepare_compaction(&self.entries, self.config.compaction).is_some()
     }
 
+    /// 活动分支的最后一条，新条目接在它后面。
     pub fn active_leaf_id(&self) -> Option<&str> {
-        self.active_leaf_id.as_deref()
-    }
-
-    pub fn navigate_to(&mut self, leaf_id: Option<&str>) -> Result<(), String> {
-        if let Some(id) = leaf_id
-            && !self.entries.iter().any(|entry| entry.id == id)
-        {
-            return Err(format!("Entry {id} not found"));
-        }
-        self.active_leaf_id = leaf_id.map(str::to_owned);
-        self.last_entry_id = self.active_leaf_id.clone();
-        let active = self.active_entries();
-        if let Some(system) = active.iter().rev().find_map(|entry| match &entry.payload {
-            EntryPayload::Compaction(compaction) => compaction
-                .system_message
-                .as_ref()
-                .map(|system| system.content.clone()),
-            EntryPayload::Message(Message::System(system)) => Some(system.content.clone()),
-            _ => None,
-        }) {
-            self.system_prompt = system;
-        }
-        if let Some(level) = active.iter().rev().find_map(|entry| match &entry.payload {
-            EntryPayload::ThinkingLevelChange { level } => Some(*level),
-            _ => None,
-        }) {
-            self.thinking_level = self.model.thinking_settings().clamp(level);
-        }
-        self.refresh_system_prompt();
-        self.context_usage = crate::context::context_usage(&active, self.model.context_window());
-        self.load_plugins();
-        Ok(())
+        self.entries.last().map(|entry| entry.id.as_str())
     }
 
     pub fn model_name(&self) -> &str {
@@ -456,6 +428,7 @@ impl Agent {
                     system_message,
                 }));
                 self.since_request.compacted = true;
+                self.release_compacted();
                 self.count_context();
                 result.estimated_tokens_after = self.context_usage.used_tokens;
                 emit(AgentEvent::ContextUsageChanged {
@@ -467,7 +440,7 @@ impl Agent {
                     aborted: false,
                     will_retry,
                     error_message: None,
-                    entries: self.active_entries(),
+                    entries: self.entries.clone(),
                 });
                 Ok(result)
             }
@@ -512,13 +485,12 @@ impl Agent {
         if cancellation.is_cancelled() {
             return Err(CompactionError::Cancelled);
         }
-        let preparation = {
-            let branch = self.branch();
-            crate::compaction::prepare_compaction(&branch, self.config.compaction).ok_or_else(
-                || {
+        let preparation =
+            crate::compaction::prepare_compaction(&self.entries, self.config.compaction)
+                .ok_or_else(|| {
                     CompactionError::NothingToCompact(
                         if matches!(
-                            branch.last().map(|entry| &entry.payload),
+                            self.entries.last().map(|entry| &entry.payload),
                             Some(EntryPayload::Compaction(_))
                         ) {
                             "Already compacted"
@@ -526,9 +498,7 @@ impl Agent {
                             "Nothing to compact (session too small)"
                         },
                     )
-                },
-            )?
-        };
+                })?;
         let mut usage = Usage::default();
         let history_summary = if preparation.is_split_turn {
             if preparation.messages_to_summarize.is_empty() {
@@ -662,10 +632,10 @@ impl Agent {
         &self.tools
     }
 
-    /// 日志里的消息（不含模型/档位切换条目），供界面与测试使用。
+    /// 上下文里的消息（不含模型/档位切换条目），供界面与测试使用。
     pub fn history(&self) -> Vec<Message> {
-        self.branch()
-            .into_iter()
+        self.entries
+            .iter()
             .filter_map(|entry| match &entry.payload {
                 EntryPayload::Message(Message::System(_)) => None,
                 EntryPayload::Message(message) => Some(message.clone()),
@@ -702,18 +672,20 @@ impl Agent {
     }
 
     fn push_entry(&mut self, payload: EntryPayload) -> Entry {
+        let taken = |id: &str| match &self.log {
+            Some(log) => log.contains(id),
+            None => self.entries.iter().any(|entry| entry.id == id),
+        };
         let entry = Entry {
-            id: new_entry_id(&self.entries),
-            parent_id: self.active_leaf_id.clone(),
+            id: new_entry_id(taken),
+            parent_id: self.active_leaf_id().map(str::to_owned),
             timestamp: now_iso8601(),
             timestamp_ms: now_unix_ms(),
             payload,
         };
-        self.last_entry_id = Some(entry.id.clone());
-        self.active_leaf_id = self.last_entry_id.clone();
         self.entries.push(entry.clone());
-        if let Some(sink) = &self.entry_sink {
-            sink(&entry);
+        if let Some(log) = &self.log {
+            log.append(&entry);
         }
         entry
     }
@@ -721,11 +693,9 @@ impl Agent {
     pub fn clear_history(&mut self) {
         self.queue.clear();
         self.entries.clear();
-        self.active_leaf_id = None;
-        self.last_entry_id = None;
         self.session_id = SessionId::new_v4();
         self.count_context();
-        self.load_plugins();
+        self.load_plugins(&[]);
     }
 
     fn omit_entry(&mut self, target_id: &str, emit: &mut impl FnMut(AgentEvent)) {
@@ -742,7 +712,7 @@ impl Agent {
         cancellation: &CancellationToken,
         emit: &mut (impl FnMut(AgentEvent) + Send),
     ) -> bool {
-        if let Some(target_id) = self.last_entry_id.clone() {
+        if let Some(target_id) = self.active_leaf_id().map(str::to_owned) {
             self.omit_entry(&target_id, emit);
         }
         self.compact_with_reason(
@@ -824,7 +794,7 @@ impl Agent {
                 &mut emit,
             );
         }
-        if self.active_leaf_id.is_some()
+        if !self.entries.is_empty()
             && !self.context_usage.unknown
             && crate::compaction::should_compact(
                 self.context_usage.used_tokens,
@@ -904,7 +874,7 @@ impl Agent {
                     emit(AgentEvent::AssistantStarted);
                     emit(AgentEvent::ModelThinking { round: round + 1 });
                     let context = crate::context::project_branch(
-                        &self.branch(),
+                        &self.entries,
                         Some(&self.model.adapter_identity()),
                         |id, source| self.model.normalize_tool_call_id(id, source),
                     );
@@ -1214,7 +1184,7 @@ impl Agent {
     }
 
     fn image_input_error(&self) -> Option<String> {
-        let has_images = crate::context::projected_entries(&self.branch())
+        let has_images = crate::context::projected_entries(&self.entries)
             .iter()
             .flat_map(|(_, messages)| messages)
             .any(|message| {

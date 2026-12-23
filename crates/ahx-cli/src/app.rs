@@ -46,8 +46,8 @@ use crate::{
 };
 use ahx_host::{
     Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage,
-    ImageContent, LastModel, Message, ModelCatalog, Questions, QueueSnapshot, SessionStore, Shell,
-    ThinkingLevel, TurnEndReason, Usage,
+    ImageContent, LastModel, Message, ModelCatalog, Questions, QueueSnapshot, SessionLog,
+    SessionStore, Shell, ThinkingLevel, TurnEndReason, Usage,
     view::{LiveView, PluginView},
 };
 use ratatui::{layout::Rect, style::Color, text::Line};
@@ -216,15 +216,20 @@ pub(crate) struct App {
     pending_bash: Vec<BashExecutionMessage>,
 
     pub(crate) session_store: Option<SessionStore>,
-    pub(crate) session_path: Option<PathBuf>,
+    /// 会话的全部条目，和 `agent` 写的是同一份；`agent` 自己只留上下文用得到的。
+    pub(crate) log: SessionLog,
     pub(crate) session_name: Option<String>,
     pub(crate) session_name_override: Option<String>,
-    pub(crate) session_enabled: bool,
     pub(crate) resume_on_start: bool,
 }
 
 impl App {
-    pub(crate) fn new(agent: Agent, workspace: PathBuf, reduced_motion: bool) -> Self {
+    pub(crate) fn new(
+        agent: Agent,
+        log: SessionLog,
+        workspace: PathBuf,
+        reduced_motion: bool,
+    ) -> Self {
         let model = agent.model_name().to_owned();
         let thinking_level = agent.thinking_level();
         let thinking_levels = agent.thinking_settings().supported_levels();
@@ -304,10 +309,9 @@ impl App {
             shell_run: None,
             pending_bash: Vec::new(),
             session_store: None,
-            session_path: None,
+            log,
             session_name: None,
             session_name_override: None,
-            session_enabled: true,
             resume_on_start: false,
         }
     }

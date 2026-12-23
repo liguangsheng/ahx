@@ -138,9 +138,14 @@ impl Plugin for TodoPlugin {
         vec![Box::new(TodoTool(self.clone()))]
     }
 
-    fn load_branch(&self, branch: &[Entry]) {
+    fn load_branch(&self, branch: &[&Entry]) {
         *self.state() = State {
-            plan: branch.iter().rev().find_map(saved_plan).unwrap_or_default(),
+            plan: branch
+                .iter()
+                .rev()
+                .copied()
+                .find_map(saved_plan)
+                .unwrap_or_default(),
             ..State::default()
         };
     }

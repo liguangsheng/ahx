@@ -21,7 +21,7 @@ ignore = "0.4"
 nucleo-matcher = "0.3"
 reqwest.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml_ng = "0.10"
 tempfile.workspace = true
 uuid.workspace = true

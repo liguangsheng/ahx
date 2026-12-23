@@ -8,7 +8,8 @@ use ahx_core::{
     UserMessage, async_trait,
 };
 use ahx_host::{
-    ModelCatalog, Questions, StartupOptions, TrustDecider, TrustDecision, TrustPrompt, prepare,
+    ModelCatalog, Questions, SessionStore, StartupOptions, TrustDecider, TrustDecision,
+    TrustPrompt, prepare,
 };
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -53,8 +54,11 @@ pub(crate) fn app() -> App {
 
 /// 界面，以及工具向它提问的通道。
 pub(crate) fn app_and_questions() -> (App, Questions) {
-    let agent = Agent::new(IdleModel, ToolRegistry::new(), AgentConfig::default());
-    let mut app = App::new(agent, "/workspace/ahx".into(), true);
+    let mut agent = Agent::new(IdleModel, ToolRegistry::new(), AgentConfig::default());
+    let store = SessionStore::new("/home", "/workspace/ahx", None).read_only(true);
+    let (_, log) = store.create(agent.session_id());
+    agent.set_log(log.clone());
+    let mut app = App::new(agent, log, "/workspace/ahx".into(), true);
     app.motion.now = Duration::from_secs(1);
     let questions = app.questions.clone();
     (app, questions)

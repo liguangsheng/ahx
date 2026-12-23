@@ -206,10 +206,12 @@ impl App {
     }
 
     async fn session_command(&mut self) {
-        let (id, counts) = {
-            let agent = self.agent.lock().await;
-            (agent.session_id(), Counts::of(agent.entries()))
-        };
+        let mut counts = Counts::default();
+        if let Err(error) = self.log.each(|entry| counts.add(&entry)) {
+            self.unreadable(&error.into());
+            return;
+        }
+        let id = self.agent.lock().await.session_id();
         let number = crate::transcript::grouped;
         let pair = |label: &str, value: String| Fact::Pair(label.into(), value, String::new());
         let mut facts = vec![Fact::Heading("Session Info".into()), Fact::Gap];
@@ -217,8 +219,8 @@ impl App {
             facts.push(pair("Name:", name.clone()));
         }
         let file = self
-            .session_path
-            .as_ref()
+            .log
+            .path()
             .map_or_else(|| "In-memory".into(), |path| path.display().to_string());
         facts.extend([
             pair("File:", file),
@@ -267,6 +269,7 @@ impl App {
     }
 }
 
+/// 整个会话的消息，包括别的分支和已经压缩掉的。
 #[derive(Default)]
 struct Counts {
     total: usize,
@@ -277,26 +280,19 @@ struct Counts {
 }
 
 impl Counts {
-    /// 整个会话的消息，包括别的分支和已经压缩掉的。
-    fn of(entries: &[Entry]) -> Self {
-        let mut counts = Self::default();
-        for entry in entries {
-            let EntryPayload::Message(message) = &entry.payload else {
-                continue;
-            };
-            counts.total += 1;
-            match message {
-                Message::User(_) | Message::UserWithImages { .. } => counts.user += 1,
-                Message::Assistant(message) => {
-                    counts.assistant += 1;
-                    counts.calls += message.tool_calls().count();
-                }
-                Message::ToolResult(_) | Message::ToolResultWithImages { .. } => {
-                    counts.results += 1;
-                }
-                _ => {}
+    fn add(&mut self, entry: &Entry) {
+        let EntryPayload::Message(message) = &entry.payload else {
+            return;
+        };
+        self.total += 1;
+        match message {
+            Message::User(_) | Message::UserWithImages { .. } => self.user += 1,
+            Message::Assistant(message) => {
+                self.assistant += 1;
+                self.calls += message.tool_calls().count();
             }
+            Message::ToolResult(_) | Message::ToolResultWithImages { .. } => self.results += 1,
+            _ => {}
         }
-        counts
     }
 }

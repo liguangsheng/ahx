@@ -1,10 +1,14 @@
 //! 会话条目：分支树、投影、占用与恢复。
 
+mod common;
+
 use ahx_core::{
-    Agent, AgentConfig, AssistantMessage, CompletionRequest, ContentBlock, Entry, EntryPayload,
-    Message, Model, ModelError, StopReason, TextSink, ThinkingLevel, ToolRegistry, Usage,
-    UserMessage, estimate_context_tokens, estimate_entries_tokens, project_entries,
+    Agent, AgentConfig, AssistantMessage, Branch, CancellationToken, CompactionSettings,
+    CompletionRequest, ContentBlock, Entry, EntryLog, EntryPayload, Message, Model, ModelError,
+    StopReason, TextSink, ThinkingLevel, ToolRegistry, Usage, UserMessage, estimate_context_tokens,
+    estimate_entries_tokens, project_entries,
 };
+use common::Log;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
@@ -237,6 +241,8 @@ async fn navigating_to_earlier_entry_keeps_abandoned_branch_and_forks_parent_cha
             ..AgentConfig::default()
         },
     );
+    let log = Log::default();
+    agent.set_log(log.clone());
     agent
         .run_turn("root", ahx_core::CancellationToken::new(), |_| {})
         .await;
@@ -253,7 +259,7 @@ async fn navigating_to_earlier_entry_keeps_abandoned_branch_and_forks_parent_cha
         .map(|entry| entry.id.clone())
         .collect();
 
-    agent.navigate_to(Some(&root_reply_id)).unwrap();
+    agent.open_branch(Branch::of(&log.entries(), Some(&root_reply_id)));
     agent
         .run_turn(
             "new branch prompt",
@@ -262,12 +268,11 @@ async fn navigating_to_earlier_entry_keeps_abandoned_branch_and_forks_parent_cha
         )
         .await;
 
-    let entries = agent.entries();
-    assert!(
-        old_branch_ids
-            .iter()
-            .all(|id| entries.iter().any(|entry| &entry.id == id))
-    );
+    // 放弃的一支还在记录里，Agent 手上只有当前这一支。
+    let entries = log.entries();
+    let known = |entries: &[Entry], id: &String| entries.iter().any(|entry| &entry.id == id);
+    assert!(old_branch_ids.iter().all(|id| known(&entries, id)));
+    assert!(!old_branch_ids.iter().any(|id| known(agent.entries(), id)));
     let new_user = entries
         .iter()
         .find(|entry| {
@@ -309,7 +314,7 @@ async fn navigating_to_earlier_entry_keeps_abandoned_branch_and_forks_parent_cha
             system_prompt: "system".into(),
             ..AgentConfig::default()
         },
-        entries.to_vec(),
+        entries,
     );
     assert_eq!(restored.history(), agent.history());
 }
@@ -391,4 +396,99 @@ fn turn_status_entries_are_persisted_but_excluded_from_model_history() {
     assert_eq!(agent.history(), history);
     assert_eq!(project_entries(agent.entries()), projected);
     assert_eq!(estimate_entries_tokens(agent.entries()), token_estimate);
+}
+
+#[tokio::test]
+async fn compaction_keeps_only_what_the_context_uses() {
+    let start = |replies: &[&str]| {
+        let script = Arc::new(Mutex::new(Script {
+            replies: replies.iter().map(|text| reply(text)).collect(),
+            requests: Vec::new(),
+        }));
+        let config = AgentConfig {
+            system_prompt: "system".into(),
+            compaction: CompactionSettings {
+                keep_recent_tokens: 0,
+                ..CompactionSettings::default()
+            },
+            ..AgentConfig::default()
+        };
+        let model = MockModel(Arc::clone(&script));
+        (Agent::new(model, ToolRegistry::new(), config), script)
+    };
+    let log = Log::default();
+    let (mut live, live_script) = start(&["one", "two", "summary", "again", "three"]);
+    live.set_log(log.clone());
+    live.begin_session();
+    live.set_thinking_level(ThinkingLevel::High);
+    live.record_thinking_level();
+    for prompt in ["first", "second"] {
+        live.run_turn(prompt, CancellationToken::new(), |_| {})
+            .await;
+    }
+    let before = log.entries();
+    let result = live
+        .compact(None, CancellationToken::new(), |_| {})
+        .await
+        .unwrap();
+
+    // 记录里一条不少；内存里从保留的第一条开始。
+    let logged = log.entries();
+    assert_eq!(logged[..before.len()], before);
+    assert_eq!(logged.len(), before.len() + 1);
+    assert_eq!(live.entries()[0].id, result.first_kept_entry_id);
+    assert!(live.entries().len() < logged.len());
+    assert!(logged.ends_with(live.entries()));
+
+    // 从记录恢复出来的和一直开着的一样，接着发的请求也一样。
+    let (mut restored, restored_script) = start(&["again", "three"]);
+    restored.replace_session(live.session_id(), logged);
+    assert_eq!(restored.entries(), live.entries());
+    assert_eq!(restored.context_usage(), live.context_usage());
+    assert_eq!(restored.thinking_level(), ThinkingLevel::High);
+    live_script.lock().unwrap().requests.clear();
+    live_script.lock().unwrap().replies = [reply("again"), reply("three")].into();
+    for agent in [&mut live, &mut restored] {
+        for prompt in ["third", "fourth"] {
+            agent
+                .run_turn(prompt, CancellationToken::new(), |_| {})
+                .await;
+        }
+    }
+    let requests = &live_script.lock().unwrap().requests;
+    assert_eq!(*requests, restored_script.lock().unwrap().requests);
+    assert_eq!(requests.len(), 2);
+
+    // 新条目接在压缩那条后面。
+    let logged = log.entries();
+    assert_eq!(logged.len(), before.len() + 5);
+    for pair in logged.windows(2) {
+        assert_eq!(pair[1].parent_id.as_ref(), Some(&pair[0].id));
+    }
+}
+
+#[test]
+fn ids_used_anywhere_in_the_session_are_not_taken_again() {
+    /// 头几个编号都说用过了。
+    #[derive(Clone, Default)]
+    struct Taken(Arc<Mutex<Vec<String>>>);
+
+    impl EntryLog for Taken {
+        fn append(&self, entry: &Entry) {
+            let asked = self.0.lock().unwrap();
+            assert_eq!(asked.len(), 4);
+            assert_eq!(asked.last(), Some(&entry.id));
+        }
+
+        fn contains(&self, id: &str) -> bool {
+            let mut asked = self.0.lock().unwrap();
+            asked.push(id.to_owned());
+            asked.len() < 4
+        }
+    }
+
+    let mut agent = agent(Vec::new());
+    agent.set_log(Taken::default());
+    agent.begin_session();
+    assert_eq!(agent.entries().len(), 1);
 }

@@ -4,12 +4,13 @@ use super::{composer::format_elapsed, dialogs::adds_words, format_tokens, trust}
 use crate::{
     app::{
         App, Dialog, SessionPicker,
-        tree::{TreeMode, TreePicker},
+        tree::{Rows, TreeMode, TreePicker},
     },
     test_support::{self, Screen, chain, ctrl, press, reply, submit, type_text, user},
     theme::{Display, Rgb, TerminalColors, Theme, Token},
     transcript::{Header, Item, TurnSummary},
 };
+use ahx_core::EntryLog;
 use ahx_host::{
     AgentEvent, ContextUsage, SessionSummary,
     view::{Part, PluginView, Role},
@@ -53,7 +54,11 @@ async fn every_screen_survives_any_size() {
         let mut app = test_support::app();
         app.catalog = test_support::catalog().await;
         app.session_name = Some("一个很长很长很长的会话名称".into());
-        app.show_entries(&chain((0..40).map(|index| user(&format!("消息 {index}")))));
+        let entries = chain((0..40).map(|index| user(&format!("消息 {index}"))));
+        for entry in &entries {
+            app.log.append(entry);
+        }
+        app.show_entries(&entries);
         if keys.len() > 1 {
             submit(&mut app, keys).await;
         } else {
@@ -429,8 +434,12 @@ fn plugin_panels_sit_above_the_editor_and_give_way() {
 fn tree(entries: Vec<ahx_core::Entry>) -> App {
     let mut app = marked();
     let leaf = entries.last().map(|entry| entry.id.clone());
+    let mut rows = Rows::default();
+    for entry in &entries {
+        rows.push(entry);
+    }
     app.dialog = Some(Dialog::Tree(TreePicker::new(
-        entries,
+        rows,
         TreeMode::Navigate,
         leaf,
     )));

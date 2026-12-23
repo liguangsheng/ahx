@@ -4,9 +4,14 @@ use super::{
     dialog::{PAGE, cancels, moved},
     *,
 };
+use crate::ui::tree::{describe, describe_call};
 use ahx_core::{Entry, EntryPayload, UserMessage};
+use anyhow::{Context, Result};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TreeMode {
@@ -37,38 +42,97 @@ impl TreeFilter {
         }
     }
 
-    fn accepts(self, entry: &Entry) -> bool {
-        let settings = matches!(
-            entry.payload,
-            EntryPayload::ModelChange { .. }
-                | EntryPayload::ThinkingLevelChange { .. }
-                | EntryPayload::SessionInfo { .. }
-                | EntryPayload::ContextOmission { .. }
-                | EntryPayload::TurnStatus { .. }
-        );
-        let tool = matches!(
-            entry.payload,
-            EntryPayload::Message(Message::ToolResult(_) | Message::ToolResultWithImages { .. })
-        );
-        // 只调用工具、没有正文的回复由后面的工具条目代表。
-        let silent = matches!(
-            &entry.payload,
-            EntryPayload::Message(Message::Assistant(message))
-                if message.text().trim().is_empty() && message.error_message.is_none()
-                    && message.tool_calls().next().is_some()
-        );
+    fn accepts(self, kind: Kind) -> bool {
         match self {
-            Self::Default => !settings && !silent,
-            Self::NoTools => !settings && !silent && !tool,
-            Self::UserOnly => user_text(entry).is_some(),
+            Self::Default => !matches!(kind, Kind::Setting | Kind::Silent),
+            Self::NoTools => matches!(kind, Kind::User | Kind::Talk),
+            Self::UserOnly => kind == Kind::User,
             Self::All => true,
         }
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    User,
+    Talk,
+    ToolResult,
+    /// 只调用工具、没有正文的回复，由后面的工具条目代表。
+    Silent,
+    /// 模型切换之类的设置记录。
+    Setting,
+}
+
+impl Kind {
+    fn of(entry: &Entry) -> Self {
+        match &entry.payload {
+            EntryPayload::ModelChange { .. }
+            | EntryPayload::ThinkingLevelChange { .. }
+            | EntryPayload::SessionInfo { .. }
+            | EntryPayload::ContextOmission { .. }
+            | EntryPayload::TurnStatus { .. } => Self::Setting,
+            EntryPayload::Message(Message::User(_) | Message::UserWithImages { .. }) => Self::User,
+            EntryPayload::Message(
+                Message::ToolResult(_) | Message::ToolResultWithImages { .. },
+            ) => Self::ToolResult,
+            EntryPayload::Message(Message::Assistant(message))
+                if message.text().trim().is_empty()
+                    && message.error_message.is_none()
+                    && message.tool_calls().next().is_some() =>
+            {
+                Self::Silent
+            }
+            _ => Self::Talk,
+        }
+    }
+}
+
+/// 会话树的一行，不含正文；复制和选中时再从记录里读。
+#[derive(Clone, Debug)]
+pub(crate) struct Row {
+    pub(crate) id: String,
+    pub(crate) parent: Option<String>,
+    kind: Kind,
+    /// 显示的文字，各段有自己的颜色。
+    pub(crate) label: Vec<(Token, String)>,
+    /// 正文在 [`Rows::text`] 里的位置。
+    text: Range<usize>,
+}
+
+/// 从会话的条目里收集各行。条目逐条给进来，用完就放掉：整个会话可能有几百 MB。
+#[derive(Default)]
+pub(crate) struct Rows {
+    rows: Vec<Row>,
+    /// 全部正文的小写，供搜索。
+    text: String,
+    /// 工具调用的编号和写法，结果那一行显示的是它。
+    calls: HashMap<String, String>,
+}
+
+impl Rows {
+    pub(crate) fn push(&mut self, entry: &Entry) {
+        if let EntryPayload::Message(Message::Assistant(message)) = &entry.payload {
+            let calls = message.tool_calls();
+            self.calls
+                .extend(calls.map(|call| (call.id.clone(), describe_call(call))));
+        }
+        let start = self.text.len();
+        self.text.push_str(&entry_text(entry).to_lowercase());
+        self.rows.push(Row {
+            id: entry.id.clone(),
+            parent: entry.parent_id.clone(),
+            kind: Kind::of(entry),
+            label: describe(entry, &self.calls),
+            text: start..self.text.len(),
+        });
+    }
+}
+
 pub(crate) struct TreePicker {
     /// 按分支排好，父条目在子条目前面。
-    pub(crate) entries: Vec<Entry>,
+    pub(crate) rows: Vec<Row>,
+    /// 见 [`Rows::text`]。
+    text: String,
     pub(crate) mode: TreeMode,
     pub(crate) filter: TreeFilter,
     pub(crate) search: String,
@@ -77,9 +141,10 @@ pub(crate) struct TreePicker {
 }
 
 impl TreePicker {
-    pub(crate) fn new(entries: Vec<Entry>, mode: TreeMode, current_leaf: Option<String>) -> Self {
+    pub(crate) fn new(rows: Rows, mode: TreeMode, current_leaf: Option<String>) -> Self {
         let mut picker = Self {
-            entries: by_branch(entries),
+            rows: by_branch(rows.rows),
+            text: rows.text,
             mode,
             filter: TreeFilter::default(),
             search: String::new(),
@@ -93,15 +158,15 @@ impl TreePicker {
     /// 选中当前位置；它被过滤掉时选最近的祖先。
     fn select_current(&mut self) {
         let parents: HashMap<&str, Option<&str>> = self
-            .entries
+            .rows
             .iter()
-            .map(|entry| (entry.id.as_str(), entry.parent_id.as_deref()))
+            .map(|row| (row.id.as_str(), row.parent.as_deref()))
             .collect();
         let visible: HashMap<&str, usize> = self
             .visible()
             .into_iter()
             .enumerate()
-            .map(|(index, entry)| (entry.id.as_str(), index))
+            .map(|(index, row)| (row.id.as_str(), index))
             .collect();
         let mut current = self.current_leaf.as_deref();
         let mut seen = HashSet::new();
@@ -117,17 +182,17 @@ impl TreePicker {
         self.selected = selected;
     }
 
-    pub(crate) fn visible(&self) -> Vec<&Entry> {
+    pub(crate) fn visible(&self) -> Vec<&Row> {
         let search = self.search.to_lowercase();
         let words: Vec<&str> = search.split_whitespace().collect();
-        self.entries
+        self.rows
             .iter()
-            .filter(|entry| match self.mode {
-                TreeMode::Navigate => self.filter.accepts(entry),
-                TreeMode::Fork => user_text(entry).is_some_and(|text| !text.is_empty()),
+            .filter(|row| match self.mode {
+                TreeMode::Navigate => self.filter.accepts(row.kind),
+                TreeMode::Fork => row.kind == Kind::User && !row.text.is_empty(),
             })
-            .filter(|entry| {
-                let text = entry_text(entry).to_lowercase();
+            .filter(|row| {
+                let text = &self.text[row.text.clone()];
                 words.iter().all(|word| text.contains(word))
             })
             .collect()
@@ -166,14 +231,13 @@ impl App {
             self.transcript.status("请求进行中，结束后再打开");
             return;
         }
-        let (entries, leaf) = {
-            let agent = self.agent.lock().await;
-            (
-                agent.entries().to_vec(),
-                agent.active_leaf_id().map(str::to_owned),
-            )
-        };
-        let picker = TreePicker::new(entries, mode, leaf);
+        let mut rows = Rows::default();
+        if let Err(error) = self.log.each(|entry| rows.push(&entry)) {
+            self.unreadable(&error.into());
+            return;
+        }
+        let leaf = self.agent.lock().await.active_leaf_id().map(str::to_owned);
+        let picker = TreePicker::new(rows, mode, leaf);
         if picker.visible().is_empty() {
             self.transcript.status(match mode {
                 TreeMode::Fork => "No messages to fork from",
@@ -215,12 +279,11 @@ impl App {
                 picker.cycle_filter(if back { -1 } else { 1 });
             }
             KeyCode::Char('x') if ctrl => {
-                let text = picker
-                    .visible()
-                    .get(picker.selected)
-                    .map(|entry| entry_text(entry));
-                if let Some(text) = text {
-                    self.copy(&text).await;
+                let id = picker.visible().get(picker.selected).map(|row| &row.id);
+                match id.map(|id| self.log.entry(id)) {
+                    Some(Ok(Some(entry))) => self.copy(&entry_text(&entry)).await,
+                    Some(Err(error)) => self.unreadable(&error),
+                    _ => {}
                 }
             }
             KeyCode::Backspace => {
@@ -240,186 +303,109 @@ impl App {
         let Some(Dialog::Tree(picker)) = self.dialog.take() else {
             return;
         };
-        let Some(entry) = picker
-            .visible()
-            .get(picker.selected)
-            .map(|entry| (*entry).clone())
-        else {
+        let visible = picker.visible();
+        let Some(target) = visible.get(picker.selected) else {
             return;
         };
-        match picker.mode {
-            TreeMode::Navigate => self.navigate_tree(entry).await,
-            TreeMode::Fork => self.fork_from_entry(entry).await,
+        let (result, action) = match picker.mode {
+            TreeMode::Navigate => (self.navigate_tree(target).await, "跳转"),
+            TreeMode::Fork => (self.fork_from(target).await, "分叉会话"),
+        };
+        if let Err(error) = result {
+            self.transcript
+                .push(Item::error(format!("无法{action}：{error:#}")));
         }
     }
 
-    /// 选中用户消息时回到它之前，原文放进输入框重新编辑。
-    async fn navigate_tree(&mut self, target: Entry) {
-        let (leaf, text) = match user_text(&target) {
-            Some(text) => (target.parent_id.clone(), Some(text.to_owned())),
-            None => (Some(target.id.clone()), None),
-        };
-        let current = self.agent.lock().await.active_leaf_id().map(str::to_owned);
-        if text.is_none() && current.as_deref() == Some(target.id.as_str()) {
-            self.transcript.status("Already at this point");
-            return;
+    pub(super) fn unreadable(&mut self, error: &anyhow::Error) {
+        self.transcript
+            .push(Item::error(format!("无法读取会话：{error:#}")));
+    }
+
+    /// 选中的用户消息的原文；选中别的条目时没有。
+    fn prompt_at(&self, target: &Row) -> Result<Option<String>> {
+        if target.kind != Kind::User {
+            return Ok(None);
         }
-        let entries = self.agent.lock().await.entries().to_vec();
-        self.restore_branch_model(&entries, leaf.as_deref()).await;
-        let moved = {
+        let entry = self.log.entry(&target.id)?;
+        let entry = entry.with_context(|| format!("Entry {} not found", target.id))?;
+        Ok(Some(entry_text(&entry)))
+    }
+
+    /// 选中用户消息时回到它之前，原文放进输入框重新编辑。
+    async fn navigate_tree(&mut self, target: &Row) -> Result<()> {
+        let text = self.prompt_at(target)?;
+        let leaf = if text.is_some() {
+            target.parent.as_deref()
+        } else {
+            Some(target.id.as_str())
+        };
+        if text.is_none() && self.agent.lock().await.active_leaf_id() == leaf {
+            self.transcript.status("Already at this point");
+            return Ok(());
+        }
+        let saved = self.log.branch(leaf, &self.plugin_tools().await)?;
+        // 换不回当时的模型就用现在的。
+        let _ = self.restore_model(saved.model).await;
+        {
             let mut agent = self.agent.lock().await;
-            let moved = agent.navigate_to(leaf.as_deref());
+            agent.open_branch(saved.entries);
             self.context_usage = agent.context_usage();
             self.thinking_level = agent.thinking_level();
-            moved.map(|()| agent.active_entries())
-        };
-        match moved {
-            Ok(entries) => self.show_entries(&entries),
-            Err(error) => {
-                self.transcript.push(Item::error(error));
-                return;
-            }
         }
+        self.show_session().await;
         if let Some(text) = text.filter(|_| self.editor.is_empty()) {
             self.editor.set_text(&text);
         }
         self.transcript.status("Navigated to selected point");
+        Ok(())
     }
 
-    async fn fork_from_entry(&mut self, selected: Entry) {
-        let Some(text) = user_text(&selected).map(str::to_owned) else {
-            return;
+    async fn fork_from(&mut self, target: &Row) -> Result<()> {
+        let Some(text) = self.prompt_at(target)? else {
+            return Ok(());
         };
-        let source = self.session_path.clone();
-        let entries = self.agent.lock().await.entries().to_vec();
-        let branch = ahx_core::branch_entries(&entries, selected.parent_id.as_deref());
-        let (id, forked, writer) = if self.session_enabled {
-            let Some(store) = self.session_store.clone() else {
-                self.transcript.push(Item::error("会话存储不可用"));
-                return;
-            };
-            match store.fork_branch(source.as_deref(), &branch) {
-                Ok((loaded, writer)) => {
-                    self.session_name = loaded.name;
-                    (loaded.id, loaded.entries, Some(writer))
-                }
-                Err(error) => {
-                    self.transcript
-                        .push(Item::error(format!("无法分叉会话：{error:#}")));
-                    return;
-                }
-            }
-        } else {
-            self.session_name = None;
-            (uuid::Uuid::now_v7(), rechain(branch.clone()), None)
-        };
-        self.session_path = writer.as_ref().map(|writer| writer.path().to_path_buf());
-
-        let current_model = self.current_model.map(|index| {
-            let model = &self.catalog.entries()[index];
-            (model.provider.clone(), model.model.clone())
-        });
-        let active = {
-            let mut agent = self.agent.lock().await;
-            agent.clear_entry_sink();
-            agent.replace_session(id, forked);
-            if let Some(writer) = writer {
-                agent.set_entry_sink(move |entry| writer.append(entry));
-            }
-            // 从第一条消息分叉时没有历史，新会话要重新记下开头的设置。
-            if branch.is_empty() {
-                agent.begin_session();
-                if let Some((provider, model)) = &current_model {
-                    agent.record_model_change(provider, model);
-                }
-                agent.record_thinking_level();
-            }
-            self.context_usage = agent.context_usage();
-            self.thinking_level = agent.thinking_level();
-            agent.active_entries()
-        };
-        let leaf = active.last().map(|entry| entry.id.clone());
-        self.restore_branch_model(&active, leaf.as_deref()).await;
-        self.show_entries(&active);
-        self.total_usage().await;
+        let store = self.session_store.as_ref().context("会话存储不可用")?;
+        let forked = store.fork_branch(&self.log, target.parent.as_deref())?;
+        let saved = forked.branch(&self.plugin_tools().await)?;
+        let _ = self.restore_model(saved.model).await;
+        self.enter_session(forked, saved.entries).await;
         self.editor.set_text(&text);
         self.transcript.status("Forked to new session");
-    }
-
-    /// 换回这条分支最后使用的模型。
-    async fn restore_branch_model(&mut self, entries: &[Entry], leaf: Option<&str>) {
-        let branch = ahx_core::branch_entries(entries, leaf);
-        let index = branch.iter().rev().find_map(|entry| match &entry.payload {
-            EntryPayload::ModelChange { provider, model_id } => {
-                Some(self.catalog.position(provider, model_id))
-            }
-            _ => None,
-        });
-        let Some(index) = index.flatten() else {
-            return;
-        };
-        let Ok(switch) = self.catalog.connect(index) else {
-            return;
-        };
-        let mut agent = self.agent.lock().await;
-        agent.set_model(switch.model, switch.temperature, switch.max_tool_rounds);
-        self.model = switch.name;
-        self.context_usage = agent.context_usage();
-        self.current_model = Some(index);
-        self.thinking_level = agent.thinking_level();
-        self.thinking_levels = agent.thinking_settings().supported_levels();
+        Ok(())
     }
 }
 
 /// 同一条分支的条目排在一起，分叉处先写的一支在前。
 /// 会话按写入先后记录，在两条分支之间来回时，同一支会断成几段。
-fn by_branch(entries: Vec<Entry>) -> Vec<Entry> {
-    let known: HashSet<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+fn by_branch(rows: Vec<Row>) -> Vec<Row> {
+    let known: HashSet<&str> = rows.iter().map(|row| row.id.as_str()).collect();
     let mut roots = Vec::new();
     let mut children: HashMap<&str, Vec<usize>> = HashMap::new();
-    for (index, entry) in entries.iter().enumerate() {
-        match entry.parent_id.as_deref().filter(|id| known.contains(id)) {
+    for (index, row) in rows.iter().enumerate() {
+        match row.parent.as_deref().filter(|id| known.contains(id)) {
             Some(parent) => children.entry(parent).or_default().push(index),
             None => roots.push(index),
         }
     }
 
-    let mut order = Vec::with_capacity(entries.len());
+    let mut order = Vec::with_capacity(rows.len());
     let mut placed = HashSet::new();
     // 父子互相指着的坏记录从哪一头都走不到，放在最后照样列出来。
-    for start in roots.into_iter().chain(0..entries.len()) {
+    for start in roots.into_iter().chain(0..rows.len()) {
         let mut stack = vec![start];
         while let Some(index) = stack.pop() {
             if placed.insert(index) {
                 order.push(index);
-                let next = children.get(entries[index].id.as_str());
+                let next = children.get(rows[index].id.as_str());
                 stack.extend(next.into_iter().flatten().rev());
             }
         }
     }
 
-    let mut entries: Vec<Option<Entry>> = entries.into_iter().map(Some).collect();
-    let ordered = order.into_iter().map(|index| entries[index].take());
+    let mut rows: Vec<Option<Row>> = rows.into_iter().map(Some).collect();
+    let ordered = order.into_iter().map(|index| rows[index].take());
     ordered.flatten().collect()
-}
-
-fn rechain(mut entries: Vec<Entry>) -> Vec<Entry> {
-    let mut parent = None;
-    for entry in &mut entries {
-        entry.parent_id = parent;
-        parent = Some(entry.id.clone());
-    }
-    entries
-}
-
-/// 用户消息的文字；别的条目返回 None。
-fn user_text(entry: &Entry) -> Option<&str> {
-    match &entry.payload {
-        EntryPayload::Message(
-            Message::User(UserMessage { content }) | Message::UserWithImages { content, .. },
-        ) => Some(content),
-        _ => None,
-    }
 }
 
 /// 条目的正文，用于搜索和复制。

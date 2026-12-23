@@ -1,11 +1,15 @@
 //! 插件钩子的语义：状态跟随分支、请求边界上的插话、启用条件。
+
+mod common;
+
 use ahx_core::{
-    Agent, AgentConfig, AgentEvent, AgentQueue, AssistantMessage, Boundary, CancellationToken,
-    CompactionSettings, CompletionRequest, ContentBlock, CustomMessage, Entry, EntryPayload,
-    Message, Model, ModelError, Plugin, PluginManifest, SessionId, StopReason, TextSink, Tool,
-    ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnEndReason,
-    Usage, async_trait,
+    Agent, AgentConfig, AgentEvent, AgentQueue, AssistantMessage, Boundary, Branch,
+    CancellationToken, CompactionSettings, CompletionRequest, ContentBlock, CustomMessage, Entry,
+    EntryPayload, Message, Model, ModelError, Plugin, PluginManifest, SessionId, StopReason,
+    TextSink, Tool, ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry,
+    TurnEndReason, Usage, async_trait,
 };
+use common::Log;
 use serde_json::{Value, json};
 use std::{
     collections::VecDeque,
@@ -81,7 +85,7 @@ fn say(text: &str) -> AssistantMessage {
 fn save_plan(plan: &str) -> AssistantMessage {
     let call = ContentBlock::ToolCall(ToolCall {
         thought_signature: None,
-        id: ahx_core::new_entry_id(&[]),
+        id: ahx_core::new_entry_id(|_| false),
         name: "plan".into(),
         arguments: json!({ "plan": plan }),
     });
@@ -131,7 +135,7 @@ impl Plugin for Plan {
         vec![Box::new(PlanTool(self.clone()))]
     }
 
-    fn load_branch(&self, branch: &[Entry]) {
+    fn load_branch(&self, branch: &[&Entry]) {
         *self.current.lock().unwrap() =
             branch.iter().rev().find_map(|entry| match &entry.payload {
                 EntryPayload::Message(Message::ToolResult(result))
@@ -163,12 +167,14 @@ impl Plugin for Plan {
 
 struct Rig {
     agent: Agent,
+    log: Log,
     script: Arc<Mutex<Script>>,
     plan: Plan,
 }
 
 fn rig(keep_tools: bool) -> Rig {
     let (script, plan) = (Arc::<Mutex<Script>>::default(), Plan::default());
+    let log = Log::default();
     let mut tools = ToolRegistry::new();
     tools.register_plugin(plan.clone()).unwrap();
     tools.retain(|_| keep_tools);
@@ -180,9 +186,11 @@ fn rig(keep_tools: bool) -> Rig {
         ..AgentConfig::default()
     };
     let mut agent = Agent::new(Mock(Arc::clone(&script)), tools, config);
+    agent.set_log(log.clone());
     agent.begin_session();
     Rig {
         agent,
+        log,
         script,
         plan,
     }
@@ -255,10 +263,10 @@ async fn state_follows_the_active_branch_and_session() {
     rig.turn("two").await;
     assert_eq!(rig.current().as_deref(), Some("second"));
 
-    rig.agent.navigate_to(Some(&first)).unwrap();
+    let entries = rig.log.entries();
+    rig.agent.open_branch(Branch::of(&entries, Some(&first)));
     assert_eq!(rig.current().as_deref(), Some("first"));
 
-    let entries = rig.agent.entries().to_vec();
     rig.agent.start_new_session(SessionId::now_v7());
     assert_eq!(rig.current(), None);
 
@@ -303,8 +311,10 @@ async fn resumed_session_that_ends_with_a_compaction_still_reports_it() {
     rig.then(save_plan("ship it")).then(say("ok"));
     rig.turn("one").await;
     rig.compact().await;
-    let entries = rig.agent.entries().to_vec();
+    let entries = rig.log.entries();
     rig.agent.replace_session(SessionId::now_v7(), entries);
+    // 计划在压缩掉的那部分里，照样恢复。
+    assert_eq!(rig.current().as_deref(), Some("ship it"));
     rig.boundaries();
 
     rig.then(say("ok")).then(say("ok"));

@@ -1,5 +1,5 @@
 use ahx_core::{
-    Agent, AgentConfig, AgentEvent, AssistantMessage, CancellationToken, CompactionReason,
+    Agent, AgentConfig, AgentEvent, AssistantMessage, Branch, CancellationToken, CompactionReason,
     CompactionSettings, CompletionRequest, ContentBlock, EntryPayload, Message, Model, ModelError,
     Plugin, PluginManifest, RegistryError, RetryConfig, RetryStrategy, StopReason, TextSink,
     ThinkingFormat, ThinkingLevel, ThinkingSettings, Tool, ToolCall, ToolContext, ToolDefinition,
@@ -1980,8 +1980,8 @@ async fn dynamic_system_prompt_survives_model_switch_restore_and_navigation() {
     agent
         .run_turn("restored", CancellationToken::new(), |_| {})
         .await;
-    let root = agent.entries()[0].id.clone();
-    agent.navigate_to(Some(&root)).unwrap();
+    let entries = agent.entries().to_vec();
+    agent.open_branch(Branch::of(&entries, Some(&entries[0].id)));
     agent
         .run_turn("navigated", CancellationToken::new(), |_| {})
         .await;

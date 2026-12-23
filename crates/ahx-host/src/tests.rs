@@ -1,4 +1,7 @@
-use crate::{Choice, config, toolset};
+use crate::{
+    Choice, SessionId, StartupOptions, TrustDecider, TrustDecision, TrustPrompt, config, prepare,
+    toolset,
+};
 use serde_json::{Value, json};
 
 fn config(workspace: &std::path::Path) -> config::Config {
@@ -307,4 +310,82 @@ fn system_prompt_matches_pi_fixture() {
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
+}
+
+struct NoTrust;
+
+#[ahx_core::async_trait]
+impl TrustDecider for NoTrust {
+    async fn decide(&mut self, _: TrustPrompt) -> anyhow::Result<TrustDecision> {
+        panic!("没有要信任的项目文件")
+    }
+}
+
+/// 任务计划在压缩掉的那部分里，续接后照样显示；用量也按整个会话算。
+#[tokio::test]
+async fn resuming_a_compacted_session_restores_plugins_and_usage() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().canonicalize().unwrap();
+    let config = root.path().join("settings.json");
+    std::fs::write(&config, r#"{"defaultTools":["+todo"]}"#).unwrap();
+    let message = |id: &str, parent: &str, message: Value| {
+        json!({
+            "type":"message", "id":id, "parentId":parent,
+            "timestamp":"2026-12-23T00:00:00.000Z", "message":message
+        })
+    };
+    let usage = json!({"input":10, "output":3, "totalTokens":13});
+    let plan = json!({"action":"set", "state":{"phases":[
+        {"name":"A", "tasks":[{"name":"early step", "description":"detail", "status":"pending"}]}
+    ]}});
+    let records = [
+        json!({"type":"session", "id":SessionId::now_v7().to_string(), "cwd":workspace}),
+        message("a", "", json!({"role":"user", "content":"start"})),
+        message(
+            "b",
+            "a",
+            json!({
+                "role":"assistant", "usage":usage, "stopReason":"toolUse",
+                "content":[{"type":"toolCall", "id":"call", "name":"todo", "arguments":{}}]
+            }),
+        ),
+        message(
+            "c",
+            "b",
+            json!({
+                "role":"toolResult", "toolCallId":"call", "toolName":"todo",
+                "content":[{"type":"text", "text":"saved"}], "details":plan
+            }),
+        ),
+        message("d", "c", json!({"role":"user", "content":"go on"})),
+        message(
+            "e",
+            "d",
+            json!({
+                "role":"assistant", "usage":usage, "stopReason":"stop",
+                "content":[{"type":"text", "text":"done"}]
+            }),
+        ),
+        json!({
+            "type":"compaction", "id":"f", "parentId":"e", "firstKeptEntryId":"d",
+            "timestamp":"2026-12-23T00:00:00.000Z", "summary":"checkpoint", "tokensBefore":9
+        }),
+    ];
+    let path = root.path().join("session.jsonl");
+    std::fs::write(&path, records.map(|record| format!("{record}\n")).concat()).unwrap();
+
+    let options = StartupOptions {
+        config_path: Some(config),
+        workspace: Some(workspace),
+        session: Some(path.display().to_string()),
+        no_skills: true,
+        no_context_files: true,
+        ..StartupOptions::default()
+    };
+    let prepared = prepare(options, &mut NoTrust).await.unwrap().unwrap();
+    let ids: Vec<_> = prepared.agent.entries().iter().map(|e| &e.id).collect();
+    assert_eq!(ids, ["d", "e", "f"]);
+    assert_eq!(prepared.replies.len(), 2);
+    let views: Vec<_> = prepared.live_views.iter().map(|view| view()).collect();
+    assert!(format!("{views:?}").contains("early step"), "{views:?}");
 }

@@ -118,7 +118,7 @@ async fn plan_is_restored_from_the_latest_usable_result_on_the_branch() {
         result_entry(1, &second, true),
         result_entry(2, &broken, false),
     ];
-    plugin.load_branch(&branch);
+    plugin.load_branch(&branch.each_ref());
     assert_eq!(panel(&plugin), ["1. A · 0/1", "   ○ first"]);
 
     plugin.load_branch(&[]);
@@ -143,6 +143,6 @@ async fn finished_plan_from_an_old_session_is_not_shown() {
     assert_eq!(panel(&source), ["1. A · 1/1", "   1 项完成"]);
 
     let plugin = TodoPlugin::default();
-    plugin.load_branch(&[result_entry(0, &output, false)]);
+    plugin.load_branch(&[&result_entry(0, &output, false)]);
     assert!(panel(&plugin).is_empty());
 }

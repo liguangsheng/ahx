@@ -12,7 +12,7 @@ mod random_tests;
 mod ruler;
 #[cfg(test)]
 mod tests;
-mod tree;
+pub(crate) mod tree;
 pub(crate) mod trust;
 
 use crate::{
@@ -169,7 +169,7 @@ fn input_lines(app: &mut App, screen: Rect, room: u16) -> (Input, Vec<Line<'stat
         }
         Some(Dialog::Thinking(picker)) => dialogs::thinking(picker, app, width),
         Some(Dialog::Sessions(picker)) => {
-            let current = app.session_path.as_deref();
+            let current = app.log.path();
             dialogs::sessions(picker, &app.theme, current, width, rows)
         }
         Some(Dialog::Tree(picker)) => {

@@ -7,7 +7,7 @@ mod queue;
 mod retry;
 mod types;
 
-pub use agent::Agent;
+pub use agent::{Agent, EntryLog};
 pub use async_trait::async_trait;
 pub use compaction::{
     CompactionEntry, CompactionPreparation, CompactionReason, CompactionResult, CompactionSettings,
@@ -15,9 +15,8 @@ pub use compaction::{
     should_compact, summary_prompt,
 };
 pub use context::{
-    active_branch_entries, bash_execution_text, branch_entries, compaction_summary_text,
-    context_entries, estimate_context_tokens, estimate_entries_tokens, project_context,
-    project_entries, project_entries_for_model, transform_messages,
+    Branch, bash_execution_text, compaction_summary_text, context_start, estimate_context_tokens,
+    estimate_entries_tokens, project_context, project_entries, transform_messages,
 };
 pub use model::{AdapterIdentity, DeltaSink, Model, ModelError, RetryInfo, TextSink};
 pub use plugin::{

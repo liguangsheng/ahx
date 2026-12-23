@@ -506,7 +506,8 @@ ahx --mode json "检查工具调用" > events.jsonl
 - 首行 header 形如 `{"type":"session","version":3,"id":"…","timestamp":"…","cwd":"…"}`；之后每个条目一行，带 8 位十六进制 `id`、`parentId` 和 ISO 8601 `timestamp`，连成一条链。文件名由 header 时间戳（`:`、`.` 换成 `-`）和会话 id 组成。
 - 条目类型：`message`（user、assistant、toolResult、bashExecution，以及会话开始时记录系统提示词的 system 消息）、`model_change`、`thinking_level_change`、`compaction`、`context_edit`、`custom_message`（插件写入的消息，字段同 Pi；`display` 为 `false` 的只给模型看，界面不显示，压缩时也不进摘要）、`compaction_failure`（压缩失败的原因，不进入模型上下文）。
 - 每条写完立即刷盘；进程被 kill -9 后，已写出的行仍可逐行解析。
-- 不认识的条目（例如由更新的版本写入）会跳过，其前后的历史照常接续。
+- 不认识的条目（例如由更新的版本写入）会跳过，其前后的历史照常接续。最后一行没写完（例如写到一半断电）时也跳过它，之后的条目另起一行。
+- 内存里只留上下文用得到的条目：最近一次压缩的摘要、它保留的部分和之后的。更早的历史和别的分支只在会话文件里，`/tree`、`/fork`、`/session` 用到时再读，所以会话跑多少天、压缩多少次，占用的内存都差不多。`--no-session` 没有文件可读，全部留在内存里；写文件失败后的条目也留在内存里。这里与 Pi 不同：Pi 把整个会话留在内存里。
 - 打印、JSON、全屏三种模式默认都落盘；`--no-session` 只留在内存，`--session-dir <DIR>` 改存放位置。运行 `ahx -c`（等同 `--continue`）继续当前工作目录最近的会话；全屏交互下 `ahx -r` 打开会话选择器，`--session <PATH|ID>` 指定会话。JSON 模式的首条 `session` 记录与文件 header 是同一个对象。
 - `/compact [指令]` 生成结构化摘要并保留最近上下文；`compaction` 可配置自动压缩的 `enabled`、`reserveTokens`、`keepRecentTokens`。压缩只追加检查点，不删除原始条目。
 - 没有有效回复时，上下文占用会把系统提示词一起估算；有模型用量后以用量为准。
@@ -571,7 +572,7 @@ registry.register_plugin(MyPlugin)?;
 
 | 方法 | 何时调用 | 用途 |
 | --- | --- | --- |
-| `load_branch(&[Entry])` | 会话开始后，以及每次 `/tree` 切换分支后 | 从活动分支重建状态。把状态放进工具结果的 `details`，切换、续接和分叉后都能恢复 |
+| `load_branch(&[&Entry])` | 会话开始后，以及每次 `/tree` 切换分支后 | 从活动分支重建状态。把状态放进工具结果的 `details`，切换、续接和分叉后都能恢复。给出的是上下文里的条目，以及更早的、插件工具的结果；其余压缩掉的内容不在里面 |
 | `on_boundary(&Boundary)` | 每次请求模型之前 | 返回的消息写入会话，排在用户的话之前，随这次请求发出 |
 
 这几个方法同步调用，只应读写内存；插件和它的工具通过 `Arc` 共用状态。插件消息对模型是一条 user 消息。

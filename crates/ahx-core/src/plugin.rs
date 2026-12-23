@@ -77,7 +77,8 @@ pub trait Plugin: Send + Sync {
     }
 
     /// 从活动分支重建状态：会话开始后，以及每次切换分支后调用。
-    fn load_branch(&self, _: &[Entry]) {}
+    /// 里面有上下文里的条目，以及更早的、插件的工具留下的结果；其余压缩掉的内容不在里面。
+    fn load_branch(&self, _: &[&Entry]) {}
 
     /// 返回的消息写入会话，随下一次请求发给模型。
     fn on_boundary(&self, _: &Boundary) -> Vec<CustomMessage> {
@@ -94,7 +95,7 @@ impl Plugins {
         self.0.iter().map(|plugin| plugin.manifest()).collect()
     }
 
-    pub(crate) fn load_branch(&self, branch: &[Entry]) {
+    pub(crate) fn load_branch(&self, branch: &[&Entry]) {
         for plugin in &self.0 {
             plugin.load_branch(branch);
         }
@@ -255,6 +256,12 @@ impl ToolRegistry {
 
     pub fn system_prompts(&self) -> &[String] {
         &self.prompts
+    }
+
+    /// 属于插件的工具，没有选中的也算：以前的会话里可能有它们的结果。
+    pub fn plugin_tools(&self) -> Vec<String> {
+        let tools = self.plugins.iter().map(|registered| &registered.tools);
+        tools.flatten().cloned().collect()
     }
 
     /// 选中工具的提示词说明；未选中或未提供时为 None。
