@@ -4,6 +4,9 @@
 use crate::truncate::{self, Truncation};
 use std::{io::Write, path::PathBuf};
 
+/// 最后一行最多取这么多字节。
+const LAST_LINE: usize = 1024;
+
 pub(crate) enum FullOutputFile {
     Saved(PathBuf),
     Failed(String),
@@ -196,6 +199,32 @@ impl OutputAccumulator {
         self.current_line_bytes
     }
 
+    /// 一共收到多少字节。
+    pub(crate) fn size(&self) -> usize {
+        self.total_raw_bytes
+    }
+
+    /// 最后一行有字的输出，太长的只取末尾。进度条用 `\r` 盖掉的部分不算。
+    pub(crate) fn last_line(&self) -> &str {
+        let mut start = self.tail_text.len().saturating_sub(LAST_LINE);
+        while !self.tail_text.is_char_boundary(start) {
+            start += 1;
+        }
+        let end = self.tail_text[start..].trim_end();
+        let last = end.rsplit(['\n', '\r']).next().unwrap_or_default();
+        last.trim_start()
+    }
+
+    /// 不等输出变长就开始写完整输出，返回写在哪个文件；写不了时返回原因。
+    pub(crate) fn save(&mut self) -> Result<PathBuf, String> {
+        self.ensure_temp_file();
+        match self.temp_result() {
+            Some(FullOutputFile::Saved(path)) => Ok(path),
+            Some(FullOutputFile::Failed(error)) => Err(error),
+            None => Err("no file".into()),
+        }
+    }
+
     /// 关闭临时文件：成功则保留文件并记下路径，失败记为错误。
     pub(crate) fn close_temp_file(&mut self) {
         let Some(temp) = self.temp_file.take() else {
@@ -378,6 +407,23 @@ mod tests {
         assert_eq!(snapshot.content, "tail");
         assert!(snapshot.truncation.truncated);
         assert_eq!(snapshot.truncation.truncated_by, Some("bytes"));
+    }
+
+    #[test]
+    fn the_last_line_is_what_a_terminal_would_show_last() {
+        let last = |text: &str| {
+            let mut accumulator = OutputAccumulator::new("test");
+            accumulator.append(text.as_bytes());
+            accumulator.last_line().to_owned()
+        };
+        assert_eq!(last(""), "");
+        assert_eq!(last("one\ntwo\n\n"), "two");
+        assert_eq!(last("one\n  two"), "two");
+        assert_eq!(last("10%\r 20%\r"), "20%");
+        // 截断处正好在一个字中间。
+        let long = "字".repeat(1000);
+        let kept = last(&long);
+        assert!(long.ends_with(&kept) && kept.len() > 1000, "{}", kept.len());
     }
 
     #[test]

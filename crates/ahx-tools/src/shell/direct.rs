@@ -1,45 +1,38 @@
 //! 用户直接执行的 shell 命令：复用工具那套进程与截断实现，但不返回工具结果。
 
 use super::{
-    BashRun,
+    BashRun, Shell,
     accumulator::{Decoder, FullOutputFile, OutputAccumulator},
-    driver::{self, ExecError},
+    driver::ExecError,
 };
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
 
 pub(crate) async fn run(
-    shell_path: Option<&Path>,
-    command_prefix: Option<&str>,
+    shell: &Shell,
     cwd: &Path,
     command: &str,
     cancellation: Option<&CancellationToken>,
     on_chunk: &mut (dyn FnMut(&str) + Send),
 ) -> Result<BashRun, String> {
-    let shell = driver::resolve_shell(shell_path)?;
-    let command = match command_prefix {
-        Some(prefix) if !prefix.is_empty() => format!("{prefix}\n{command}"),
-        _ => command.to_owned(),
-    };
-    let mut accumulator = OutputAccumulator::new("ahx-bash");
+    let mut run = shell.launch(cwd, command, None)?;
     let mut decoder = Decoder::new();
-    let mut on_data = |chunk: &[u8]| {
-        accumulator.append(chunk);
+    let mut on_output = |_: &mut OutputAccumulator, chunk: &[u8]| {
         let text = decoder.decode(chunk, true);
         if !text.is_empty() {
             on_chunk(&text);
         }
     };
-    let result = driver::exec(&shell, &command, cwd, None, cancellation, &mut on_data).await;
-    drop(on_data);
-    accumulator.finish();
-    accumulator.close_temp_file();
-    let snapshot = accumulator.snapshot(true);
+    let result = run.wait(cancellation, &mut on_output).await;
+    let mut output = run.output;
+    output.finish();
+    output.close_temp_file();
+    let snapshot = output.snapshot(true);
 
     let (exit_code, cancelled) = match result {
         Ok(code) => (Some(code), false),
         Err(ExecError::Aborted) => (None, true),
-        Err(error) => return Err(exec_message(error)),
+        Err(error) => return Err(error.to_string()),
     };
     let (full_output_path, full_output_error) = match snapshot.full_output_file {
         Some(FullOutputFile::Saved(path)) => (Some(path.display().to_string()), None),
@@ -54,17 +47,4 @@ pub(crate) async fn run(
         full_output_path,
         full_output_error,
     })
-}
-
-fn exec_message(error: ExecError) -> String {
-    match error {
-        ExecError::WorkingDirectory(cwd) => format!(
-            "Working directory does not exist: {}\nCannot execute bash commands.",
-            cwd.display()
-        ),
-        ExecError::InvalidTimeout(message) => message.into(),
-        ExecError::Io(error) => error.to_string(),
-        ExecError::Aborted => "Command aborted".into(),
-        ExecError::TimedOut { .. } => "Command timed out".into(),
-    }
 }

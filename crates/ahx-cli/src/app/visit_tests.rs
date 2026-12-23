@@ -360,7 +360,7 @@ async fn escape_leaves_without_stopping_anything() {
     }
     assert_eq!(visited(&rig.app), None);
     assert!(rig.app.main.busy && !rig.app.quiet);
-    assert_eq!(rig.app.running_subagents(), 1);
+    assert_eq!(rig.app.running().subagents, 1);
 
     // 写了一半的还在，主会话的输入框里没有。
     assert_eq!(rig.app.main.editor.text(), "");
@@ -389,7 +389,7 @@ async fn stop_inside_stops_only_that_one() {
     // 没读到的话放回输入框。
     assert_eq!(rig.app.here().editor.text(), "one more thing");
     assert!(rig.app.here().queued_messages.is_empty());
-    assert_eq!(rig.app.running_subagents(), 1);
+    assert_eq!(rig.app.running().subagents, 1);
     assert!(!rig.app.start_queued_turn(), "自己停的，不为它起一轮");
     submit(&mut rig.app, "/stop").await;
     assert_eq!(inside(&rig.app).last().unwrap(), "· Not running");
@@ -436,7 +436,7 @@ async fn the_roster_can_be_clicked() {
     }
     rig.click((60, second)).await;
     assert_eq!(visited(&rig.app), None);
-    assert_eq!(rig.app.running_subagents(), 2);
+    assert_eq!(rig.app.running().subagents, 2);
 
     // 打字之后 `×` 不见了，这时点在那里不算。
     press(&mut rig.app, KeyCode::Char('a')).await;
@@ -445,7 +445,7 @@ async fn the_roster_can_be_clicked() {
         rig.mouse((98, second), kind(MouseButton::Left)).await;
         rig.screen();
     }
-    assert_eq!(rig.app.running_subagents(), 2);
+    assert_eq!(rig.app.running().subagents, 2);
     tokio::time::sleep(Duration::from_millis(510)).await;
 
     rig.click((98, second)).await;
@@ -454,7 +454,7 @@ async fn the_roster_can_be_clicked() {
         rig.mouse((98, second), kind(MouseButton::Left)).await;
     }
     assert_eq!(crate::clipboard::copied(), "");
-    rig.until("停下一个", |app| app.running_subagents() == 1)
+    rig.until("停下一个", |app| app.running().subagents == 1)
         .await;
     rig.until("名单里去掉它", |app| app.roster.len() == 1).await;
     assert_ne!(rig.app.roster[0].id, two);
@@ -465,7 +465,7 @@ async fn the_roster_can_be_clicked() {
     let (_, main) = rig.screen().find("main");
     rig.click((2, main)).await;
     assert_eq!(visited(&rig.app), None);
-    assert_eq!(rig.app.running_subagents(), 1);
+    assert_eq!(rig.app.running().subagents, 1);
 }
 
 /// 主会话这时要用户回答：在里面看得到，回去才弹出来，也不会被同一下 `Esc` 取消。
@@ -508,7 +508,7 @@ async fn a_finished_one_opens_from_the_conversation() {
     rig.gate.open();
     rig.gate.open();
     let id = rig.launch("Map it", "map").await;
-    rig.until("做完", |app| app.running_subagents() == 0).await;
+    rig.until("做完", |app| app.running().subagents == 0).await;
     rig.app.start_queued_turn();
     rig.until("主会话读到报告", |app| app.roster.is_empty())
         .await;
@@ -542,7 +542,7 @@ async fn a_finished_one_opens_from_the_conversation() {
 async fn a_follow_up_is_recorded_without_starting_a_turn() {
     let mut rig = rig().await;
     let id = rig.launch("Map it", "quick").await;
-    rig.until("做完", |app| app.running_subagents() == 0).await;
+    rig.until("做完", |app| app.running().subagents == 0).await;
     // 主会话在等的第一份，照常为它起一轮。
     assert!(!rig.app.settle_notices().await);
     assert!(rig.app.start_queued_turn());
@@ -612,7 +612,7 @@ async fn main_session_commands_do_not_work_inside() {
 async fn words_that_cannot_be_delivered_come_back() {
     let mut rig = rig().await;
     let id = rig.launch("Map it", "quick").await;
-    rig.until("做完", |app| app.running_subagents() == 0).await;
+    rig.until("做完", |app| app.running().subagents == 0).await;
     rig.app.enter(&id);
     let records = rig.app.log.path().unwrap().with_extension("agents");
     std::fs::remove_dir_all(records).unwrap();
@@ -633,17 +633,17 @@ async fn words_that_cannot_be_delivered_come_back() {
 async fn words_that_never_got_their_turn_come_back() {
     let mut rig = rig().await;
     let id = rig.launch("Map it", "quick").await;
-    rig.until("做完", |app| app.running_subagents() == 0).await;
+    rig.until("做完", |app| app.running().subagents == 0).await;
     for _ in 0..8 {
         rig.launch("Hold it", "hold").await;
     }
     rig.app.enter(&id);
     submit(&mut rig.app, "and then?").await;
-    rig.until("排上队", |app| app.running_subagents() == 9)
+    rig.until("排上队", |app| app.running().subagents == 9)
         .await;
     press(&mut rig.app, KeyCode::Esc).await;
     assert!(rig.app.stop_subagent(&id).await);
-    rig.until("停下", |app| app.running_subagents() == 8).await;
+    rig.until("停下", |app| app.running().subagents == 8).await;
     rig.app.enter(&id);
     assert_eq!(rig.app.here().editor.text(), "and then?");
 }

@@ -3,7 +3,7 @@
 
 use super::draw;
 use crate::{
-    app::{App, AskDialog, Dialog, Member, MemberState, Spot},
+    app::{App, AskDialog, Dialog, Member, MemberKind, MemberState, Spot},
     test_support::{self, assistant, reply, thought, tool_result, user},
     transcript::{Item, Target},
 };
@@ -303,7 +303,9 @@ fn event(random: &mut Random, serial: usize) -> Option<AgentEvent> {
             entry: test_support::entry("end", None, turn_end(random)),
         },
         _ => added(Message::Custom(CustomMessage {
-            custom_type: random.pick(&["agent", "job", "user"]).into(),
+            custom_type: random
+                .pick(&["agent", "bash_background", "job", "user"])
+                .into(),
             content: text(random, 30),
             display: random.below(4) > 0,
             details: (random.below(5) > 0).then(|| {
@@ -326,6 +328,7 @@ fn roster(random: &mut Random) -> Vec<Member> {
     let count = random.below(12);
     let ids = (0..count).map(|index| format!("{index:08x}"));
     ids.map(|id| Member {
+        kind: random.pick(&[MemberKind::Subagent, MemberKind::Command]),
         id,
         role: text(random, 1),
         label: text(random, 5),
@@ -365,7 +368,7 @@ fn enter(random: &mut Random, app: &mut App) -> Option<Sender> {
     Some(sender)
 }
 
-/// 子代理的情况。
+/// 子代理或者后台命令的情况。
 fn delegated(random: &mut Random) -> serde_json::Value {
     let states = [
         "queued",
@@ -375,10 +378,17 @@ fn delegated(random: &mut Random) -> serde_json::Value {
         "partial",
         "failed",
         "stopped",
+        "exited",
+        "timed_out",
+        "lost",
         "?",
     ];
     json!({
         "agent": "3fa9c1d2",
+        "job": "3fa9c1d2",
+        "code": random.pick(&[None, Some(0), Some(101)]),
+        "file": text(random, 3),
+        "cut": random.below(2) == 0,
         "role": text(random, 1),
         "label": text(random, 5),
         "model": random.pick(&[None, Some("opus")]),
@@ -449,6 +459,8 @@ fn call(random: &mut Random, call_id: String) -> AgentEvent {
         "agent",
         "agent_send",
         "agent_stop",
+        "bash_background",
+        "bash_stop",
         "other",
     ];
     AgentEvent::ToolCallStarted {
@@ -465,6 +477,7 @@ fn call(random: &mut Random, call_id: String) -> AgentEvent {
             "prompt": text(random, 12),
             "message": text(random, 9),
             "agent": "3fa9c1d2",
+            "id": "3fa9c1d2",
             "questions": [{"header": text(random, 2), "question": text(random, 9)}, text(random, 2)],
         }),
     }

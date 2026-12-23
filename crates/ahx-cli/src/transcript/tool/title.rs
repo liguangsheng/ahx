@@ -247,6 +247,10 @@ impl Painter<'_> {
     }
 
     fn command_result(&self) -> Option<Span<'static>> {
+        // 等到一半用户插了话，它转到后台接着跑，输出里是对模型的说明。
+        if self.call.detail("state") == "background" {
+            return Some(self.span("in background", Token::Dim));
+        }
         let (output, status) = if self.failed() {
             split_status(self.output())
         } else {

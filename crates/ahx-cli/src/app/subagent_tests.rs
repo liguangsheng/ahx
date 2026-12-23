@@ -23,8 +23,9 @@ impl TrustDecider for NoTrust {
     }
 }
 
-/// 开着 `agent` 的界面。服务端答一句 `done`；`answers` 为假时一直不答，派出去的就一直在跑。
-async fn app(answers: bool) -> (App, TempDir) {
+/// 开着 `agent` 和 `bash_background` 的界面。服务端答一句 `done`；`answers` 为假时一直不答，
+/// 派出去的就一直在跑。
+pub(super) async fn app(answers: bool) -> (App, TempDir) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     thread::spawn(move || {
@@ -49,7 +50,7 @@ async fn app(answers: bool) -> (App, TempDir) {
 
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join("settings.json");
-    std::fs::write(&config, r#"{"defaultTools":["+agent"]}"#).unwrap();
+    std::fs::write(&config, r#"{"defaultTools":["+agent","+bash_background"]}"#).unwrap();
     let options = StartupOptions {
         config_path: Some(config),
         workspace: Some(root.path().to_path_buf()),
@@ -67,23 +68,35 @@ async fn app(answers: bool) -> (App, TempDir) {
     app.session_store = Some(host.session_store);
     app.set_live_views(host.live_views);
     app.set_subagents(host.subagents);
+    app.jobs = host.jobs;
     (app, root)
 }
 
 /// 模型派出一个到后台，调用和结果都在会话里。
-async fn launch(app: &App) {
+pub(super) async fn launch(app: &App) {
+    call(
+        app,
+        "agent",
+        json!({"description":"Map it", "prompt":"map"}),
+    )
+    .await;
+}
+
+/// 调用一个工具，结果记进会话，返回它的 `details`。
+pub(super) async fn call(app: &App, name: &str, input: Value) -> Value {
     let mut agent = app.agent.lock().await;
     let context = ToolContext::new(agent.session_id(), "/".into());
-    let input = json!({"description":"Map it", "prompt":"map"});
-    let tool = agent.tools().get("agent").unwrap();
+    let tool = agent.tools().get(name).unwrap();
     let output = tool.execute(input, context).await.unwrap();
+    let details = output.details.clone();
     agent.record_message(Message::ToolResult(ToolResultMessage {
         tool_call_id: "c".into(),
-        tool_name: "agent".into(),
+        tool_name: name.into(),
         content: output.content,
         details: output.details,
         is_error: false,
     }));
+    details.unwrap()
 }
 
 fn report(details: Value) -> CustomMessage {
@@ -103,7 +116,7 @@ fn finished() -> CustomMessage {
 }
 
 /// 在会话树里跳到写着 `text` 的那一行。
-async fn jump(app: &mut App, text: &str) {
+pub(super) async fn jump(app: &mut App, text: &str) {
     submit(app, "/tree").await;
     let Some(Dialog::Tree(picker)) = &mut app.main.dialog else {
         panic!("会话树没有打开");
@@ -114,7 +127,7 @@ async fn jump(app: &mut App, text: &str) {
     press(app, KeyCode::Enter).await;
 }
 
-async fn until(mut done: impl FnMut() -> bool) {
+pub(super) async fn until(mut done: impl FnMut() -> bool) {
     let waiting = async {
         while !done() {
             tokio::time::sleep(Duration::from_millis(1)).await;
@@ -169,13 +182,13 @@ async fn after_an_interruption_reports_wait_for_the_user_to_speak() {
 async fn stop_command_stops_them_all_without_starting_a_turn() {
     let (mut app, _root) = app(false).await;
     submit(&mut app, "/stop").await;
-    assert_eq!(last_notice(&app), "No subagents running");
+    assert_eq!(last_notice(&app), "Nothing is running in the background");
     launch(&app).await;
     launch(&app).await;
-    assert_eq!(app.running_subagents(), 2);
+    assert_eq!(app.running().subagents, 2);
     submit(&mut app, "/stop").await;
     assert_eq!(last_notice(&app), "Stopped 2 subagents");
-    assert_eq!(app.running_subagents(), 0);
+    assert_eq!(app.running().subagents, 0);
     let subagents = app.subagents.clone().unwrap();
     until(|| subagents.reported().len() == 2).await;
     assert!(!app.start_queued_turn());
@@ -194,11 +207,11 @@ async fn leaving_the_session_or_the_branch_stops_them() {
     // 派出它的那次调用还在，接着跑。
     jump(&mut app, "launched").await;
     assert_eq!(last_notice(&app), "Navigated to selected point");
-    assert_eq!(app.running_subagents(), 1);
+    assert_eq!(app.running().subagents, 1);
     jump(&mut app, "before").await;
     let stopped = "Navigated to selected point · stopped 1 subagent";
     assert_eq!(last_notice(&app), stopped);
-    assert_eq!(app.running_subagents(), 0);
+    assert_eq!(app.running().subagents, 0);
 
     launch(&app).await;
     submit(&mut app, "/new").await;
@@ -221,7 +234,7 @@ async fn their_usage_counts_until_the_session_changes() {
 
     // 还没计入的属于原来的会话。
     launch(&app).await;
-    until(|| app.running_subagents() == 0).await;
+    until(|| app.running().subagents == 0).await;
     submit(&mut app, "/new").await;
     app.poll_subagents().await;
     assert_eq!(app.spending, Spending::default());

@@ -109,14 +109,17 @@ impl App {
         recent
     }
 
-    /// Tab：名单里的下一个，到头后回主会话。名单空着时返回 false。
+    /// Tab：名单里的下一个子代理，到头后回主会话。一个都没有时返回 false。
     pub(super) fn visit_next(&mut self) -> bool {
+        let roster = self.roster.iter();
+        let subagents = roster.filter(|member| member.kind == MemberKind::Subagent);
+        let subagents: Vec<&String> = subagents.map(|member| &member.id).collect();
         let current = self.visit.as_ref().and_then(|visit| {
-            let mut roster = self.roster.iter();
-            roster.position(|member| member.id == visit.id)
+            let mut subagents = subagents.iter();
+            subagents.position(|id| **id == visit.id)
         });
         let next = current.map_or(0, |current| current + 1);
-        match self.roster.get(next).map(|member| member.id.clone()) {
+        match subagents.get(next).map(|id| (*id).clone()) {
             Some(id) => self.enter(&id),
             None if self.visit.is_some() => self.close_visit(),
             None => return false,

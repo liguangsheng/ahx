@@ -157,9 +157,9 @@ impl App {
     }
 
     /// 换到打开的会话，从 `branch` 的末尾接着往下。
-    /// 返回接在操作结果后面的话，见 [`stopped_subagents`](Self::stopped_subagents)。
+    /// 返回接在操作结果后面的话，见 [`stopped_since`](Self::stopped_since)。
     pub(super) async fn enter_session(&mut self, loaded: LoadedSession, branch: Branch) -> String {
-        let running = self.running_subagents();
+        let running = self.running();
         let agent = Arc::clone(&self.agent);
         let mut agent = agent.lock().await;
         let empty = branch.context.is_empty();
@@ -179,7 +179,7 @@ impl App {
         self.move_subagents();
         self.session_name = loaded.name;
         self.show_session().await;
-        self.stopped_subagents(running)
+        self.stopped_since(running)
     }
 
     /// 换成会话里用的模型。配置里没有它，或者只在别的 provider 里有时，返回提醒。
@@ -212,7 +212,7 @@ impl App {
 
     pub(crate) async fn new_session(&mut self) -> Result<()> {
         let store = self.session_store.as_ref().context("会话存储不可用")?;
-        let running = self.running_subagents();
+        let running = self.running();
         let id = uuid::Uuid::now_v7();
         let (_, log) = store.create(id);
         let agent = Arc::clone(&self.agent);
@@ -228,7 +228,7 @@ impl App {
         self.spending = Spending::default();
         self.main.clear();
         self.selection = None;
-        let stopped = self.stopped_subagents(running);
+        let stopped = self.stopped_since(running);
         self.main
             .transcript
             .status(format!("New session started{stopped}"));

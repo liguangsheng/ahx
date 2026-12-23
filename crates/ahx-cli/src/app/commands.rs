@@ -83,7 +83,7 @@ pub(super) const COMMANDS: [Command; 15] = [
     command(
         "stop",
         "",
-        "Stop all subagents; inside one, stop just it",
+        "Stop everything in the background; inside a subagent, stop just it",
         Needs::Nothing,
     ),
     command("plugins", "", "查看已加载的插件", Needs::Nothing),

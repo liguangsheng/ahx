@@ -19,9 +19,10 @@ mod tools;
 mod trust;
 
 use ahx_agent::AgentPlugin;
+use ahx_background::BackgroundPlugin;
 use ahx_core::{AgentConfig, ToolRegistry};
 use ahx_crew::Crew;
-use ahx_tools::FileTools;
+use ahx_tools::{FileTools, jobs::Jobs};
 use anyhow::{Context, Result, bail};
 use config::{Overrides, Reference, Settings};
 use models::{Catalog, Tuning};
@@ -52,6 +53,11 @@ pub use trust::TrustChoice;
 /// 子代理的情况，见 [`Subagents`]。
 pub mod crew {
     pub use ahx_crew::{Call, Ending, Progress, Report, Stopper};
+}
+
+/// 在后台跑的命令。
+pub mod jobs {
+    pub use ahx_tools::jobs::{Ending, Job, Jobs, Report, Stopper};
 }
 
 #[derive(Clone, Debug, Default)]
@@ -154,6 +160,8 @@ pub struct PreparedHost {
     /// 启用的插件一直显示的内容。
     pub live_views: Vec<view::LiveView>,
     pub subagents: Subagents,
+    /// 在后台跑的命令；没启用时一直是空的。
+    pub jobs: Jobs,
     pub workspace: PathBuf,
     pub catalog: ModelCatalog,
     pub current_model: Option<usize>,
@@ -439,7 +447,7 @@ pub async fn prepare(
     );
     let project = (!sources.project_is_global()).then_some(project.as_path());
     let role_sources = toolset
-        .delegates()
+        .has(ahx_agent::TOOL_NAME)
         .then(|| roles::Sources::new(&home, project));
     let store = TrustStore::new(&home);
     let mut project_files = sources.project_files();
@@ -499,12 +507,14 @@ pub async fn prepare(
         roles: loaded_roles.roles,
         models: catalog.choices(),
     })?;
+    let detaches = toolset.has(ahx_background::TOOL_NAME);
     let Toolset {
         registry,
         files,
         questions,
         live_views,
         crew,
+        jobs,
         ..
     } = toolset;
     let prompt_template = prompt::render(&prompt, &registry, &workspace, &loaded_skills.skills);
@@ -560,6 +570,9 @@ pub async fn prepare(
     if options.interactive {
         crew.report_to(agent.queue_handle());
     }
+    if detaches {
+        jobs.report_to(agent.queue_handle(), ahx_background::WORDING);
+    }
     let config = Arc::new(config);
     let subagents = Subagents::new(
         crew,
@@ -591,6 +604,7 @@ pub async fn prepare(
         questions,
         live_views,
         subagents,
+        jobs,
         workspace,
         catalog,
         current_model,
@@ -628,7 +642,7 @@ pub fn tool_view(name: &str) -> Option<view::ToolView> {
     match name {
         ahx_todo::TOOL_NAME => Some(ahx_todo::record),
         ahx_ask::TOOL_NAME => Some(ahx_ask::record),
-        name => ahx_agent::tool_view(name),
+        name => ahx_agent::tool_view(name).or_else(|| ahx_background::tool_view(name)),
     }
 }
 
@@ -641,6 +655,7 @@ struct Toolset {
     questions: Questions,
     live_views: Vec<view::LiveView>,
     crew: Crew,
+    jobs: Jobs,
 }
 
 /// 登记并选好工具。派活的插件还没登记：有哪些角色要等决定信不信任项目之后才知道，
@@ -648,26 +663,35 @@ struct Toolset {
 fn toolset(config: &config::Config, choice: &Choice<'_>, interactive: bool) -> Result<Toolset> {
     let files = FileTools::new(&config.workspace)?;
     let questions = Questions::default();
+    let jobs = Jobs::default();
+    let shell = shell(config).with_jobs(jobs.clone());
     let todo = ahx_todo::TodoPlugin::default();
     let mut registry = ToolRegistry::new();
     registry.register_tools(files.tools())?;
-    registry.register_tools(shell(config).tools())?;
+    registry.register_tools(shell.tools())?;
     registry.register_plugin(todo.clone())?;
     registry.register_plugin(ahx_ask::AskPlugin::new(questions.clone()))?;
+    registry.register_plugin(BackgroundPlugin::new(jobs.clone(), shell))?;
 
     let mut names = registry.names().to_vec();
     names.extend(ahx_agent::TOOLS.map(String::from));
     let mut selected = tools::select(&names, &tools::DEFAULT_TOOLS, choice)?;
     if !interactive {
-        // 没有界面就没有人回答。工具照常登记，设置里写了它不会被当成未知工具。
-        selected.retain(|name| name != ahx_ask::TOOL_NAME);
+        // 没有界面就没有人回答，也没有人接收后台的结果。工具照常登记，设置里写了不会被当成未知工具。
+        let useless = [ahx_ask::TOOL_NAME, ahx_background::TOOL_NAME];
+        selected.retain(|name| !useless.contains(&name.as_str()));
     }
-    // 派活插件的另外几个工具只在派过之后有用，选了 `agent` 就带上，单独写了不算。
-    selected.retain(|name| !ahx_agent::TOOLS[1..].contains(&name.as_str()));
-    if selected.iter().any(|name| name == ahx_agent::TOOL_NAME) {
-        let companions = ahx_agent::companions(interactive).iter();
-        let companions = companions.filter(|name| !choice.excludes(name));
-        selected.extend(companions.map(|name| (*name).to_owned()));
+    // 这两个插件的另外几个工具只在用过第一个之后有用，选了第一个就带上，单独写了不算。
+    for (tools, companions) in [
+        (&ahx_agent::TOOLS[..], ahx_agent::companions(interactive)),
+        (&ahx_background::TOOLS, &ahx_background::TOOLS[1..]),
+    ] {
+        selected.retain(|name| !tools[1..].contains(&name.as_str()));
+        if let Some(at) = selected.iter().position(|name| name == tools[0]) {
+            let companions = companions.iter().filter(|name| !choice.excludes(name));
+            let companions = companions.map(|name| (*name).to_owned());
+            selected.splice(at + 1..at + 1, companions);
+        }
     }
 
     let mut live_views: Vec<view::LiveView> = Vec::new();
@@ -681,14 +705,14 @@ fn toolset(config: &config::Config, choice: &Choice<'_>, interactive: bool) -> R
         questions,
         live_views,
         crew: Crew::default(),
+        jobs,
     })
 }
 
 impl Toolset {
-    /// 能派子代理。
-    fn delegates(&self) -> bool {
-        let mut selected = self.selected.iter();
-        selected.any(|name| name == ahx_agent::TOOL_NAME)
+    /// 选中了这个工具。
+    fn has(&self, name: &str) -> bool {
+        self.selected.iter().any(|selected| selected == name)
     }
 
     /// 属于插件的工具，见 [`ToolRegistry::plugin_tools`]。
@@ -698,14 +722,16 @@ impl Toolset {
         tools
     }
 
-    /// 选中的工具里，子代理也能用的：它不再往下派，不能问用户，也没有自己的计划面板。
+    /// 选中的工具里，子代理也能用的：它不再往下派，不能问用户，也没有自己的计划面板；
+    /// 它停下来就算做完，没有人接着等后台的命令。
     fn for_subagents(&self) -> Vec<String> {
         let own = [ahx_ask::TOOL_NAME, ahx_todo::TOOL_NAME];
-        let own = |name: &&String| {
-            own.contains(&name.as_str()) || ahx_agent::TOOLS.contains(&name.as_str())
-        };
-        let names = self.selected.iter().filter(|name| !own(name));
-        names.cloned().collect()
+        let own = [&own[..], &ahx_agent::TOOLS, &ahx_background::TOOLS].concat();
+        let names = self.selected.iter();
+        names
+            .filter(|name| !own.contains(&name.as_str()))
+            .cloned()
+            .collect()
     }
 
     /// 登记派活的插件，只留下选中的工具。

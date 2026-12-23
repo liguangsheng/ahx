@@ -24,4 +24,4 @@ url = "2"
 rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "test-util", "time"] }

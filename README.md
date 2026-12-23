@@ -17,7 +17,7 @@ cargo run --release -- \
 cargo run -- --base-url http://127.0.0.1:8000/v1 --model local-model
 ```
 
-内置工具有 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls`，插件提供 `todo`（见[任务计划](#任务计划)）、`ask_user_question`（见[向用户提问](#向用户提问)）和 `agent`（见[子代理](#子代理)）。默认工具与 Pi 相同：`read`、`bash`、`edit`、`write`。启用其余工具、或去掉默认工具时，用工具选择：
+内置工具有 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls`，插件提供 `todo`（见[任务计划](#任务计划)）、`ask_user_question`（见[向用户提问](#向用户提问)）、`agent`（见[子代理](#子代理)）和 `bash_background`（见[后台命令](#后台命令)）。默认工具与 Pi 相同：`read`、`bash`、`edit`、`write`。启用其余工具、或去掉默认工具时，用工具选择：
 
 ```sh
 ahx --tools '+grep,+find'  # 在默认选择上加入 grep 和 find
@@ -366,7 +366,7 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
    ● Completed in 2m 13s · 1 file +1 −1 · 18:10:38 · 42k tokens · 4 rounds
   ```
 
-- **输入框**：上边线左端写这一轮用了多久，右端是会话名，忙时有光沿着线流过；下边线是上下文的刻度尺，粗的一段是已用的，右端是窗口大小。提示符、光标和流光的颜色随 thinking 档位变化；以 `!` 开头时换成另一种颜色，`!` 画在提示符的位置。插件的面板（例如任务计划）、[子代理](#子代理)的名单和排队的消息显示在输入框上方。
+- **输入框**：上边线左端写这一轮用了多久，右端是会话名，忙时有光沿着线流过；下边线是上下文的刻度尺，粗的一段是已用的，右端是窗口大小。提示符、光标和流光的颜色随 thinking 档位变化；以 `!` 开头时换成另一种颜色，`!` 画在提示符的位置。插件的面板（例如任务计划）、[子代理](#子代理)和[后台命令](#后台命令)的名单、排队的消息显示在输入框上方。
 
   ```text
    ⠹ 15.3s ────────────────────────────────── 导出功能
@@ -389,7 +389,7 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 | `/new`、`/resume`、`/name <名字>`、`/session` | 新建、续接、命名会话，查看会话信息 |
 | `/compact [指令]` | 压缩上下文 |
 | `/copy` | 复制最后一条回复 |
-| `/stop` | 停下全部子代理；进到一个子代理里时只停它 |
+| `/stop` | 停下全部子代理和后台命令；进到一个子代理里时只停它 |
 | `/hotkeys` | 列出全部快捷键，同 `F1` |
 | `/plugins`、`/motion`、`/quit` | 查看插件、开关动画、退出 |
 
@@ -551,6 +551,35 @@ Describe only what you can see. Quote text exactly.
 
 与 Claude Code 有意不同的地方：`Esc` 之后报告不会自己起一轮；等报告时插话不用按别的键；子代理不能再往下派；同时最多八个而不是 64 个；没有独立工作区和带着整段对话的分身。
 
+### 后台命令
+
+`bash_background` 把要跑很久的命令放到后台：模型接着做别的，命令退出时自动收到退出码和输出的末尾。默认不启用，在设置里加上：
+
+```json
+{
+  "defaultTools": ["+bash_background"]
+}
+```
+
+启用后模型还能用 `bash_stop` 停下一条。`bash` 的参数和说明不变。
+
+- 结果随下一次请求送达，不等这一轮结束；空闲时会为它起一轮。输出超过 8 KB 时只带末尾，完整的写在临时目录的文件里，还在跑的时候就能看。
+- 模型正用 `bash` 等一条命令时你说了话，5 秒内没跑完的也转到后台，先回应你。
+- 在跑的在输入框上方各有一行，和子代理排在一起，写用时和最近一行输出；指着它点右端的 `×` 停下。对话流里启动算执行了一条命令，和前后的步骤并成一行；结束时单独一行，点开看输出。
+
+  ```text
+   │ $ Full test suite  test result: ok. 680 passed                    2m 10s
+
+   $  Dev server · 12m 4s · GET /assets/app.js 200
+  ```
+
+- `Esc` 不影响它们，按过之后结果等你说下一句话时一起送达。`/stop` 全部停下，模型会知道是你停的。
+- `/new`、`/resume`，以及用 `/tree`、`/fork` 去到启动它之前的位置，会停下它。退出时也停下，续接后告诉模型没有等到结果。
+- 停下时先发 SIGTERM，3 秒后还没走的发 SIGKILL，都发给整个进程组。输出超过 1 GB 的也会停下。
+- 子代理没有这个工具。打印和 JSON 模式没有人接收结果，也不提供。
+
+与 Pi 的扩展 `pi-background-tasks` 有意不同的地方：结果不等整轮结束就送达，直接带上输出；没有查状态、看日志的工具，还在跑的用 `read` 看输出文件；换会话和退出时一律停下。
+
 ## 无界面运行
 
 无界面模式沿用同一套配置、工具和 Agent 组装，不进入终端会话，也不依赖 TUI。
@@ -600,7 +629,7 @@ crates/ahx-core       Model/Tool/Plugin trait、消息、会话与工具循环
 crates/ahx-host       配置、模型目录、提示词、信任、工具选择与 Agent 组装
 crates/ahx-diff       逐行和逐词比较，供 edit、write 工具和界面使用
 crates/ahx-openai     OpenAI Chat Completions 兼容适配器，支持 JSON/SSE
-crates/ahx-tools      内置工具：read、bash、edit、write、grep、find、ls，以及输入框的 !命令
+crates/ahx-tools      内置工具：read、bash、edit、write、grep、find、ls，以及输入框的 !命令、后台命令的登记处
 crates/ahx-question   插件向用户提问的通道
 crates/ahx-crew       子代理的登记处：启动、排队、进度、说话、停下、交报告
 crates/ahx-view       插件给界面的内容：工具调用怎么显示，状态栏标签和面板
@@ -608,6 +637,7 @@ crates/ahx-cli        命令行入口与 fullscreen ratatui 前端
 plugins/ahx-todo      todo 工具：分阶段的任务计划
 plugins/ahx-ask       ask_user_question 工具：把拿不准的地方列成选项问用户
 plugins/ahx-agent     agent 工具：把一件事交给子代理做
+plugins/ahx-background  bash_background 工具：长命令放到后台跑
 ```
 
 `plugins/` 只放去掉后不影响基本使用的功能，`/plugins` 列出的也只有它们；读写文件和执行命令属于基本功能，放在 `crates/`。
@@ -660,11 +690,11 @@ registry.register_plugin(MyPlugin)?;
 
 这几个方法同步调用，只应读写内存；插件和它的工具通过 `Arc` 共用状态。插件消息对模型是一条 user 消息。
 
-后台的事有了结果时，用 `AgentQueue::post` 送进对话：Agent 正在跑时随下一次请求送达，排在用户的话之前；空闲时界面用 `Agent::run_queued` 为它起一轮。不值得为它起一轮的用 `leave`：随下一次请求送达，空闲时界面用 `Agent::settle_notices` 先把它记进会话。例子见 `crates/ahx-crew`。
+后台的事有了结果时，用 `AgentQueue::post` 送进对话：Agent 正在跑时随下一次请求送达，排在用户的话之前；空闲时界面用 `Agent::run_queued` 为它起一轮。不值得为它起一轮的用 `leave`：随下一次请求送达，空闲时界面用 `Agent::settle_notices` 先把它记进会话。例子见 `crates/ahx-crew` 和 `crates/ahx-tools/src/shell/jobs.rs`。
 
 插件要向用户提问时，在构造时接收一个 `ahx_question::Questions`，工具执行时用它的 `ask` 提问并等待回答，本轮中断时停止等待；例子见 `plugins/ahx-ask`。这个通道由宿主创建，另一份交给界面取问题、交答案；没有界面时宿主不提供这样的工具。`ahx-core` 不经手提问。
 
-工具调用在对话流里默认一步一行，写名字、参数和输出的第一行，展开后列出全部。插件想换一种写法时，提供一个 `ahx_view::ToolView`：输入一次调用的参数和结果，返回一条 `Record`，里面是几行文字和每段文字的作用，返回 `None` 时不显示。`Record` 还要说明这条记录是普通的一步、单独的一件事、正在等用户，还是用户的答复；普通的一步做完后和前后的步骤并成一行，其余一直显示。晚到的结果也用它画：插件写进会话的消息，来源标识和工具名相同时，当作一次没有参数的调用。宿主在 `tool_view` 里按工具名登记；折行、对齐和颜色由界面决定，界面不认识具体的插件。例子见 `plugins/ahx-todo/src/record.rs`。
+工具调用在对话流里默认一步一行，写名字、参数和输出的第一行，展开后列出全部。插件想换一种写法时，提供一个 `ahx_view::ToolView`：输入一次调用的参数和结果，返回一条 `Record`，里面是几行文字和每段文字的作用，返回 `None` 时不显示。`Record` 还要说明这条记录是普通的一步、执行了一条命令、单独的一件事、正在等用户，还是用户的答复；前两种做完后和前后的步骤并成一行，其余一直显示。晚到的结果也用它画：插件写进会话的消息，来源标识和工具名相同时，当作一次没有参数的调用。宿主在 `tool_view` 里按工具名登记；折行、对齐和颜色由界面决定，界面不认识具体的插件。例子见 `plugins/ahx-todo/src/record.rs`。
 
 状态栏标签和输入框上方的面板随时会变：插件提供一个返回 `ahx_view::PluginView` 的方法，宿主创建插件时把它作为 `LiveView` 交给界面，界面每次刷新时读取。`ahx-core` 不经手界面的内容；例子见 `TodoPlugin::view`。
 

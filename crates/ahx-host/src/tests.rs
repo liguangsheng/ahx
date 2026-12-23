@@ -90,6 +90,8 @@ fn tool_selection_keeps_pi_order() {
             "ls",
             "todo",
             "ask_user_question",
+            "bash_background",
+            "bash_stop",
             "agent",
             "agent_send",
             "agent_stop"
@@ -115,22 +117,46 @@ fn tool_selection_keeps_pi_order() {
     );
 }
 
+fn picked(tools: &str, exclude: &str, interactive: bool) -> Vec<String> {
+    let dir = tempfile::tempdir().unwrap();
+    let (tools, exclude) = (crate::tools::split(tools), crate::tools::split(exclude));
+    let choice = Choice {
+        tools: Some(&tools),
+        exclude: &exclude,
+        ..Choice::default()
+    };
+    let toolset = chosen(dir.path(), &choice, interactive);
+    let definitions = toolset.registry.definitions().iter();
+    definitions.map(|tool| tool.name.clone()).collect()
+}
+
+#[test]
+fn stopping_a_command_comes_with_leaving_it_in_the_background() {
+    assert_eq!(
+        picked("bash_background,read", "", true),
+        ["bash_background", "bash_stop", "read"]
+    );
+    assert_eq!(picked("read,bash_stop", "", true), ["read"]);
+    assert_eq!(
+        picked("bash_background", "bash_stop", true),
+        ["bash_background"]
+    );
+    // 没有人接收后台的结果。
+    assert_eq!(picked("bash,bash_background", "", false), ["bash"]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let all = vec!["*".to_owned()];
+    let choice = Choice {
+        tools: Some(&all),
+        ..Choice::default()
+    };
+    let toolset = chosen(dir.path(), &choice, true);
+    let basic = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+    assert_eq!(toolset.for_subagents(), basic);
+}
+
 #[test]
 fn talking_to_subagents_comes_with_starting_them() {
-    let picked = |tools: &str, exclude: &str, interactive: bool| {
-        let dir = tempfile::tempdir().unwrap();
-        let (tools, exclude) = (crate::tools::split(tools), crate::tools::split(exclude));
-        let choice = Choice {
-            tools: Some(&tools),
-            exclude: &exclude,
-            ..Choice::default()
-        };
-        let toolset = chosen(dir.path(), &choice, interactive);
-        let definitions = toolset.registry.definitions().iter();
-        definitions
-            .map(|tool| tool.name.clone())
-            .collect::<Vec<_>>()
-    };
     assert_eq!(
         picked("read,agent", "", true),
         ["read", "agent", "agent_send", "agent_stop"]
@@ -167,6 +193,8 @@ fn unselected_tools_stay_registered_but_hidden() {
             "bash",
             "todo",
             "ask_user_question",
+            "bash_background",
+            "bash_stop",
             "agent",
             "agent_send",
             "agent_stop"
@@ -175,7 +203,7 @@ fn unselected_tools_stay_registered_but_hidden() {
 
     // 读写文件和执行命令是基本功能，不算插件。
     let plugins: Vec<_> = chosen.manifests().iter().map(|item| &item.name).collect();
-    assert_eq!(plugins, ["todo", "ask", "agent"]);
+    assert_eq!(plugins, ["todo", "ask", "background", "agent"]);
 
     let typo = vec!["nope".to_owned()];
     let error = toolset(

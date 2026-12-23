@@ -1,13 +1,22 @@
-//! 子代理的名单，用量计入合计，`/stop`，以及换会话时跟着换、退出时收尾。
+//! 后台的名单，里面是子代理和命令；`/stop`，以及换会话时停下哪些。
+//! 子代理的用量计入合计。
 
 use super::*;
-use crate::transcript::{Env, Fold, ToolCall};
-use ahx_host::crew::{Call, Ending, Progress, Report, Stopper};
+use crate::{
+    text::plain,
+    transcript::{Env, Fold, ToolCall},
+};
+use ahx_host::{
+    crew::{Call, Ending, Progress, Report, Stopper},
+    jobs::{self, Job},
+};
 
-/// 名单里的一个：在跑的、排队的，或者做完了、报告主会话还没读到的。
+/// 名单里的一个：在跑的、排队的，或者做完了、主会话还没读到结果的。
 #[derive(Clone, Debug)]
 pub(crate) struct Member {
+    pub(crate) kind: MemberKind,
     pub(crate) id: String,
+    /// 子代理的角色；命令写 `$`。
     pub(crate) role: String,
     pub(crate) label: String,
     /// 用的模型和主会话不同时才写。
@@ -15,10 +24,17 @@ pub(crate) struct Member {
     pub(crate) state: MemberState,
     pub(crate) tools: usize,
     pub(crate) tokens: u64,
-    /// 最近一次工具调用，写成一行字。
+    /// 最近一次工具调用，写成一行字；命令是输出的最后一行。
     pub(crate) doing: Option<String>,
     /// `doing` 写的是哪一次，变了才重写。
     pub(crate) call: Option<Arc<Call>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MemberKind {
+    /// 可以进去看。
+    Subagent,
+    Command,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +62,7 @@ impl Member {
 
     fn of_running(progress: Progress) -> Self {
         Self {
+            kind: MemberKind::Subagent,
             state: match progress.started {
                 _ if progress.stopping => MemberState::Stopping,
                 Some(started) => MemberState::Running(started.elapsed().as_secs()),
@@ -64,6 +81,7 @@ impl Member {
 
     fn of_ended(report: &Report) -> Self {
         Self {
+            kind: MemberKind::Subagent,
             id: report.id.clone(),
             role: report.role.clone(),
             label: report.label.clone(),
@@ -79,6 +97,65 @@ impl Member {
             doing: None,
             call: None,
         }
+    }
+
+    fn of_command(id: String, label: String, state: MemberState) -> Self {
+        Self {
+            kind: MemberKind::Command,
+            id,
+            role: "$".into(),
+            label,
+            model: None,
+            state,
+            tools: 0,
+            tokens: 0,
+            doing: None,
+            call: None,
+        }
+    }
+
+    fn of_running_command(job: Job) -> Self {
+        let state = if job.stopping {
+            MemberState::Stopping
+        } else {
+            MemberState::Running(job.started.elapsed().as_secs())
+        };
+        // 只有颜色之类的控制字符时，看上去也是空的。
+        let last = plain(&job.last_line);
+        Self {
+            doing: (!last.trim().is_empty()).then_some(last),
+            ..Self::of_command(job.id, job.label, state)
+        }
+    }
+
+    fn of_ended_command(report: &jobs::Report) -> Self {
+        let state = MemberState::Ended(match report.ending {
+            jobs::Ending::Exited(0) => "finished",
+            jobs::Ending::Stopped(_) => "stopped",
+            _ => "failed",
+        });
+        Self::of_command(report.id.clone(), report.label.clone(), state)
+    }
+}
+
+/// 在后台跑的各有几个，正在收尾的不算。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Headcount {
+    pub(super) subagents: usize,
+    pub(super) commands: usize,
+}
+
+impl Headcount {
+    /// 例如 `2 subagents, 1 command`；一个都没有时为 None。
+    fn counted(self) -> Option<String> {
+        let counted = |count: usize, unit: &str| {
+            let plural = if count == 1 { "" } else { "s" };
+            (count > 0).then(|| format!("{count} {unit}{plural}"))
+        };
+        let subagents = counted(self.subagents, "subagent");
+        let commands = counted(self.commands, "command");
+        let counted: Vec<String> = subagents.into_iter().chain(commands).collect();
+        (!counted.is_empty()).then(|| counted.join(", "))
     }
 }
 
@@ -108,7 +185,8 @@ impl App {
             return false;
         };
         let running = subagents.list().into_iter().map(Member::of_running);
-        let mut roster: Vec<Member> = running.collect();
+        let commands = self.jobs.list().into_iter().map(Member::of_running_command);
+        let mut roster: Vec<Member> = running.chain(commands).collect();
         for report in subagents.reported() {
             // 用户自己停掉的不必再告诉他；上一份报告还没读到、又接着跑起来的，看现在这一次。
             let known = report.ending == Ending::Stopped(Stopper::User)
@@ -117,6 +195,10 @@ impl App {
                 roster.push(Member::of_ended(&report));
             }
         }
+        let reported = self.jobs.reported().into_iter();
+        let reported =
+            reported.filter(|report| report.ending != jobs::Ending::Stopped(jobs::Stopper::User));
+        roster.extend(reported.map(|report| Member::of_ended_command(&report)));
         if let Some(Visit { id, .. }) = &self.visit
             && !roster.iter().any(|member| member.id == *id)
         {
@@ -172,19 +254,26 @@ impl App {
         }
     }
 
-    pub(super) fn running_subagents(&self) -> usize {
-        self.subagents.as_ref().map_or(0, Subagents::running)
-    }
-
-    /// 换会话或分支时跟着停了几个，接在操作结果后面；`before` 是换之前在跑的。
-    pub(super) fn stopped_subagents(&self, before: usize) -> String {
-        match before.saturating_sub(self.running_subagents()) {
-            0 => String::new(),
-            count => format!(" · stopped {}", counted(count)),
+    pub(super) fn running(&self) -> Headcount {
+        let jobs = self.jobs.list();
+        Headcount {
+            subagents: self.subagents.as_ref().map_or(0, Subagents::running),
+            commands: jobs.iter().filter(|job| !job.stopping).count(),
         }
     }
 
-    /// `/stop`：在一个子代理里时只停它，在主会话时全部停下。
+    /// 换会话或分支时跟着停了几个，接在操作结果后面；`before` 是换之前在跑的。
+    pub(super) fn stopped_since(&self, before: Headcount) -> String {
+        let now = self.running();
+        let stopped = Headcount {
+            subagents: before.subagents.saturating_sub(now.subagents),
+            commands: before.commands.saturating_sub(now.commands),
+        };
+        let stopped = stopped.counted();
+        stopped.map_or_else(String::new, |stopped| format!(" · stopped {stopped}"))
+    }
+
+    /// `/stop`：在一个子代理里时只停它，在主会话时后台的全部停下。
     pub(super) async fn stop_command(&mut self) {
         if let Some(visit) = &self.visit {
             let id = visit.id.clone();
@@ -193,11 +282,11 @@ impl App {
             }
             return;
         }
-        let running = self.running_subagents();
-        if running == 0 {
-            self.main.transcript.status("No subagents running");
+        let Some(running) = self.running().counted() else {
+            let text = "Nothing is running in the background";
+            self.main.transcript.status(text);
             return;
-        }
+        };
         let subagents = self.subagents.iter();
         let ids: Vec<String> = subagents
             .flat_map(Subagents::list)
@@ -206,12 +295,26 @@ impl App {
         for id in ids {
             self.stop_subagent(&id).await;
         }
-        let text = format!("Stopped {}", counted(running));
-        self.main.transcript.status(text);
+        for job in self.jobs.list() {
+            self.jobs.stop(&job.id, jobs::Stopper::User);
+        }
+        self.main.transcript.status(format!("Stopped {running}"));
     }
-}
 
-fn counted(count: usize) -> String {
-    let plural = if count == 1 { "" } else { "s" };
-    format!("{count} subagent{plural}")
+    /// 停下名单里的一个。
+    pub(super) async fn stop_member(&mut self, id: &str) {
+        let mut roster = self.roster.iter();
+        match roster
+            .find(|member| member.id == id)
+            .map(|member| member.kind)
+        {
+            Some(MemberKind::Subagent) => {
+                self.stop_subagent(id).await;
+            }
+            Some(MemberKind::Command) => {
+                self.jobs.stop(id, jobs::Stopper::User);
+            }
+            None => {}
+        }
+    }
 }

@@ -8,6 +8,8 @@ mod complete_tests;
 mod conversation;
 mod dialog;
 mod events;
+#[cfg(test)]
+mod job_tests;
 mod keys;
 mod model;
 #[cfg(test)]
@@ -40,7 +42,7 @@ pub(crate) use conversation::Conversation;
 pub(crate) use dialog::{Dialog, ModelPicker, PAGE, ThinkingPicker, window};
 pub(crate) use mouse::Spot;
 pub(crate) use sessions::SessionPicker;
-pub(crate) use subagents::{Member, MemberState};
+pub(crate) use subagents::{Member, MemberKind, MemberState};
 pub(crate) use visit::Visit;
 
 use crate::{
@@ -59,6 +61,7 @@ use ahx_host::{
     Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage,
     ImageContent, LastModel, Message, ModelCatalog, Questions, QueueSnapshot, SessionLog,
     SessionStore, Shell, Subagents, ThinkingLevel, TurnEndReason, Usage,
+    jobs::Jobs,
     view::{LiveView, PluginView},
 };
 use ratatui::{layout::Rect, style::Color, text::Line};
@@ -115,7 +118,7 @@ pub(crate) struct Regions {
     pub(crate) menu: Rect,
     pub(crate) jump: Rect,
     pub(crate) scrollbar: Rect,
-    /// 子代理的名单。
+    /// 后台的名单。
     pub(crate) roster: Rect,
     /// 输入框第一行开头有几个字画成了提示符，不在 `editor` 里，例如 `!ls` 的 `!`。
     pub(crate) sign: usize,
@@ -208,6 +211,9 @@ pub(crate) struct App {
     /// 插件向用户提的问题。
     pub(crate) questions: Questions,
     subagents: Option<Subagents>,
+    /// 在后台跑的命令。
+    pub(crate) jobs: Jobs,
+    /// 子代理和命令的名单。
     pub(crate) roster: Vec<Member>,
     /// 用户刚中断过，后台送来的结果先留着，等他说话时一起送达。
     quiet: bool,
@@ -250,6 +256,7 @@ impl App {
             agent_queue: agent.queue_handle(),
             questions: Questions::default(),
             subagents: None,
+            jobs: Jobs::default(),
             roster: Vec::new(),
             quiet: false,
             live_views: Vec::new(),
@@ -539,9 +546,12 @@ impl App {
         if let Some(task) = self.turn_task.take() {
             let _ = task.await;
         }
-        if let Some(subagents) = &self.subagents {
-            subagents.shutdown().await;
-        }
+        let subagents = async {
+            if let Some(subagents) = &self.subagents {
+                subagents.shutdown().await;
+            }
+        };
+        tokio::join!(subagents, self.jobs.shutdown());
         if let Some(running) = self.shell_run.take() {
             running.finish().await;
         }

@@ -24,6 +24,7 @@ rust-version = "1.88"
 [workspace.dependencies]
 ahx-agent = { path = "plugins/ahx-agent" }
 ahx-ask = { path = "plugins/ahx-ask" }
+ahx-background = { path = "plugins/ahx-background" }
 ahx-core = { path = "crates/ahx-core" }
 ahx-crew = { path = "crates/ahx-crew" }
 ahx-diff = { path = "crates/ahx-diff" }

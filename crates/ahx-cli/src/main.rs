@@ -367,6 +367,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     app.questions = prepared.questions;
     app.set_live_views(prepared.live_views);
     app.set_subagents(prepared.subagents);
+    app.jobs = prepared.jobs;
     app.auto_compact = prepared.auto_compact;
     app.shell = prepared.shell;
     app.session_store = Some(prepared.session_store);

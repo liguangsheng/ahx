@@ -42,7 +42,8 @@ fn split_lines_for_counting(content: &str) -> Vec<&str> {
     lines
 }
 
-pub(crate) fn format_size(bytes: usize) -> String {
+/// `512B`、`1.5KB`、`2.0MB`。
+pub fn format_size(bytes: usize) -> String {
     if bytes < 1024 {
         format!("{bytes}B")
     } else if bytes < 1024 * 1024 {

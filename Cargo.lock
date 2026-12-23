@@ -83,6 +83,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahx-background"
+version = "0.1.0"
+dependencies = [
+ "ahx-core",
+ "ahx-tools",
+ "ahx-view",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "ahx-core"
 version = "0.1.0"
 dependencies = [
@@ -135,6 +147,7 @@ dependencies = [
  "ahx-agent",
  "ahx-anthropic",
  "ahx-ask",
+ "ahx-background",
  "ahx-core",
  "ahx-crew",
  "ahx-google",

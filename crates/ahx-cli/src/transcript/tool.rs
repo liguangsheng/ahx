@@ -126,10 +126,14 @@ impl ToolCall {
         tool_view(&self.name).is_none_or(|view| view(&self.call(false)).is_some())
     }
 
-    /// 插件说它现在算什么；自带的工具没有。
+    /// 平时怎么写，由插件给出；自带的工具没有。
+    fn record(&self) -> Option<Record> {
+        tool_view(&self.name)?(&self.call(false))
+    }
+
+    /// 插件说它现在算什么。
     fn stage(&self) -> Option<Stage> {
-        let record = tool_view(&self.name)?(&self.call(false))?;
-        Some(record.stage)
+        self.record().map(|record| record.stage)
     }
 
     /// 正在执行；停下来等用户的不算。
@@ -139,7 +143,8 @@ impl ToolCall {
 
     /// 一直显示，不并进一行：改了文件，或者在向用户提问。
     pub(super) fn stays(&self) -> bool {
-        self.edits() || self.stage().is_some_and(|stage| stage != Stage::Step)
+        let step = |stage| matches!(stage, Stage::Step | Stage::Command);
+        self.edits() || self.stage().is_some_and(|stage| !step(stage))
     }
 
     /// 是改文件的工具。
@@ -149,6 +154,13 @@ impl ToolCall {
 
     /// 并成一行时算哪一类，以及做在什么上；路径是模型写的原样。
     pub(super) fn deed(&self) -> (Deed, String) {
+        if let Some(record) = self.record()
+            && record.stage == Stage::Command
+        {
+            let title = record.rows.first().map_or(&[][..], |row| &row.text);
+            let command = title.iter().skip(1).map(|part| part.text.as_str());
+            return (Deed::Run, command.collect());
+        }
         let given = |key| self.argument(key).unwrap_or_default().trim();
         match self.name.as_str() {
             "read" => (Deed::Read, given("path").into()),
@@ -231,7 +243,7 @@ impl ToolCall {
         };
 
         // 等用户花的时间不算工具的。
-        let own = |record: &Record| matches!(record.stage, Stage::Step | Stage::Lasting);
+        let own = |record: &Record| !matches!(record.stage, Stage::Waiting | Stage::Answered);
         let given = record.as_ref().and_then(|record| record.took);
         let time = match given {
             Some(took) => (took >= SLOW).then(|| duration(took)),

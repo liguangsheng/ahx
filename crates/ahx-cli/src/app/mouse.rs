@@ -307,9 +307,7 @@ impl App {
                 match self.pressed.take() {
                     Some(Spot::Enter(Some(id))) => self.enter(&id),
                     Some(Spot::Enter(None)) => self.close_visit(),
-                    Some(Spot::Stop(id)) => {
-                        self.stop_subagent(&id).await;
-                    }
+                    Some(Spot::Stop(id)) => self.stop_member(&id).await,
                     None => self.click_editor(column, row),
                 }
             } else if let Some(target) = self.target_at(column, row) {

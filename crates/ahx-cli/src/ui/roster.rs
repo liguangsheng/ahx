@@ -1,15 +1,17 @@
-//! 输入框上方的名单：在跑的子代理，和做完了、报告还没送到的，每个一行。名字点了进到里面；
-//! 指着在跑的一行时右端出现 `×`，点它停掉那一个。在里面时第一行是主会话，点它回去。
+//! 输入框上方的名单：在后台跑的子代理和命令，和做完了、结果还没送到的，每个一行。
+//! 子代理的名字点了进到里面；指着在跑的一行时右端出现 `×`，点它停掉那一个。
+//! 在里面时第一行是主会话，点它回去。
 //!
 //! ```text
 //!  main · 9s
 //!  explore  Map the entry point · 1m 20s · 12 tools · 45k tokens · Read src/main.rs   ×
 //!  general  Fix the flaky retry · waiting for a slot
+//!  $  Full test suite · 2m 10s · test agent::retries ... ok
 //! ```
 
 use super::{composer::format_elapsed, format_tokens};
 use crate::{
-    app::{App, Dialog, Member, MemberState, Spot, window},
+    app::{App, Dialog, Member, MemberKind, MemberState, Spot, window},
     text::{line_width, plain, truncate},
     theme::{Theme, Token},
 };
@@ -79,7 +81,9 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App, limit: usize) {
         match entry {
             Entry::Main => lit(title, Spot::Enter(None)),
             Entry::Member(member) => {
-                lit(title, Spot::Enter(Some(member.id.clone())));
+                if member.kind == MemberKind::Subagent {
+                    lit(title, Spot::Enter(Some(member.id.clone())));
+                }
                 let pointed = pointer.is_some_and(|at| row.contains(at));
                 if pointed && member.running() {
                     lit(stop, Spot::Stop(member.id.clone()));

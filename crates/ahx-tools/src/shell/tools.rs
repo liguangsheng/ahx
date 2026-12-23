@@ -1,33 +1,27 @@
 //! bash 工具的 schema 与文本，照 Pi 1.9.0 的 `dist/core/tools/bash.js`。
 
 use super::{
+    Shell,
     accumulator::{FullOutputFile, OutputAccumulator, Snapshot},
-    driver::{self, ExecError},
+    driver::ExecError,
+    jobs::label_of,
 };
 use crate::truncate::{MAX_BYTES, format_size};
 use ahx_core::{Tool, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolPrompt, async_trait};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 /// 同 Pi 的 BASH_UPDATE_THROTTLE_MS。
 const UPDATE_THROTTLE: Duration = Duration::from_millis(100);
-const TEMP_FILE_PREFIX: &str = "ahx-bash";
 
 pub(super) struct BashTool {
-    shell_path: Option<PathBuf>,
-    command_prefix: Option<String>,
+    shell: Shell,
 }
 
 impl BashTool {
-    pub(super) fn new(shell_path: Option<PathBuf>, command_prefix: Option<String>) -> Self {
-        Self {
-            shell_path,
-            command_prefix,
-        }
+    pub(super) fn new(shell: Shell) -> Self {
+        Self { shell }
     }
 }
 
@@ -73,30 +67,26 @@ impl Tool for BashTool {
 
     async fn execute(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
         let BashInput { command, timeout } = parse(input)?;
-        let shell = driver::resolve_shell(self.shell_path.as_deref()).map_err(ToolError::Direct)?;
-        if let Err(error) = driver::validate_timeout(timeout) {
-            return Err(start_up_error(error));
-        }
-        let command = match &self.command_prefix {
-            Some(prefix) if !prefix.is_empty() => format!("{prefix}\n{command}"),
-            _ => command,
-        };
-
-        let mut accumulator = OutputAccumulator::new(TEMP_FILE_PREFIX);
-        let mut last_update: Option<Instant> = None;
         context.report_progress(ToolOutput {
             content: String::new(),
             images: Vec::new(),
             details: None,
         });
-        let mut on_data = |chunk: &[u8]| {
-            accumulator.append(chunk);
+        let cancellation = context.cancellation_token();
+        if cancellation.is_cancelled() {
+            return Err(ToolError::Direct(ExecError::Aborted.to_string()));
+        }
+        let run = self.shell.launch(&context.working_dir, &command, timeout);
+        let mut run = run.map_err(ToolError::Direct)?;
+
+        let mut last_update: Option<Instant> = None;
+        let mut on_output = |output: &mut OutputAccumulator, _: &[u8]| {
             let now = Instant::now();
             let due = last_update.is_none_or(|last| now.duration_since(last) >= UPDATE_THROTTLE);
             if due {
                 last_update = Some(now);
-                let snapshot = accumulator.snapshot(true);
-                let (_, details) = format_output(&snapshot, accumulator.last_line_bytes(), "");
+                let snapshot = output.snapshot(true);
+                let (_, details) = format_output(&snapshot, output.last_line_bytes(), "");
                 context.report_progress(ToolOutput {
                     content: snapshot.content,
                     images: Vec::new(),
@@ -104,17 +94,17 @@ impl Tool for BashTool {
                 });
             }
         };
-        let result = driver::exec(
-            &shell,
-            &command,
-            &context.working_dir,
-            timeout,
-            Some(context.cancellation_token()),
-            &mut on_data,
-        )
-        .await;
-        drop(on_data);
+        let jobs = &self.shell.jobs;
+        let result = tokio::select! {
+            biased;
+            result = run.wait(Some(cancellation), &mut on_output) => result,
+            wording = jobs.called_away() => {
+                let job = jobs.adopt(run, label_of(&command));
+                return Ok((wording.moved)(&job));
+            }
+        };
 
+        let mut accumulator = run.output;
         accumulator.finish();
         accumulator.close_temp_file();
         let snapshot = accumulator.snapshot(true);
@@ -160,22 +150,8 @@ impl Tool for BashTool {
                 }
                 Err(ToolError::Direct(append_status(&text, &status)))
             }
-            Err(error) => Err(start_up_error(error)),
+            Err(error) => Err(ToolError::Direct(error.to_string())),
         }
-    }
-}
-
-/// 命令没跑起来时的报错，同 Pi 的文本。
-fn start_up_error(error: ExecError) -> ToolError {
-    match error {
-        ExecError::WorkingDirectory(cwd) => ToolError::Direct(format!(
-            "Working directory does not exist: {}\nCannot execute bash commands.",
-            cwd.display()
-        )),
-        ExecError::InvalidTimeout(message) => ToolError::Direct(message.into()),
-        ExecError::Io(error) => ToolError::Direct(error.to_string()),
-        ExecError::Aborted => ToolError::Direct("Command aborted".into()),
-        ExecError::TimedOut { .. } => ToolError::Direct("Command timed out".into()),
     }
 }
 

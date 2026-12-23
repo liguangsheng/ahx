@@ -346,7 +346,7 @@ impl App {
             self.main.transcript.status("Already at this point");
             return Ok(());
         }
-        let running = self.running_subagents();
+        let running = self.running();
         let saved = self.log.branch(leaf, &self.plugin_tools().await)?;
         // 换不回当时的模型就用现在的。
         let _ = self.restore_model(saved.model).await;
@@ -360,7 +360,7 @@ impl App {
         if let Some(text) = text.filter(|_| self.main.editor.is_empty()) {
             self.main.editor.set_text(&text);
         }
-        let stopped = self.stopped_subagents(running);
+        let stopped = self.stopped_since(running);
         self.main
             .transcript
             .status(format!("Navigated to selected point{stopped}"));

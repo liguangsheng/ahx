@@ -12,6 +12,7 @@ ahx-anthropic.workspace = true
 ahx-google.workspace = true
 ahx-agent.workspace = true
 ahx-ask.workspace = true
+ahx-background.workspace = true
 ahx-crew.workspace = true
 ahx-question.workspace = true
 ahx-todo.workspace = true
@@ -29,3 +30,6 @@ tempfile.workspace = true
 time = { version = "0.3.55", features = ["formatting", "local-offset"] }
 tokio.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
