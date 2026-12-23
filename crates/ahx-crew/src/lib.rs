@@ -206,7 +206,7 @@ struct Shared {
     /// 找回一个以前派出的，同时只有一处在找。
     recalling: tokio::sync::Mutex<()>,
     /// 送出去的报告，派活的一方读到之前留着。
-    reported: Mutex<Vec<(Arc<Report>, Receipt)>>,
+    reported: Mutex<Vec<Unread>>,
     /// 等界面取走，计入合计。
     replies: Mutex<Vec<Reply>>,
 }
@@ -227,6 +227,13 @@ struct Member {
     closing: bool,
     /// 没有人在等时，报告写成什么通知。
     notice: Option<Notice>,
+}
+
+struct Unread {
+    report: Arc<Report>,
+    receipt: Receipt,
+    /// 见 [`State::expected`]。
+    expected: bool,
 }
 
 /// 用户直接对它说的一句话。
@@ -319,7 +326,7 @@ impl Crew {
     /// 已经送出、派活的一方还没读到的报告。
     pub fn reported(&self) -> Vec<Arc<Report>> {
         let unread = self.unread();
-        unread.iter().map(|(report, _)| report.clone()).collect()
+        unread.iter().map(|unread| unread.report.clone()).collect()
     }
 
     /// 用户直接对它说了、它还没读到的话。
@@ -371,13 +378,17 @@ impl Crew {
         members.iter_mut().for_each(|member| member.stop(by));
     }
 
-    /// 换了分支或会话：不在 `ids` 里的都停下，报告也不要了；`notices` 这一类通知里还没送到的收回。
+    /// 换了分支或会话：不在 `ids` 里的都停下，报告也不要了；还没送到的报告收回。
     /// 返回还在后台跑的，它们的报告以后会送来；`ids` 里别的那些该不该补，由派活的一方看历史决定。
-    pub fn keep(&self, ids: &HashSet<String>, notices: &str) -> HashSet<String> {
+    pub fn keep(&self, ids: &HashSet<String>) -> HashSet<String> {
         // 交报告时也要拿这把锁：每一份要么在这里收回，要么以后才送来。
         let mut members = self.members();
         if let Some(parent) = self.0.parent.get() {
-            parent.withdraw(notices);
+            self.unread().retain(|unread| {
+                // 用户直接让它接着做的，派活的一方的历史里没有痕迹，收回就补不上了。
+                let stays = !unread.expected && ids.contains(&unread.report.id);
+                stays || !parent.retract(&unread.receipt)
+            });
         }
         members
             .iter_mut()
@@ -416,6 +427,7 @@ impl Crew {
         let state = watch::Sender::new(State {
             progress,
             report: None,
+            expected: matches!(words, Words::Parent(_)),
         });
         let cancel = CancellationToken::new();
         let (go, turn) = oneshot::channel();
@@ -473,7 +485,10 @@ impl Crew {
         let member = members
             .find(|member| member.id == id && !member.closing && member.stopped_by.is_none())?;
         match words {
-            Words::Parent(text) => drop(member.queue.steer(text)),
+            Words::Parent(text) => {
+                member.queue.steer(text);
+                member.state.send_modify(|state| state.expected = true);
+            }
             Words::User { text, message } => member.told.push(Told {
                 text: text.clone(),
                 receipt: member.queue.steer_as(message.clone()),
@@ -492,22 +507,27 @@ impl Crew {
         self.0.members.lock().expect("crew poisoned")
     }
 
-    /// 报告写成通知送给派活的一方。用户自己停掉的，他已经知道了，不必马上为它起一轮。
-    fn deliver(&self, report: &Arc<Report>, notice: Notice) {
+    /// 报告写成通知送给派活的一方。没有在等的，和用户自己停掉的，不必马上为它起一轮。
+    fn deliver(&self, report: &Arc<Report>, notice: Notice, expected: bool) {
         let Some(parent) = self.0.parent.get() else {
             return;
         };
-        let receipt = match report.ending {
-            Ending::Stopped(Stopper::User) => parent.leave(notice(report)),
-            _ => parent.post(notice(report)),
+        let receipt = if expected && report.ending != Ending::Stopped(Stopper::User) {
+            parent.post(notice(report))
+        } else {
+            parent.leave(notice(report))
         };
-        self.unread().push((report.clone(), receipt));
+        self.unread().push(Unread {
+            report: report.clone(),
+            receipt,
+            expected,
+        });
     }
 
     /// 读到了的顺手去掉。
-    fn unread(&self) -> MutexGuard<'_, Vec<(Arc<Report>, Receipt)>> {
+    fn unread(&self) -> MutexGuard<'_, Vec<Unread>> {
         let mut reported = self.0.reported.lock().expect("crew poisoned");
-        reported.retain(|(_, receipt)| receipt.waiting());
+        reported.retain(|unread| unread.receipt.waiting());
         reported
     }
 }

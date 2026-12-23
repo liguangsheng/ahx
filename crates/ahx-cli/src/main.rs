@@ -671,6 +671,7 @@ async fn run_loop(
                 dirty |= app.poll_background().await;
                 dirty |= app.reap_task().await;
                 dirty |= app.start_next_initial_prompt();
+                dirty |= app.settle_notices().await;
                 if dirty || was_animating || app.animating() {
                     session.draw(|frame| {
                         ui::draw(frame, app);

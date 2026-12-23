@@ -125,7 +125,7 @@ impl Plugin for AgentPlugin {
             .filter_map(details)
             .filter_map(Launched::read);
         let ids = launched.map(|launched| launched.id).collect();
-        let running = self.0.crew.keep(&ids, TOOL_NAME);
+        let running = self.0.crew.keep(&ids);
 
         // 只看还在上下文里的：更早的报告早就送到了，还在跑的压缩后又提醒过。
         let mut unsettled: Vec<Launched> = Vec::new();

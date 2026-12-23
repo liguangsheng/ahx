@@ -34,6 +34,21 @@ impl App {
         count
     }
 
+    /// 主会话空闲时，把不急着送的结果先记进会话：马上看得到，退出也不会丢，模型下次请求时读到。
+    pub(crate) async fn settle_notices(&mut self) -> bool {
+        // 选着会话或分支时先不动：对话马上可能换掉。
+        let idle = !self.main.busy && self.turn_task.is_none() && self.main.dialog.is_none();
+        if !idle || !self.agent_queue.has_only_left() {
+            return false;
+        }
+        let mut events = Vec::new();
+        let mut agent = self.agent.lock().await;
+        agent.settle_notices(|event| events.push(event));
+        drop(agent);
+        events.into_iter().for_each(|event| self.apply_event(event));
+        true
+    }
+
     /// 空闲时为排队的消息，或者后台送来的结果起一轮。
     pub(crate) fn start_queued_turn(&mut self) -> bool {
         // 选着会话或分支时先不动：对话马上可能换掉。

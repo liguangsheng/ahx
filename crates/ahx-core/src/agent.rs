@@ -158,6 +158,14 @@ impl Agent {
         });
     }
 
+    /// 空闲时把 [`leave`](AgentQueue::leave) 留下的通知先记进会话，不请求模型，下一次请求自然带上。
+    /// 前面还有值得起一轮的在排队时不动，免得次序颠倒。
+    pub fn settle_notices(&mut self, mut emit: impl FnMut(AgentEvent)) {
+        for notice in self.queue.take_left() {
+            self.append_message(Message::Custom(notice), &mut emit);
+        }
+    }
+
     /// 请求模型之前先送到后台的事的结果，再让插件插话；都写入日志，随这次请求发出。
     fn append_custom_messages(&mut self, round: usize, emit: &mut impl FnMut(AgentEvent)) {
         for notice in self.queue.take_notices() {

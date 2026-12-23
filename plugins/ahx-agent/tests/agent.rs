@@ -187,9 +187,6 @@ async fn starts_in_the_background_and_says_what_to_expect() {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
     assert_eq!(rig.crew.reported()[0].ending, Ending::Completed);
-    // 收回时按这个来源找。
-    rig.parent.withdraw("agent");
-    assert!(rig.crew.reported().is_empty());
 }
 
 #[tokio::test]

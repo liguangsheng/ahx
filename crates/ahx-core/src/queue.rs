@@ -77,6 +77,11 @@ impl QueueState {
             follow_up: self.follow_up.iter().cloned().collect(),
         }
     }
+
+    fn take_notices(&mut self) -> Vec<CustomMessage> {
+        let notices = self.notices.drain(..);
+        notices.map(|notice| notice.item.message).collect()
+    }
 }
 
 impl<T> Posted<T> {
@@ -141,7 +146,8 @@ impl AgentQueue {
         self.notify(notice, true)
     }
 
-    /// 留一条不急的：随下一次请求送达，不为它起一轮，也不为它多请求一次。
+    /// 留一条不急的：随下一次请求送达，不为它起一轮，也不为它多请求一次。空闲时宿主可以用
+    /// [`settle_notices`](crate::Agent::settle_notices) 先把它记进会话。
     pub fn leave(&self, notice: CustomMessage) -> Receipt {
         self.notify(notice, false)
     }
@@ -159,17 +165,20 @@ impl AgentQueue {
         state.notices.iter().any(|notice| notice.item.wakes)
     }
 
-    /// 收回还没送到的某一类通知，例如换了分支，没有人要它们了。
-    pub fn withdraw(&self, custom_type: &str) {
-        let mut state = self.state.lock().expect("agent queue poisoned");
-        state
-            .notices
-            .retain(|notice| notice.item.message.custom_type != custom_type);
+    /// 排着的都是 [`leave`](Self::leave) 留下的。
+    pub fn has_only_left(&self) -> bool {
+        let state = self.state.lock().expect("agent queue poisoned");
+        !state.notices.is_empty() && state.notices.iter().all(|notice| !notice.item.wakes)
     }
 
-    /// 收回还没读到的一句插话；已经读到时返回 false。
+    /// 收回还没读到的一句插话，或者还没送到的一条通知；已经晚了时返回 false。
     pub fn retract(&self, receipt: &Receipt) -> bool {
         let mut state = self.state.lock().expect("agent queue poisoned");
+        let mut notices = state.notices.iter();
+        if let Some(at) = notices.position(|notice| notice.holds(receipt)) {
+            state.notices.remove(at);
+            return true;
+        }
         let mut steering = state.steering.iter();
         let Some(at) = steering.position(|said| said.holds(receipt)) else {
             return false;
@@ -181,8 +190,16 @@ impl AgentQueue {
 
     pub(crate) fn take_notices(&self) -> Vec<CustomMessage> {
         let mut state = self.state.lock().expect("agent queue poisoned");
-        let notices = state.notices.drain(..);
-        notices.map(|notice| notice.item.message).collect()
+        state.take_notices()
+    }
+
+    /// 排着的都是 [`leave`](Self::leave) 留下的时全部取走，否则不动。
+    pub(crate) fn take_left(&self) -> Vec<CustomMessage> {
+        let mut state = self.state.lock().expect("agent queue poisoned");
+        if state.notices.iter().any(|notice| notice.item.wakes) {
+            return Vec::new();
+        }
+        state.take_notices()
     }
 
     /// 等到用户插话；已经有插话在排队时马上返回。
@@ -289,7 +306,7 @@ mod tests {
         assert!(queue.has_notices() && !queue.has_items());
 
         let other = post("other");
-        queue.withdraw("job");
+        assert!(queue.retract(&job) && !queue.retract(&job));
         assert!(!job.waiting() && other.waiting());
         assert_eq!(queue.take_notices().len(), 1);
         assert!(!other.waiting());

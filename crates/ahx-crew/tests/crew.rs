@@ -472,7 +472,7 @@ async fn leaving_the_branch_stops_what_was_started_on_it() {
     assert!(rig.parent.queue_handle().has_notices());
 
     let ids = HashSet::from([id.clone(), ended_id]);
-    let running = rig.crew.keep(&ids, "agent");
+    let running = rig.crew.keep(&ids);
     assert_eq!(running, HashSet::from([id.clone()]));
     assert!(!rig.parent.queue_handle().has_notices());
     let stopping: Vec<_> = rig.crew.list().iter().map(|m| m.stopping).collect();
@@ -657,11 +657,61 @@ async fn the_user_can_continue_a_finished_one() {
     rig.settled(0).await;
     let reported = rig.crew.reported();
     assert_eq!(reported[0].told, ["and b?"]);
-    assert_eq!(
-        rig.delivered().await,
-        ["Do a: Completed heard [direct] and b?"]
-    );
+    // 派活的一方没有在等：不为它起一轮，空闲时记进会话就算送到了。
+    assert!(!rig.parent.queue_handle().has_notices());
+    let mut recorded = Vec::new();
+    rig.parent.settle_notices(|event| {
+        if let AgentEvent::MessageAdded {
+            message: Message::Custom(message),
+        } = event
+        {
+            recorded.push(message.content);
+        }
+    });
+    assert_eq!(recorded, ["Do a: Completed heard [direct] and b?"]);
     assert!(rig.crew.reported().is_empty());
+}
+
+/// 用户让它接着做，派活的一方后来也对它说了话：有人在等了，照常起一轮。
+#[tokio::test]
+async fn a_report_the_parent_waits_for_still_wakes_it() {
+    let rig = rig();
+    let ticket = rig.start("a");
+    let id = ticket.id().to_owned();
+    ticket.report().await;
+    // 占满位置，它先排着。
+    let holding: Vec<_> = (0..8).map(|_| rig.start("hold")).collect();
+    let sent = rig.crew.send(&id, from_user("and b?")).await;
+    let Ok(Sent::Resumed(again)) = sent else {
+        panic!("应当接着跑");
+    };
+    again.deliver(notice);
+    let heard = rig.crew.send(&id, "and c?").await.unwrap();
+    assert!(matches!(heard, Sent::Heard(_)));
+    rig.gate.add_permits(holding.len());
+    rig.settled(0).await;
+    assert!(rig.parent.queue_handle().has_notices());
+}
+
+/// 用户直接让它接着做的，派活的一方的历史里没有痕迹，换分支时留着报告；派出它的那次不在这条
+/// 分支上时才不要。
+#[tokio::test]
+async fn a_follow_up_survives_a_change_of_branch() {
+    let rig = rig();
+    let ticket = rig.start("a");
+    let id = ticket.id().to_owned();
+    ticket.report().await;
+    let sent = rig.crew.send(&id, from_user("and b?")).await;
+    let Ok(Sent::Resumed(again)) = sent else {
+        panic!("应当接着跑");
+    };
+    again.deliver(notice);
+    rig.settled(0).await;
+    let queue = rig.parent.queue_handle();
+    rig.crew.keep(&HashSet::from([id]));
+    assert!(queue.has_only_left() && rig.crew.reported().len() == 1);
+    rig.crew.keep(&HashSet::new());
+    assert!(!queue.has_only_left() && rig.crew.reported().is_empty());
 }
 
 /// 还没轮到它时先说的话，排在任务后面。

@@ -150,7 +150,8 @@ impl Crew {
             ..member.state.borrow().progress.report(ending, text)
         });
         if let Some(notice) = member.notice {
-            self.deliver(&report, notice);
+            let expected = member.state.borrow().expected;
+            self.deliver(&report, notice, expected);
         }
         member
             .state

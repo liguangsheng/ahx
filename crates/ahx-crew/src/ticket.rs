@@ -8,6 +8,8 @@ use tokio::sync::watch;
 pub(crate) struct State {
     pub(crate) progress: Progress,
     pub(crate) report: Option<Arc<Report>>,
+    /// 派活的一方在等这份报告。只有用户直接对它说过话、让已经结束的它接着做时，没有人在等。
+    pub(crate) expected: bool,
 }
 
 /// 派出去的一个子代理：自己等它的报告，或者交代报告直接送给派活的一方。
@@ -66,8 +68,9 @@ impl Ticket {
         match members.iter_mut().find(|member| member.id == self.id) {
             Some(member) => member.deliver(Some(notice)),
             None => {
-                if let Some(report) = &self.state.borrow().report {
-                    self.crew.deliver(report, notice);
+                let state = self.state.borrow();
+                if let Some(report) = &state.report {
+                    self.crew.deliver(report, notice, state.expected);
                 }
             }
         }

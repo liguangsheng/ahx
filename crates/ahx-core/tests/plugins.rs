@@ -472,6 +472,36 @@ async fn a_notice_left_for_later_waits_for_the_next_request() {
     assert_eq!((result.response.as_str(), result.rounds), ("bye", 1));
 }
 
+/// 空闲时先记进会话：不请求模型，下一次请求里和直接送达时一样。
+#[tokio::test]
+async fn a_notice_left_while_idle_can_be_recorded_at_once() {
+    let mut rig = rig(true);
+    let queue = rig.agent.queue_handle();
+    let left = queue.leave(notice("LEFT"));
+    assert!(queue.has_only_left() && !queue.has_notices());
+    let mut added = 0;
+    rig.agent.settle_notices(|event| {
+        added += usize::from(matches!(event, AgentEvent::MessageAdded { .. }));
+    });
+    assert_eq!(added, 1);
+    assert!(!left.waiting() && !queue.has_only_left());
+    assert!(rig.requests().is_empty());
+
+    // 前面还有要起一轮的在排队时不动，次序不能颠倒。
+    let posted = queue.post(notice("POSTED"));
+    queue.leave(notice("LATER"));
+    assert!(!queue.has_only_left());
+    rig.agent.settle_notices(|_| {});
+    assert!(posted.waiting());
+
+    rig.then(say("ok"));
+    rig.turn("go").await;
+    assert_eq!(
+        rig.requests(),
+        [["user:LEFT", "user:POSTED", "user:LATER", "user:go"]]
+    );
+}
+
 #[tokio::test]
 async fn an_attributed_interjection_is_read_like_any_other() {
     let mut rig = rig(true);

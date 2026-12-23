@@ -537,6 +537,48 @@ async fn a_finished_one_opens_from_the_conversation() {
     assert!(!screen.contains("steps"));
 }
 
+/// 追问做完的那个：报告直接记进主会话，看得到，也写进了文件，但不为它起一轮。
+#[tokio::test]
+async fn a_follow_up_is_recorded_without_starting_a_turn() {
+    let mut rig = rig().await;
+    let id = rig.launch("Map it", "quick").await;
+    rig.until("做完", |app| app.running_subagents() == 0).await;
+    // 主会话在等的第一份，照常为它起一轮。
+    assert!(!rig.app.settle_notices().await);
+    assert!(rig.app.start_queued_turn());
+    while rig.app.main.busy {
+        rig.app.drain_events();
+        rig.app.reap_task().await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+
+    rig.app.enter(&id);
+    submit(&mut rig.app, "and then?").await;
+    let before = outline_of(&rig.app.main).len();
+    rig.until("又答完", |app| {
+        inside(app).last().unwrap() == "turn: Done" && !app.here().busy && inside(app).len() > 3
+    })
+    .await;
+    assert!(!rig.app.start_queued_turn());
+    assert!(rig.app.settle_notices().await);
+    let main = outline_of(&rig.app.main);
+    assert_eq!(main.len(), before + 1);
+    let report = main.last().unwrap();
+    assert!(report.starts_with("agent Done: [subagent "), "{report}");
+    assert!(
+        report.contains("\n> and then?\n\nre: and then?"),
+        "{report}"
+    );
+    assert!(!rig.app.main.busy);
+    let saved = std::fs::read_to_string(rig.app.log.path().unwrap()).unwrap();
+    assert!(saved.lines().last().unwrap().contains("> and then?"));
+
+    // 已经送到了，出来之后名单里不再留着。
+    press(&mut rig.app, KeyCode::Esc).await;
+    rig.app.poll_subagents().await;
+    assert!(rig.app.roster.is_empty());
+}
+
 /// 在里面时，主会话的命令和按键不起作用，也不会误当成对它说的话。
 #[tokio::test]
 async fn main_session_commands_do_not_work_inside() {
