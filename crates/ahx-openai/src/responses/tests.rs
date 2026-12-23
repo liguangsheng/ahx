@@ -255,7 +255,10 @@ async fn pi_node_request_history_and_scripted_stream_fixture_match() {
     assert_eq!(captured.headers["authorization"], "Bearer fixture-key");
     assert_eq!(captured.headers["accept"], "application/json");
     assert_eq!(captured.headers["x-client-request-id"], "fixture-session");
-    assert_eq!(captured.body, fixture["request"]);
+    // Pi 默认不写 `strict`，这里有意不同。
+    let mut expected = fixture["request"].clone();
+    expected["tools"][0]["strict"] = json!(false);
+    assert_eq!(captured.body, expected);
     assert_eq!(response.api.as_deref(), Some("openai-responses"));
     assert_eq!(response.provider.as_deref(), Some("openai"));
     assert_eq!(response.model.as_deref(), Some("gpt-fixture"));

@@ -215,8 +215,9 @@ pub(super) fn body(
                 .tools
                 .iter()
                 .map(|tool| {
+                    // 不写 `strict` 时服务端按严格模式处理，模型会把可选的参数也都填上。
                     json!({
-                        "type":"function", "name":tool.name,
+                        "type":"function", "name":tool.name, "strict":false,
                         "description":tool.description, "parameters":tool.parameters
                     })
                 })

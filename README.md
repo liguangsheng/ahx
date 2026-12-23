@@ -159,6 +159,8 @@ provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示
 
 兼容端点可以在 provider 或单个 model 上覆盖 `baseUrl`。
 
+`openai-responses` 声明工具时写明 `strict: false`。不写的话服务端按严格模式处理，GPT 会把可选的参数也都填上，例如 `read` 每次都带行数上限。Pi 默认不写，这里有意不同。
+
 请求 Header 使用 `headers` 对象配置，键和值都必须是字符串。可写在顶层、provider 或 model 上；逐项合并，同名项按 model > provider > 顶层覆盖，名称不区分大小写。发送给上游前，合并后的值会覆盖协议自动生成的同名 Header，包括 `Authorization`、`x-api-key`、`x-goog-api-key`、`Content-Type` 和 `anthropic-version` 等。例如：
 
 ```json
