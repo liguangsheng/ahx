@@ -541,7 +541,7 @@ async fn later_messages_survive_compaction_too() {
     assert!(said.iter().any(|(_, text)| text.contains("<summary>")));
     assert_eq!(
         said.last().unwrap().1,
-        "Your task, word for word:\n\nlook\n\nA later message about it, word for word:\n\nThe user wrote this to you directly:\n\nbe quick\n\nA later message about it, word for word:\n\nkeep every tab"
+        "Your task, word for word:\n\nlook\n\nWhat the user wrote to you directly, word for word:\n\nbe quick\n\nA later message about it, word for word:\n\nkeep every tab"
     );
 }
 
@@ -682,11 +682,9 @@ async fn the_user_can_watch_one_and_speak_to_it() {
     assert_eq!(subagents.waiting(&id), ["mind the tabs"]);
     gate.open();
     all_done(&host).await;
-    let request = said(rig.delegated().last().unwrap());
-    assert_eq!(
-        request.last().unwrap().1,
-        "The user wrote this to you directly:\n\nmind the tabs"
-    );
+    let (_, read) = said(rig.delegated().last().unwrap()).pop().unwrap();
+    assert!(read.starts_with("The user wrote this to you directly."));
+    assert!(read.ends_with("\n\nmind the tabs"), "{read}");
     assert_eq!(subagents.reported()[0].told, ["mind the tabs"]);
 
     // 说过的话，加上最后那条结局。任务可能还没写进记录，也可能已经写进去了。

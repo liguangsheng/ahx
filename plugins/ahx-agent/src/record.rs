@@ -1,12 +1,13 @@
-//! 在对话流里的记录。每个子代理占一行，做完了也一直显示；展开后有任务和报告，末行点了进到里面。
+//! 在对话流里的记录。每个子代理占一行，做完了也一直显示；展开后有任务和报告，点 `… 12 steps`
+//! 进到里面。
 //!
 //! ```text
 //! Agent explore  Map the entry point                           1m 20s
 //!   12 tools · 45k tokens
+//!   … 12 steps
 //!   Find where the program starts.
 //!
 //!   It starts in src/main.rs.
-//!   … 12 steps
 //! ```
 //!
 //! 在后台跑的有两行：派出时一行，报告送到时再有一行。对它说话也占一行，写作 `Message`。
@@ -54,13 +55,13 @@ fn record(call: &Call<'_>, name: &str, role: &str, label: &str, said: &str) -> R
     if call.expanded {
         // 展开后标题里没有这一段，在下面写全。
         rows.extend(outcome(call).map(|part| Row::wrapped(Lead::None, [part])));
+        rows.extend(inside(call));
         rows.extend(lines(said, Role::Dim));
         let report = report(call);
         if !said.is_empty() && !report.is_empty() {
             rows.extend(lines("\n", Role::Dim));
         }
         rows.extend(lines(report, Role::Output));
-        rows.extend(inside(call));
     }
     Record {
         result: outcome(call),
@@ -79,8 +80,8 @@ pub(crate) fn stop(call: &Call<'_>) -> Option<Record> {
     ];
     let mut rows = vec![Row::clipped(Lead::None, title)];
     if call.expanded {
-        rows.extend(lines(report(call), Role::Output));
         rows.extend(inside(call));
+        rows.extend(lines(report(call), Role::Output));
     }
     Some(Record {
         result: outcome(call),
@@ -88,7 +89,8 @@ pub(crate) fn stop(call: &Call<'_>) -> Option<Record> {
     })
 }
 
-/// 末行，点了进到这个子代理里看它的过程，例如 `… 12 steps`；刚派出时还不知道有几步。
+/// 点了进到这个子代理里看它的过程，例如 `… 12 steps`；刚派出时还不知道有几步。
+/// 写在任务和报告前面：它们常常比一屏还长，写在后面要滚到底才点得到。
 fn inside(call: &Call<'_>) -> Option<Row> {
     let details = details(call);
     // 等到一半出错的只有文字，编号写在开头：`[subagent 3fa9c1d2 "…" failed · …]`。

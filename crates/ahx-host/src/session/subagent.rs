@@ -8,7 +8,7 @@ use super::{
 };
 use ahx_agent::said_by_user;
 use ahx_core::{Entry, EntryPayload, Message};
-use ahx_crew::{Ending, Stopper};
+use ahx_crew::{Ending, Spoken, Stopper};
 use anyhow::Context;
 use serde_json::Value;
 use std::{
@@ -43,8 +43,7 @@ pub(crate) struct Past {
     outcome: Option<String>,
     /// 出错的原因。
     error: Option<String>,
-    /// 最后说的话。
-    pub(crate) text: String,
+    spoken: Spoken,
     pub(crate) tools: usize,
     pub(crate) tokens: u64,
     pub(crate) took: Duration,
@@ -116,7 +115,7 @@ impl SessionLog {
             header: Directory::read(self)?.header,
             outcome: None,
             error: None,
-            text: String::new(),
+            spoken: Spoken::default(),
             tools: 0,
             tokens: 0,
             took: Duration::ZERO,
@@ -131,10 +130,15 @@ impl Past {
     /// 又有人对它说话：上一次已经结束的，从头算起。
     fn resume(&mut self) {
         if self.outcome.take().is_some() {
-            self.text.clear();
+            self.spoken = Spoken::default();
             self.tools = 0;
             self.told.clear();
         }
+    }
+
+    /// 写进报告的话。
+    pub(crate) fn text(&self) -> String {
+        self.spoken.text(self.ending() == Ending::Completed)
     }
 
     pub(crate) fn ending(&self) -> Ending {
@@ -162,10 +166,7 @@ impl Past {
             EntryPayload::Message(Message::Assistant(reply)) => {
                 self.tools += reply.tool_calls().count();
                 self.tokens = self.tokens.max(reply.usage.total_tokens);
-                let text = reply.text();
-                if !text.trim().is_empty() {
-                    self.text = text;
-                }
+                self.spoken.add(&reply);
                 self.error = reply.error_message;
             }
             EntryPayload::TurnStatus {

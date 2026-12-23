@@ -7,7 +7,8 @@ use ahx_core::{
     async_trait,
 };
 use ahx_crew::{
-    Crew, Ending, Hired, Order, Recruiter, Report, Sent, Step, Stopper, Ticket, Tools, Words,
+    Crew, Ending, Hired, Order, Recruiter, Report, Sent, Spoken, Step, Stopper, Ticket, Tools,
+    Words,
 };
 use serde_json::{Value, json};
 use std::{
@@ -517,7 +518,9 @@ async fn a_running_one_hears_what_it_is_told() {
     let sent = rig.crew.send(ticket.id(), "look left").await.unwrap();
     assert!(matches!(&sent, Sent::Heard(progress) if progress.label == "Do tool"));
     rig.gate.add_permits(1);
-    assert_eq!(heard_in(sent, ticket).await, "heard look left");
+    // 话送到时它正说到最后：那段也在报告里，不会只剩后来的回答。
+    let expected = "did tool\n\n---\n\nheard look left";
+    assert_eq!(heard_in(sent, ticket).await, expected);
     // 只算一次运行。
     assert_eq!(*rig.office.closed.lock().unwrap(), ["Completed"]);
 }
@@ -558,6 +561,32 @@ async fn it_never_runs_twice_at_once() {
     assert_eq!(stopped.ending, Ending::Stopped(Stopper::User));
 }
 
+/// 交完报告又被追问，查到一半停下了：报告和最后说的都在。
+#[test]
+fn a_report_already_given_survives_what_follows() {
+    let reply = |text: &str, stop_reason| AssistantMessage {
+        api: None,
+        provider: None,
+        model: None,
+        content: vec![ContentBlock::Text {
+            text: text.into(),
+            text_signature: None,
+        }],
+        usage: Usage::default(),
+        stop_reason,
+        error_message: None,
+    };
+    let mut spoken = Spoken::default();
+    spoken.add(&reply("looking", StopReason::ToolUse));
+    assert_eq!((&*spoken.text(true), &*spoken.text(false)), ("", "looking"));
+    spoken.add(&reply("the report", StopReason::Stop));
+    assert_eq!(spoken.text(false), "the report");
+    spoken.add(&reply("one more look", StopReason::ToolUse));
+    spoken.add(&reply(" ", StopReason::Aborted));
+    assert_eq!(spoken.text(true), "the report");
+    assert_eq!(spoken.text(false), "the report\n\n---\n\none more look");
+}
+
 /// 话送到时它可能刚好做完：不论早一点晚一点，都有一份报告回应它。
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn words_sent_at_the_last_moment_are_not_lost() {
@@ -573,7 +602,8 @@ async fn words_sent_at_the_last_moment_are_not_lost() {
         }
         let sent = rig.crew.send(&id, "wait").await.unwrap();
         resumed += usize::from(matches!(sent, Sent::Resumed(_)));
-        assert_eq!(heard_in(sent, ticket).await, "heard wait", "round {round}");
+        let text = heard_in(sent, ticket).await;
+        assert!(text.ends_with("heard wait"), "round {round}: {text}");
     }
     assert!((1..400).contains(&resumed), "两种情况都要碰到：{resumed}");
 }
@@ -596,7 +626,7 @@ async fn the_user_can_speak_to_a_running_one() {
     send("look left").await;
     rig.gate.add_permits(1);
     let report = ticket.report().await;
-    assert_eq!(report.text, "heard [direct] look left");
+    assert_eq!(report.text, "did tool\n\n---\n\nheard [direct] look left");
     assert_eq!(report.told, ["look left"]);
     assert!(rig.crew.waiting(&id).is_empty());
     assert_eq!(

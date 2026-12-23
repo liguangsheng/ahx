@@ -6,13 +6,17 @@ use serde_json::json;
 
 const DIRECT: &str = "user";
 
+/// 写在用户的话前面。不说清楚的话，做到一半被问了一句，模型常常答完就结束，报告没有交；
+/// 或者一直做到最后才回答。
+const INTRODUCTION: &str = "The user wrote this to you directly. Reply to them first. Unless you have already given your report, this does not end your task: in the same reply, go on with more tool calls, or with the full report if you are done.";
+
 /// 写成给子代理看的样子，原话记在 `details.text` 里。
 pub fn from_user(text: &str) -> Words {
     Words::User {
         text: text.into(),
         message: CustomMessage {
             custom_type: DIRECT.into(),
-            content: format!("The user wrote this to you directly:\n\n{text}"),
+            content: format!("{INTRODUCTION}\n\n{text}"),
             display: true,
             details: Some(json!({ "text": text })),
         },

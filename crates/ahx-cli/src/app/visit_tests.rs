@@ -501,7 +501,7 @@ async fn questions_wait_until_you_are_back() {
     assert!(!asked.is_finished());
 }
 
-/// 已经结束、不在名单里的：在对话流里点开那一行，再点末尾的 `… 1 step`。
+/// 已经结束、不在名单里的：在对话流里点开那一行，再点下面的 `… 1 step`。
 #[tokio::test]
 async fn a_finished_one_opens_from_the_conversation() {
     let mut rig = rig().await;

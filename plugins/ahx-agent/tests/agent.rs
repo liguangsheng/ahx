@@ -636,9 +636,9 @@ fn record_shows_what_it_does_and_how_it_went() {
     let mut launched = details("background");
     (launched["tools"], launched["tokens"]) = (0.into(), 0.into());
     let record = shown("agent", input.clone(), text, launched, true);
-    let expected = ["in background", "Map", "the crate", "… steps"];
+    let expected = ["in background", "… steps", "Map", "the crate"];
     assert_eq!(rows(&record)[1..], expected);
-    let inside = |record: &Record| record.rows.last().unwrap().subagent.clone();
+    let inside = |record: &Record| record.rows.iter().find_map(|row| row.subagent.clone());
     assert_eq!(inside(&record).as_deref(), Some("a1"));
 
     // 晚到的报告没有参数，展开是报告原文，不含写给模型看的开头。
@@ -651,10 +651,10 @@ fn record_shows_what_it_does_and_how_it_went() {
         rows(&record)[1..],
         [
             "12 tools · 45k tokens",
+            "… 12 steps",
             "One entry point.",
             "",
-            "Done.",
-            "… 12 steps"
+            "Done."
         ]
     );
     assert_eq!(inside(&record).as_deref(), Some("a1"));
@@ -712,8 +712,8 @@ fn record_shows_what_it_does_and_how_it_went() {
         [
             "Messageexplore  Map it",
             "opus · in background · 12 tools · 45k tokens",
-            "And the tests?",
-            "… 12 steps"
+            "… 12 steps",
+            "And the tests?"
         ]
     );
 }
@@ -724,10 +724,11 @@ fn words_from_the_user_are_marked_and_can_be_told_apart() {
         panic!("应当是用户说的");
     };
     assert_eq!(text, "look left\n\nthen right");
-    assert_eq!(
-        message.content,
-        "The user wrote this to you directly:\n\nlook left\n\nthen right"
-    );
+    // 前面写明是谁说的，以及回答之后还要接着做。
+    let (about, words) = message.content.split_once("\n\n").unwrap();
+    assert_eq!(words, text);
+    assert!(about.starts_with("The user wrote this to you directly."));
+    assert!(about.contains("this does not end your task"));
     assert_eq!(said_by_user(&message), Some(text.as_str()));
     let report = notice(&past("a1", Ending::Completed));
     assert_eq!(said_by_user(&report), None);
@@ -750,5 +751,5 @@ fn a_report_quotes_what_the_user_told_it() {
     // 展开后仍然只有报告原文。
     let details = message.details.unwrap();
     let record = shown("agent", Value::Null, &message.content, details, true);
-    assert_eq!(rows(&record)[1..], ["3 tools", "found it", "… 3 steps"]);
+    assert_eq!(rows(&record)[1..], ["3 tools", "… 3 steps", "found it"]);
 }

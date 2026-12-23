@@ -1,6 +1,6 @@
 //! 一个子代理从排队到交报告。
 
-use crate::{Call, Crew, Ending, Hired, Reply, Report, Stopper, admit, ticket::State};
+use crate::{Call, Crew, Ending, Hired, Reply, Report, Spoken, Stopper, admit, ticket::State};
 use ahx_core::{Agent, AgentEvent, CancellationToken, Message, TurnEndReason};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 use tokio::sync::{oneshot, watch};
@@ -26,7 +26,7 @@ pub(crate) async fn run(crew: Crew, hired: Hired, work: Work) {
     crew.finish(&id, ending, text, hired.transcript);
 }
 
-/// 返回怎么结束的，以及最后说的话。
+/// 返回怎么结束的，以及写进报告的话。
 async fn carry_out(crew: Crew, mut agent: Agent, work: Work) -> (Ending, String) {
     let Work {
         message,
@@ -46,12 +46,12 @@ async fn carry_out(crew: Crew, mut agent: Agent, work: Work) -> (Ending, String)
 
     let started = Instant::now();
     state.send_modify(|state| state.progress.started = Some(started));
-    let mut said = String::new();
+    let mut spoken = Spoken::default();
     let mut observe = |event| {
         if let Ok(recruiter) = crew.recruiter() {
             recruiter.heard(&id, &event);
         }
-        observe(&crew, &state, &mut said, event);
+        observe(&crew, &state, &mut spoken, event);
     };
     let first = match message {
         Some(message) => Some(agent.run_turn(&message, cancel.clone(), &mut observe).await),
@@ -79,15 +79,11 @@ async fn carry_out(crew: Crew, mut agent: Agent, work: Work) -> (Ending, String)
     if let Ok(recruiter) = crew.recruiter() {
         recruiter.closed(&id, &mut agent, &result, &ending, started.elapsed());
     }
-    if ending == Ending::Completed {
-        return (ending, result.response);
-    }
-    // 没做完时最后一条回复常常是空的，取它前面说过的。
-    let last = Some(result.response).filter(|text| !text.trim().is_empty());
-    (ending, last.unwrap_or(said))
+    let text = spoken.text(ending == Ending::Completed);
+    (ending, text)
 }
 
-fn observe(crew: &Crew, state: &watch::Sender<State>, said: &mut String, event: AgentEvent) {
+fn observe(crew: &Crew, state: &watch::Sender<State>, spoken: &mut Spoken, event: AgentEvent) {
     match event {
         AgentEvent::ToolCallStarted {
             name, arguments, ..
@@ -101,10 +97,7 @@ fn observe(crew: &Crew, state: &watch::Sender<State>, said: &mut String, event: 
         AgentEvent::MessageAdded {
             message: Message::Assistant(reply),
         } => {
-            let text = reply.text();
-            if !text.trim().is_empty() {
-                *said = text;
-            }
+            spoken.add(&reply);
             crew.count(Reply {
                 provider: reply.provider,
                 model: reply.model,

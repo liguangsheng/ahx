@@ -4,8 +4,10 @@
 //! 一份交给界面。它用什么模型、工具和提示词由宿主的 [`Recruiter`] 决定，派给谁、怎么措辞由插件决定。
 
 mod run;
+mod spoken;
 mod ticket;
 
+pub use spoken::Spoken;
 pub use ticket::{Step, Ticket};
 
 use ahx_core::{
@@ -142,7 +144,7 @@ pub struct Report {
     pub label: String,
     pub model: Option<String>,
     pub ending: Ending,
-    /// 最后说的话；没说过时为空。
+    /// 要交回去的话，见 [`Spoken`]；没说过时为空。
     pub text: String,
     pub tools: usize,
     pub tokens: u64,

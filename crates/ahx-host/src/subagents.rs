@@ -432,7 +432,7 @@ impl Recruiter for Office {
             label: about("label").unwrap_or_default(),
             model: about("model"),
             ending: past.ending(),
-            text: past.text,
+            text: past.text(),
             tools: past.tools,
             tokens: past.tokens,
             took: past.took,
@@ -447,22 +447,25 @@ struct Briefing(SessionLog);
 
 impl Briefing {
     fn text(&self) -> std::io::Result<String> {
-        let mut told = Vec::new();
-        self.0.each(|entry| match entry.payload {
-            EntryPayload::Message(Message::User(user)) => told.push(user.content),
-            EntryPayload::Message(Message::Custom(message)) if said_by_user(&message).is_some() => {
-                told.push(message.content);
-            }
-            _ => {}
+        let mut told: Vec<String> = Vec::new();
+        self.0.each(|entry| {
+            let (what, said) = match &entry.payload {
+                EntryPayload::Message(Message::User(user)) if told.is_empty() => {
+                    ("Your task", user.content.as_str())
+                }
+                EntryPayload::Message(Message::User(user)) => {
+                    ("A later message about it", user.content.as_str())
+                }
+                // 只带原话，不带当时要它先回答的说明，否则它会把旧问题再答一遍。
+                EntryPayload::Message(Message::Custom(message)) => match said_by_user(message) {
+                    Some(said) => ("What the user wrote to you directly", said),
+                    None => return,
+                },
+                _ => return,
+            };
+            told.push(format!("{what}, word for word:\n\n{said}"));
         })?;
-        let mut told = told.into_iter();
-        let task = told.next().unwrap_or_default();
-        let mut text = format!("Your task, word for word:\n\n{task}");
-        for later in told {
-            text.push_str("\n\nA later message about it, word for word:\n\n");
-            text.push_str(&later);
-        }
-        Ok(text)
+        Ok(told.join("\n\n"))
     }
 }
 
