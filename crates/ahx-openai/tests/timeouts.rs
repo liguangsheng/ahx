@@ -59,6 +59,10 @@ fn send(stream: &mut TcpStream, bytes: &[u8]) {
 }
 
 async fn complete(base_url: String) -> Result<ahx_core::AssistantMessage, ModelError> {
+    ask(base_url, true).await
+}
+
+async fn ask(base_url: String, stream: bool) -> Result<ahx_core::AssistantMessage, ModelError> {
     let model = OpenAiCompatible::new(OpenAiConfig {
         base_url,
         api_key: None,
@@ -71,7 +75,7 @@ async fn complete(base_url: String) -> Result<ahx_core::AssistantMessage, ModelE
         max_tokens: 16_384,
         idle_timeout: IDLE,
         supports_developer_role: None,
-        stream: true,
+        stream,
     })
     .unwrap();
     let messages = [Message::User(UserMessage {
@@ -130,4 +134,46 @@ async fn missing_response_headers_report_an_idle_timeout() {
         error.contains("timed out waiting for response headers after 0.3s (idle timeout)"),
         "{error}"
     );
+}
+
+#[tokio::test]
+async fn a_late_whole_reply_says_which_setting_to_raise() {
+    // 有的网关先发响应头，等生成完再发正文；两种都算在等回复。
+    let early_head = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n".as_slice();
+    for head in [b"".as_slice(), early_head] {
+        let url = serve(move |stream| {
+            send(stream, head);
+            thread::sleep(IDLE * 3);
+        });
+        let error = ask(url, false).await.unwrap_err();
+        assert!(
+            error.to_string().contains(
+                "timed out waiting for the complete reply after 0.3s (idle timeout); it is not streamed, so raise timeoutSeconds"
+            ),
+            "{error}"
+        );
+        assert!(error.retry_info().is_some());
+    }
+}
+
+#[tokio::test]
+async fn a_whole_reply_cut_off_midway_can_be_retried() {
+    let whole =
+        br#"{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"hello"}}]}"#;
+    for (sent, retries) in [(whole.len(), None), (whole.len() / 2, Some(true))] {
+        let url = serve(move |stream| {
+            send(
+                stream,
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
+            );
+            send(stream, &whole[..sent]);
+        });
+        match ask(url, false).await {
+            Ok(reply) => assert_eq!((reply.text().as_str(), retries), ("hello", None)),
+            Err(error) => {
+                assert!(error.to_string().contains("cut off"), "{error}");
+                assert_eq!(Some(error.retry_info().is_some()), retries);
+            }
+        }
+    }
 }

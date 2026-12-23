@@ -5,13 +5,10 @@ use serde_json::Value;
 impl Reply {
     pub(super) fn start_block(
         &mut self,
-        event: &Value,
+        wire_index: u64,
+        block: &Value,
         on_delta: &mut dyn FnMut(StreamDelta),
     ) -> Result<(), ModelError> {
-        let wire_index = event["index"]
-            .as_u64()
-            .ok_or_else(|| ModelError::Response("Anthropic content block has no index".into()))?;
-        let block = &event["content_block"];
         let (content, partial_json) = match block["type"].as_str().unwrap_or_default() {
             "text" => {
                 let text = block["text"].as_str().unwrap_or_default().to_owned();
@@ -156,8 +153,7 @@ impl Reply {
         Ok(())
     }
 
-    pub(super) fn message_delta(&mut self, event: &Value) {
-        let delta = &event["delta"];
+    pub(super) fn message_delta(&mut self, delta: &Value, usage: &Value) {
         self.stop_reason = match delta["stop_reason"].as_str() {
             Some("end_turn" | "stop_sequence" | "pause_turn") => Some(StopReason::Stop),
             Some("max_tokens") => Some(StopReason::Length),
@@ -177,7 +173,6 @@ impl Reply {
             }
             None => self.stop_reason,
         };
-        let usage = &event["usage"];
         if let Some(input) = usage.get("input_tokens").and_then(Value::as_u64) {
             self.usage.input = input;
         }

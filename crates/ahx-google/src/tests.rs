@@ -105,6 +105,7 @@ fn config(base_url: String) -> GoogleConfig {
             ]),
             ..ThinkingSettings::default()
         },
+        stream: true,
     }
 }
 
@@ -276,4 +277,133 @@ fn maps_finish_reasons_and_rejects_invalid_thought_signatures() {
     assert_eq!(reply::map_stop_reason("SAFETY").unwrap(), StopReason::Error);
     assert!(request::is_valid_thought_signature("dGhvdWdodA=="));
     assert!(!request::is_valid_thought_signature("not base64!"));
+}
+
+struct Answered {
+    reply: Result<AssistantMessage, ModelError>,
+    deltas: Vec<ahx_core::StreamDelta>,
+    request: CapturedRequest,
+}
+
+/// 发一次请求，对方以 `content_type` 回 `body`。
+async fn answered(stream: bool, content_type: &str, body: Vec<u8>) -> Answered {
+    let (url, captured) = serve(200, &[("content-type", content_type)], body);
+    let mut config = config(url);
+    config.stream = stream;
+    let adapter = Google::new(config).unwrap();
+    let messages = history();
+    let mut deltas = Vec::new();
+    let reply = adapter
+        .complete_with_deltas(request(&messages, &[]), &mut |delta| deltas.push(delta))
+        .await;
+    Answered {
+        reply,
+        deltas,
+        request: captured.recv().unwrap(),
+    }
+}
+
+/// `scripted_sse` 拼完之后的回复。
+fn whole_body() -> Vec<u8> {
+    let whole = json!({
+        "candidates":[{"index":0, "finishReason":"STOP", "content":{"role":"model", "parts":[
+            {"text":"thinking prior", "thought":true, "thoughtSignature":"dGhvdWdodA=="},
+            {"text":"answer", "thoughtSignature":"dGV4dA=="},
+            {"functionCall":{"name":"read", "args":{"pattern":"hello"}, "id":"call_current"}, "thoughtSignature":"ZnVuY3Rpb24="}
+        ]}}],
+        "error":null,
+        "usageMetadata":{"promptTokenCount":100, "candidatesTokenCount":15, "thoughtsTokenCount":5, "totalTokenCount":120, "cachedContentTokenCount":30}
+    });
+    whole.to_string().into_bytes()
+}
+
+#[tokio::test]
+async fn a_whole_reply_reads_the_same_as_a_streamed_one() {
+    let streamed = answered(true, "text/event-stream", scripted_sse()).await;
+    let expected = streamed.reply.unwrap();
+
+    // 后两种是不理会请求写法的网关。
+    for (stream, content_type, body) in [
+        (false, "application/json; charset=UTF-8", whole_body()),
+        (false, "text/plain", whole_body()),
+        (true, "application/json", whole_body()),
+        (false, "text/event-stream", scripted_sse()),
+    ] {
+        let answered = answered(stream, content_type, body).await;
+        assert_eq!(answered.reply.unwrap(), expected, "{stream} {content_type}");
+        if content_type != "text/event-stream" {
+            assert_eq!(
+                answered.deltas,
+                [
+                    ahx_core::StreamDelta::Thinking("thinking prior".into()),
+                    ahx_core::StreamDelta::Text("answer".into()),
+                ]
+            );
+        }
+
+        // 是否流式由地址决定，请求体一样。
+        let method = if stream {
+            "streamGenerateContent?alt=sse"
+        } else {
+            "generateContent"
+        };
+        assert_eq!(
+            answered.request.line,
+            format!("POST /v1beta/models/gemini-3-flash-preview:{method} HTTP/1.1")
+        );
+        assert_eq!(answered.request.body, streamed.request.body);
+    }
+}
+
+#[tokio::test]
+async fn unusable_whole_replies_say_what_came_back() {
+    for (stream, content_type, body, retries, reason) in [
+        (
+            false,
+            "application/json",
+            r#"{"error":{"code":503,"message":"The model is overloaded","status":"UNAVAILABLE"}}"#,
+            true,
+            "HTTP 503: The model is overloaded",
+        ),
+        (
+            false,
+            "application/json",
+            r#"{"error":{"code":400,"message":"bad tools"}}"#,
+            false,
+            "HTTP 400: bad tools",
+        ),
+        (
+            false,
+            "application/json",
+            r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#,
+            false,
+            "Google prompt blocked: SAFETY",
+        ),
+        (
+            false,
+            "application/json",
+            r#"{"candidates":[{"#,
+            true,
+            "cut off",
+        ),
+        (
+            false,
+            "text/html",
+            "<!DOCTYPE html><title>Gateway</title>",
+            false,
+            r#"got "<!DOCTYPE html><title>Gateway"#,
+        ),
+        (
+            true,
+            "text/html",
+            "<!DOCTYPE html>",
+            false,
+            "expected a text/event-stream response",
+        ),
+    ] {
+        let answered = answered(stream, content_type, body.into()).await;
+        let error = answered.reply.unwrap_err();
+        assert!(error.to_string().contains(reason), "{body}: {error}");
+        assert_eq!(error.retry_info().is_some(), retries, "{body}: {error}");
+    }
 }

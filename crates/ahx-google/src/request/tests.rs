@@ -18,6 +18,7 @@ fn config(model: &str) -> GoogleConfig {
             format: ThinkingFormat::OpenAi,
             ..ThinkingSettings::default()
         },
+        stream: true,
     }
 }
 

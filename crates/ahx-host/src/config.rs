@@ -168,6 +168,7 @@ impl RetrySettings {
 pub(crate) struct ProviderSettings {
     pub(crate) name: Option<String>,
     pub(crate) api: Option<String>,
+    pub(crate) stream: Option<bool>,
     pub(crate) base_url: Option<String>,
     pub(crate) api_key: Option<String>,
     pub(crate) api_key_env: Option<String>,
@@ -247,6 +248,7 @@ impl Cost {
 pub(crate) struct ModelSettings {
     pub(crate) name: Option<String>,
     pub(crate) api: Option<String>,
+    pub(crate) stream: Option<bool>,
     pub(crate) provider: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) base_url: Option<String>,
@@ -287,6 +289,7 @@ pub(crate) struct Config {
     pub(crate) provider: String,
     pub(crate) provider_name: String,
     pub(crate) api: String,
+    pub(crate) stream: bool,
     pub(crate) model: String,
     pub(crate) model_name: String,
     pub(crate) base_url: String,
@@ -419,6 +422,10 @@ impl Settings {
             .clone()
             .or(provider_settings.api.clone())
             .unwrap_or_else(|| OPENAI_API.into());
+        let stream = model_settings
+            .stream
+            .or(provider_settings.stream)
+            .unwrap_or(true);
         let base_url = overrides
             .base_url
             .or(model_settings.base_url.clone())
@@ -516,6 +523,7 @@ impl Settings {
             provider,
             provider_name,
             api,
+            stream,
             model,
             model_name,
             base_url,

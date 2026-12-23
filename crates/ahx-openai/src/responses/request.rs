@@ -198,7 +198,7 @@ pub(super) fn body(
     let mut body = json!({
         "model":config.model,
         "input":input,
-        "stream":true,
+        "stream":config.stream,
         "store":false,
         "max_output_tokens":request.max_output_tokens.unwrap_or(config.max_tokens).max(16)
     });

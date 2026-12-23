@@ -69,13 +69,42 @@ impl Reply {
                 self.usage.cache_write = number(usage, "cache_creation_input_tokens");
                 self.recalculate_total();
             }
-            "content_block_start" => self.start_block(&event, on_delta)?,
+            "content_block_start" => {
+                let index = event["index"].as_u64().ok_or_else(|| {
+                    ModelError::Response("Anthropic content block has no index".into())
+                })?;
+                self.start_block(index, &event["content_block"], on_delta)?;
+            }
             "content_block_delta" => self.delta(&event, on_delta)?,
             "content_block_stop" => self.stop_block(&event)?,
-            "message_delta" => self.message_delta(&event),
+            "message_delta" => self.message_delta(&event["delta"], &event["usage"]),
             "message_stop" => self.ended = true,
             _ => {}
         }
+        Ok(())
+    }
+
+    /// 非流式的整条回复，内容同流式拼完之后的消息。
+    pub(super) fn push_whole(
+        &mut self,
+        data: &str,
+        on_delta: &mut dyn FnMut(StreamDelta),
+    ) -> Result<(), ModelError> {
+        let message: Value =
+            serde_json::from_str(data).map_err(|error| broken_reply(&error, data))?;
+        // 有的网关出错时也回 200。
+        if message.get("error").is_some_and(|error| !error.is_null()) {
+            return Err(self.parse_error(data));
+        }
+
+        self.started = true;
+        let blocks = message["content"].as_array().into_iter().flatten();
+        for (index, block) in (0..).zip(blocks) {
+            self.start_block(index, block, on_delta)?;
+        }
+        self.open_blocks.clear();
+        self.message_delta(&message, &message["usage"]);
+        self.ended = true;
         Ok(())
     }
 
@@ -119,6 +148,19 @@ impl Reply {
             error_message: None,
         })
     }
+}
+
+/// 整条回复不是完整的 JSON。断在半路的重发就好；其余多半是地址不对，例如返回了一个网页，
+/// 所以带上开头的一段。
+fn broken_reply(error: &serde_json::Error, body: &str) -> ModelError {
+    if error.is_eof() {
+        return ModelError::RetryableResponse {
+            message: format!("the reply was cut off: {error}"),
+            retry_after_ms: None,
+        };
+    }
+    let start: String = body.chars().take(200).collect();
+    ModelError::Response(format!("expected a JSON reply: {error}; got {start:?}"))
 }
 
 fn number(value: &Value, key: &str) -> u64 {

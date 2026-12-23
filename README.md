@@ -159,6 +159,8 @@ provider/model 清单可以参照 Pi 的 `models.json` 填写：`name` 是显示
 
 兼容端点可以在 provider 或单个 model 上覆盖 `baseUrl`。
 
+`stream` 可以写在 provider 或模型上，模型优先，默认是 `true`。写成 `false` 时整条回复生成完才一次给出，用于流式有问题的上游；这时 `timeoutSeconds` 是等一条回复最长多久，思考久、输出长的模型要调大。Pi 没有这个设置。
+
 `openai-responses` 声明工具时写明 `strict: false`。不写的话服务端按严格模式处理，GPT 会把可选的参数也都填上，例如 `read` 每次都带行数上限。Pi 默认不写，这里有意不同。
 
 请求 Header 使用 `headers` 对象配置，键和值都必须是字符串。可写在顶层、provider 或 model 上；逐项合并，同名项按 model > provider > 顶层覆盖，名称不区分大小写。发送给上游前，合并后的值会覆盖协议自动生成的同名 Header，包括 `Authorization`、`x-api-key`、`x-goog-api-key`、`Content-Type` 和 `anthropic-version` 等。例如：
@@ -233,7 +235,7 @@ Claude 4.6 及以后的模型自己决定想多久，按 effort 档位调节：�
 
 `openai` 格式在启用 reasoning effort 时发送映射值作为 `reasoning_effort`；`off` 仅在映射了值时发送，例如 `"none"`。`zai` 格式发送 `thinking = {type = "enabled", clear_thinking = false}` 或 `{type = "disabled"}`，并在支持时一并发送 `reasoning_effort`。不支持 reasoning 的模型不会发送推理参数。历史 assistant 的 thinking 块不会回放给 completions；若兼容项要求且推理已启用，回放消息会补空 `reasoning_content`。
 
-`timeoutSeconds` 是空闲超时，不是总时限：等响应头的最长时间，以及流式响应相邻两段数据之间的最长间隔。只要数据还在来，长回复和推理模型就不会被切断。默认 300 秒，同 Pi 的 `httpIdleTimeoutMs`；取值 1–3600，优先级为模型、provider、顶层，`--timeout-seconds` / `AHX_TIMEOUT_SECONDS` 可覆盖。连接超时固定 30 秒，地址不通时不必等满空闲超时。超时的报错写明是哪一种、多少秒，例如 `timed out waiting for stream data after 300s (idle timeout)`。
+`timeoutSeconds` 是空闲超时，不是总时限：等响应头的最长时间，以及流式响应相邻两段数据之间的最长间隔。只要数据还在来，长回复和推理模型就不会被切断；非流式时回复生成完才有数据，它就是等一条回复最长多久。默认 300 秒，同 Pi 的 `httpIdleTimeoutMs`；取值 1–3600，优先级为模型、provider、顶层，`--timeout-seconds` / `AHX_TIMEOUT_SECONDS` 可覆盖。连接超时固定 30 秒，地址不通时不必等满空闲超时。超时的报错写明是哪一种、多少秒，例如 `timed out waiting for stream data after 300s (idle timeout)`。
 
 模型请求失败时，自动重试策略通过 `retry.strategy` 统一选择：`partial`（默认，只重试 transient 错误）、`all`（重试所有模型请求错误）或 `none`（不自动重试）。可配置重试次数和固定间隔：
 

@@ -12,6 +12,7 @@ fn config() -> GoogleConfig {
         max_tokens: 8192,
         idle_timeout: std::time::Duration::from_secs(1),
         thinking: Default::default(),
+        stream: true,
     }
 }
 

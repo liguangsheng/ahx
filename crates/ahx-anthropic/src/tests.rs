@@ -109,6 +109,7 @@ fn config(base_url: String) -> AnthropicConfig {
             reasoning: true,
             ..ThinkingSettings::default()
         },
+        stream: true,
     }
 }
 
@@ -518,4 +519,166 @@ fn request_defaults_and_tool_id_sanitization_match_pi() {
         adapter.normalize_tool_call_id("tool|unsafe/value", &source),
         "tool_unsafe_value"
     );
+}
+
+struct Answered {
+    reply: Result<ahx_core::AssistantMessage, ModelError>,
+    deltas: Vec<StreamDelta>,
+    request: Value,
+}
+
+/// 发一次请求，对方以 `content_type` 回 `body`。
+async fn answered(stream: bool, content_type: &str, body: Vec<u8>) -> Answered {
+    let (url, captured) = serve(200, &[("content-type", content_type)], body);
+    let mut config = config(url);
+    config.stream = stream;
+    let adapter = Anthropic::new(config).unwrap();
+    let messages = [Message::User(UserMessage {
+        content: "hi".into(),
+    })];
+    let tools = ["read", "write"].map(|name| ToolDefinition {
+        name: name.into(),
+        description: "A tool".into(),
+        parameters: json!({"type":"object"}),
+    });
+    let mut deltas = Vec::new();
+    let reply = adapter
+        .complete_with_deltas(request(&messages, &tools), &mut |delta| deltas.push(delta))
+        .await;
+    Answered {
+        reply,
+        deltas,
+        request: captured.recv().unwrap().body,
+    }
+}
+
+/// `sse_body` 拼完之后的消息。
+fn whole_body() -> Vec<u8> {
+    let message = json!({
+        "id":"msg_fixture", "type":"message", "role":"assistant", "model":"claude-fixture",
+        "content":[
+            {"type":"text", "text":"hello"},
+            {"type":"thinking", "thinking":"consider carefully", "signature":"sig-fixture"},
+            {"type":"redacted_thinking", "data":"opaque-fixture"},
+            {"type":"tool_use", "id":"toolu_123", "name":"read", "input":{"path":"README.md"}}
+        ],
+        "stop_reason":"tool_use", "stop_sequence":null,
+        "usage":{"input_tokens":5, "output_tokens":7, "cache_read_input_tokens":2, "cache_creation_input_tokens":1}
+    });
+    message.to_string().into_bytes()
+}
+
+#[tokio::test]
+async fn a_whole_reply_reads_the_same_as_a_streamed_one() {
+    let streamed = answered(true, "text/event-stream", sse_body(false)).await;
+    let expected = streamed.reply.unwrap();
+
+    // 后两种是不理会 `stream` 的网关。
+    for (stream, content_type, body) in [
+        (false, "application/json; charset=utf-8", whole_body()),
+        (false, "text/plain", whole_body()),
+        (true, "application/json", whole_body()),
+        (false, "text/event-stream", sse_body(false)),
+    ] {
+        let answered = answered(stream, content_type, body).await;
+        assert_eq!(answered.reply.unwrap(), expected, "{stream} {content_type}");
+        if content_type != "text/event-stream" {
+            assert_eq!(
+                answered.deltas,
+                [
+                    StreamDelta::Text("hello".into()),
+                    StreamDelta::Thinking("consider carefully".into()),
+                ]
+            );
+        }
+
+        // 非流式时工具不声明边生成边发参数，其余都同流式。
+        assert_eq!(answered.request["stream"], stream);
+        let mut request = answered.request;
+        request["stream"] = json!(true);
+        for tool in request["tools"].as_array_mut().unwrap() {
+            let eager = tool.get("eager_input_streaming").is_some();
+            assert_eq!(eager, stream);
+            tool["eager_input_streaming"] = json!(true);
+        }
+        assert_eq!(request, streamed.request);
+    }
+}
+
+#[tokio::test]
+async fn a_whole_reply_reports_length_and_refusals() {
+    let body = |reason: &str| {
+        json!({
+            "type":"message", "content":[{"type":"text", "text":"half"}],
+            "stop_reason":reason, "stop_details":{"explanation":"not allowed"},
+            "usage":{"input_tokens":1, "output_tokens":2}
+        })
+        .to_string()
+        .into_bytes()
+    };
+    let reply = answered(false, "application/json", body("max_tokens")).await;
+    let reply = reply.reply.unwrap();
+    assert_eq!(reply.stop_reason, StopReason::Length);
+    assert_eq!(reply.usage.total_tokens, 3);
+
+    let refused = answered(false, "application/json", body("refusal")).await;
+    let error = refused.reply.unwrap_err();
+    assert!(matches!(&error, ModelError::Api(message) if message == "not allowed"));
+}
+
+#[tokio::test]
+async fn unusable_whole_replies_say_what_came_back() {
+    for (body, retries, reason) in [
+        (
+            r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
+            true,
+            "Overloaded",
+        ),
+        (
+            r#"{"error":{"type":"invalid_request_error","message":"bad tools"}}"#,
+            false,
+            "bad tools",
+        ),
+        (r#"{"type":"message","content":["#, true, "cut off"),
+        ("", true, "cut off"),
+        (
+            "<!DOCTYPE html><title>Gateway</title>",
+            false,
+            r#"got "<!DOCTYPE html><title>Gateway"#,
+        ),
+    ] {
+        let answered = answered(false, "application/json", body.into()).await;
+        let error = answered.reply.unwrap_err();
+        assert!(error.to_string().contains(reason), "{body}: {error}");
+        assert_eq!(error.retry_info().is_some(), retries, "{body}: {error}");
+    }
+}
+
+/// 连得上但一直不回应。
+#[tokio::test]
+async fn timeouts_say_how_long_and_what_to_change() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    for (stream, expected) in [
+        (
+            true,
+            "timed out waiting for response headers after 0.2s (idle timeout)",
+        ),
+        (
+            false,
+            "timed out waiting for the complete reply after 0.2s (idle timeout); it is not streamed, so raise timeoutSeconds",
+        ),
+    ] {
+        let mut config = config(url.clone());
+        config.stream = stream;
+        config.idle_timeout = Duration::from_millis(200);
+        let adapter = Anthropic::new(config).unwrap();
+        let messages = [Message::User(UserMessage {
+            content: "hi".into(),
+        })];
+        let reply = adapter.complete(request(&messages, &[]), &mut |_| {}).await;
+        let error = reply.unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+        assert!(error.retry_info().is_some());
+    }
 }

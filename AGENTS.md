@@ -11,6 +11,10 @@
 - 工具要长时间等待时，自己响应 `ToolContext::cancellation_token`。中断后 Agent 最多再等 5 秒，工具不响应就会卡这么久。
 - 先 `Agent::set_log` 再做会留下条目的事，例如换 thinking 档位。反过来的话，那一条不在文件里，之后的条目却以它为父，再续接时更早的历史就接不上了。
 
+## 模型
+
+- 适配器的回复有流式和整条 JSON 两种，读出来的 `AssistantMessage` 要完全一样。支持新的内容块或用量字段时两边都加，四个适配器都有对照测试 `a_whole_reply_reads_the_same_as_a_streamed_one`。
+
 ## 子代理
 
 - 子代理是同一个进程里的另一个 `Agent`。登记处在 `crates/ahx-crew`，host 建好后一份给 `plugins/ahx-agent`，一份给界面；角色和措辞归插件，模型、工具、提示词和会话文件归 host 的 `subagents.rs`。core 只管后台的事有了结果怎么送进对话（`AgentQueue::post`），不知道有子代理。

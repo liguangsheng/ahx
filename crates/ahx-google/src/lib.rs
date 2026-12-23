@@ -69,6 +69,8 @@ pub struct GoogleConfig {
     pub max_tokens: u64,
     pub idle_timeout: Duration,
     pub thinking: ThinkingSettings,
+    /// 关掉后整条回复生成完才一次给出，`idle_timeout` 就是最多等它多久。
+    pub stream: bool,
 }
 
 pub struct Google {
@@ -102,12 +104,19 @@ impl Google {
                 format!("{path}/v1beta")
             });
         }
+        let method = if config.stream {
+            "streamGenerateContent"
+        } else {
+            "generateContent"
+        };
         endpoint.set_path(&format!(
-            "{}/models/{}:streamGenerateContent",
+            "{}/models/{}:{method}",
             endpoint.path().trim_end_matches('/'),
             config.model
         ));
-        endpoint.query_pairs_mut().append_pair("alt", "sse");
+        if config.stream {
+            endpoint.query_pairs_mut().append_pair("alt", "sse");
+        }
         let client = Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(config.idle_timeout)
@@ -134,6 +143,10 @@ impl Google {
                 Phase::Headers if error.is_connect() => format!(
                     "timed out connecting after {}s (connect timeout)",
                     CONNECT_TIMEOUT.as_secs()
+                ),
+                // 要等整条回复生成完才有数据，正常的长回复也会撞上，所以说明怎么改。
+                _ if !self.config.stream => format!(
+                    "timed out waiting for the complete reply after {idle}s (idle timeout); it is not streamed, so raise timeoutSeconds if replies take longer"
                 ),
                 Phase::Headers => {
                     format!("timed out waiting for response headers after {idle}s (idle timeout)")
@@ -286,17 +299,33 @@ impl Model for Google {
                 .map_err(|error| self.transport(error, Phase::Body))?;
             return Err(self.request_error(status.as_u16(), retry_after, &body));
         }
-        let is_sse = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.starts_with("text/event-stream"));
-        if !is_sse {
-            return Err(ModelError::Response(
-                "expected a text/event-stream response".into(),
-            ));
-        }
         let mut reply = Reply::new(&self.config);
+        let content_type = response.headers().get(header::CONTENT_TYPE);
+        let content_type = content_type
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        if !content_type.starts_with("text/event-stream") {
+            // 有的网关不理会 `alt=sse`，要流式也直接给整条回复。
+            if self.config.stream && !content_type.starts_with("application/json") {
+                return Err(ModelError::Response(
+                    "expected a text/event-stream response".into(),
+                ));
+            }
+            let text = response
+                .text()
+                .await
+                .map_err(|error| self.transport(error, Phase::Body))?;
+            let whole: Value =
+                serde_json::from_str(&text).map_err(|error| broken_reply(&error, &text))?;
+            // 有的网关出错时也回 200，原来的状态码写在正文里。
+            if let Some(error) = whole.get("error").filter(|error| !error.is_null()) {
+                let status = error["code"].as_u64().and_then(|code| code.try_into().ok());
+                return Err(self.request_error(status.unwrap_or(200), None, &text));
+            }
+            reply.push_chunk(&whole, on_delta)?;
+            return reply.finish();
+        }
+
         let mut stream = response.bytes_stream().eventsource();
         while let Some(event) = stream.try_next().await.map_err(|error| match error {
             EventStreamError::Transport(error) => self.transport(error, Phase::Stream),
@@ -309,6 +338,19 @@ impl Model for Google {
         }
         reply.finish()
     }
+}
+
+/// 整条回复不是完整的 JSON。断在半路的重发就好；其余多半是地址不对，例如返回了一个网页，
+/// 所以带上开头的一段。
+fn broken_reply(error: &serde_json::Error, body: &str) -> ModelError {
+    if error.is_eof() {
+        return ModelError::RetryableResponse {
+            message: format!("the reply was cut off: {error}"),
+            retry_after_ms: None,
+        };
+    }
+    let start: String = body.chars().take(200).collect();
+    ModelError::Response(format!("expected a JSON reply: {error}; got {start:?}"))
 }
 
 fn parse_retry_after(value: Option<&reqwest::header::HeaderValue>) -> Option<u64> {

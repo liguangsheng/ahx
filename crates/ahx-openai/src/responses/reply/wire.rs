@@ -23,6 +23,7 @@ pub(super) struct Item {
     pub(super) name: Option<String>,
     pub(super) arguments: Option<String>,
     pub(super) phase: Option<String>,
+    pub(super) status: Option<String>,
     pub(super) encrypted_content: Option<String>,
     #[serde(default)]
     pub(super) content: Vec<Content>,

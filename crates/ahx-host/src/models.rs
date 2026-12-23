@@ -164,7 +164,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
                 max_tokens: config.max_tokens,
                 idle_timeout: Duration::from_secs(config.timeout_seconds),
                 supports_developer_role: config.supports_developer_role,
-                stream: true,
+                stream: config.stream,
             })
             .with_context(|| {
                 format!(
@@ -186,7 +186,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
                 max_tokens: config.max_tokens,
                 idle_timeout: Duration::from_secs(config.timeout_seconds),
                 supports_developer_role: config.supports_developer_role,
-                stream: true,
+                stream: config.stream,
             })
             .with_context(|| {
                 format!(
@@ -207,6 +207,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
                 max_tokens: config.max_tokens,
                 idle_timeout: Duration::from_secs(config.timeout_seconds),
                 thinking: config.thinking.clone(),
+                stream: config.stream,
             })
             .with_context(|| {
                 format!(
@@ -227,6 +228,7 @@ pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
                 max_tokens: config.max_tokens,
                 idle_timeout: Duration::from_secs(config.timeout_seconds),
                 thinking: config.thinking.clone(),
+                stream: config.stream,
             })
             .with_context(|| {
                 format!(

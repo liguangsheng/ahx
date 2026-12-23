@@ -12,6 +12,7 @@ use futures::TryStreamExt;
 use reply::Reply;
 use reqwest::header::HeaderValue;
 use reqwest::{Client, Url, header, redirect};
+use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -93,6 +94,7 @@ pub struct OpenAiConfig {
     /// 不限制总时长：只要数据还在来，长回复和推理模型就不会被切断。
     pub idle_timeout: Duration,
     pub supports_developer_role: Option<bool>,
+    /// 关掉后整条回复生成完才一次给出，`idle_timeout` 就是最多等它多久。
     pub stream: bool,
 }
 
@@ -104,6 +106,33 @@ impl OpenAiConfig {
             "system"
         }
     }
+}
+
+fn content_type(response: &reqwest::Response) -> &str {
+    let value = response.headers().get(header::CONTENT_TYPE);
+    value
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+}
+
+/// 非流式要等整条回复生成完才有数据，正常的长回复也会撞上空闲超时，所以说明怎么改。
+fn unfinished_reply(idle: f64) -> String {
+    format!(
+        "timed out waiting for the complete reply after {idle}s (idle timeout); it is not streamed, so raise timeoutSeconds if replies take longer"
+    )
+}
+
+/// 整条回复不是完整的 JSON。断在半路的重发就好；其余多半是地址不对，例如返回了一个网页，
+/// 所以带上开头的一段。
+fn broken_reply(error: &serde_json::Error, body: &str) -> ModelError {
+    if error.is_eof() {
+        return ModelError::RetryableResponse {
+            message: format!("the reply was cut off: {error}"),
+            retry_after_ms: None,
+        };
+    }
+    let start: String = body.chars().take(200).collect();
+    ModelError::Response(format!("expected a JSON reply: {error}; got {start:?}"))
 }
 
 /// 请求出错时所处的阶段，用来说明是哪一种超时。
@@ -239,6 +268,7 @@ impl OpenAiCompatible {
                     "timed out connecting after {}s (connect timeout)",
                     CONNECT_TIMEOUT.as_secs()
                 ),
+                _ if !self.config.stream => unfinished_reply(idle),
                 Phase::Headers => {
                     format!("timed out waiting for response headers after {idle}s (idle timeout)")
                 }
@@ -559,11 +589,7 @@ impl Model for OpenAiCompatible {
             ));
         }
 
-        let is_sse = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|h| h.to_str().ok())
-            .is_some_and(|v| v.starts_with("text/event-stream"));
+        let is_sse = content_type(&response).starts_with("text/event-stream");
         let mut reply = Reply::default();
         reply.set_identity("openai-completions", &self.config.model);
         if is_sse {
@@ -589,6 +615,8 @@ impl Model for OpenAiCompatible {
                 .text()
                 .await
                 .map_err(|error| self.transport(error, Phase::Body))?;
+            serde_json::from_str::<IgnoredAny>(&text)
+                .map_err(|error| broken_reply(&error, &text))?;
             reply.push(&text, on_delta)?;
         }
         reply.finish()

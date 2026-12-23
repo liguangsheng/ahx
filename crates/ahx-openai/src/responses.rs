@@ -11,7 +11,10 @@ use reqwest::header::{self, HeaderName, HeaderValue};
 use reqwest::{Client, Url, redirect};
 use serde_json::Value;
 
-use super::{CONNECT_TIMEOUT, OpenAiConfig, provider_error, quota_error, retry_after_ms};
+use super::{
+    CONNECT_TIMEOUT, OpenAiConfig, content_type, provider_error, quota_error, retry_after_ms,
+    unfinished_reply,
+};
 
 pub struct OpenAiResponses {
     client: Client,
@@ -64,6 +67,7 @@ impl OpenAiResponses {
                     "timed out connecting after {}s (connect timeout)",
                     CONNECT_TIMEOUT.as_secs()
                 ),
+                _ if !self.config.stream => unfinished_reply(idle),
                 Phase::Headers => {
                     format!("timed out waiting for response headers after {idle}s (idle timeout)")
                 }
@@ -173,18 +177,23 @@ impl Model for OpenAiResponses {
                 .map_err(|error| self.transport(error, Phase::Body))?;
             return Err(http_error(status.as_u16(), &text, retry_after));
         }
-        let is_sse = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.starts_with("text/event-stream"));
-        if !is_sse {
-            return Err(ModelError::Response(
-                "expected a text/event-stream response".into(),
-            ));
+        let mut reply = Reply::new(&self.config);
+        let content_type = content_type(&response);
+        if !content_type.starts_with("text/event-stream") {
+            // 有的网关不理会 `stream`，要流式也直接给整条回复。
+            if self.config.stream && !content_type.starts_with("application/json") {
+                return Err(ModelError::Response(
+                    "expected a text/event-stream response".into(),
+                ));
+            }
+            let text = response
+                .text()
+                .await
+                .map_err(|error| self.transport(error, Phase::Body))?;
+            reply.push_whole(&text, on_delta)?;
+            return reply.finish();
         }
 
-        let mut reply = Reply::new(&self.config);
         let mut stream = response.bytes_stream().eventsource();
         while let Some(event) = stream.try_next().await.map_err(|error| match error {
             EventStreamError::Transport(error) => self.transport(error, Phase::Stream),

@@ -337,3 +337,135 @@ async fn retry_after_and_context_errors_are_classified() {
         .unwrap_err();
     assert!(matches!(error, ModelError::Api(_)));
 }
+
+struct Answered {
+    reply: Result<AssistantMessage, ModelError>,
+    deltas: Vec<ahx_core::StreamDelta>,
+    request: Value,
+}
+
+/// 发一次请求，对方以 `content_type` 回 `body`。
+async fn answered(stream: bool, content_type: &str, body: Vec<u8>) -> Answered {
+    let (url, captured) = serve(200, &[("content-type", content_type)], body);
+    let mut config = config(url);
+    config.stream = stream;
+    let adapter = OpenAiResponses::new(config).unwrap();
+    let messages = history();
+    let tools = [ToolDefinition {
+        name: "read".into(),
+        description: "Read a file".into(),
+        parameters: json!({"type":"object"}),
+    }];
+    let mut deltas = Vec::new();
+    let reply = adapter
+        .complete_with_deltas(request(&messages, &tools), &mut |delta| deltas.push(delta))
+        .await;
+    Answered {
+        reply,
+        deltas,
+        request: captured.recv().unwrap().body,
+    }
+}
+
+/// 流式最后一个事件带的那个对象，就是非流式时的整条回复。
+fn whole_body() -> Vec<u8> {
+    let events = include_str!("../../tests/fixtures/openai_responses_scripted_sse.jsonl");
+    let last = events.lines().last().unwrap();
+    let whole = last.strip_prefix(r#"{"type":"response.completed","response":"#);
+    whole.unwrap().strip_suffix('}').unwrap().into()
+}
+
+#[tokio::test]
+async fn a_whole_reply_reads_the_same_as_a_streamed_one() {
+    let streamed = answered(true, "text/event-stream", sse_body()).await;
+    let expected = streamed.reply.unwrap();
+
+    // 后两种是不理会 `stream` 的网关。
+    for (stream, content_type, body) in [
+        (false, "application/json; charset=utf-8", whole_body()),
+        (false, "text/plain", whole_body()),
+        (true, "application/json", whole_body()),
+        (false, "text/event-stream", sse_body()),
+    ] {
+        let answered = answered(stream, content_type, body.clone()).await;
+        assert_eq!(answered.reply.unwrap(), expected, "{stream} {content_type}");
+        if content_type != "text/event-stream" {
+            assert_eq!(
+                answered.deltas,
+                [
+                    ahx_core::StreamDelta::Thinking("checking".into()),
+                    ahx_core::StreamDelta::Text("done".into()),
+                ]
+            );
+        }
+
+        assert_eq!(answered.request["stream"], stream);
+        let mut request = answered.request;
+        request["stream"] = json!(true);
+        assert_eq!(request, streamed.request, "只有 stream 不同");
+    }
+}
+
+#[tokio::test]
+async fn a_whole_reply_can_stop_early() {
+    let body = json!({
+        "status": "incomplete",
+        "incomplete_details": {"reason": "max_output_tokens"},
+        "output": [
+            {"id": "msg", "type": "message", "status": "completed", "content": [{"type": "output_text", "text": "half"}]},
+            {"id": "fc", "type": "function_call", "status": "incomplete", "call_id": "call", "name": "read", "arguments": "{\"pa"}
+        ]
+    });
+    let body = body.to_string().into_bytes();
+    let reply = answered(false, "application/json", body).await.reply;
+    let reply = reply.unwrap();
+    assert_eq!(reply.stop_reason, StopReason::Length);
+    assert_eq!(reply.text(), "half");
+}
+
+#[tokio::test]
+async fn unusable_whole_replies_say_what_came_back() {
+    let retryable = |error: &ModelError| error.retry_info().is_some();
+    for (stream, content_type, body, retries, reason) in [
+        (
+            false,
+            "application/json",
+            r#"{"error":{"code":"rate_limit_exceeded","message":"slow down"}}"#,
+            true,
+            "rate_limit_exceeded: slow down",
+        ),
+        (
+            false,
+            "application/json",
+            r#"{"status":"failed","error":{"code":"invalid_prompt","message":"no"},"output":[]}"#,
+            false,
+            "invalid_prompt: no",
+        ),
+        (
+            false,
+            "application/json",
+            r#"{"status":"completed","output":[{"#,
+            true,
+            "cut off",
+        ),
+        (
+            false,
+            "text/html",
+            "<!DOCTYPE html><title>Gateway</title>",
+            false,
+            r#"got "<!DOCTYPE html><title>Gateway"#,
+        ),
+        (
+            true,
+            "text/html",
+            "<!DOCTYPE html>",
+            false,
+            "expected a text/event-stream response",
+        ),
+    ] {
+        let reply = answered(stream, content_type, body.into()).await.reply;
+        let error = reply.unwrap_err();
+        assert!(error.to_string().contains(reason), "{body}: {error}");
+        assert_eq!(retryable(&error), retries, "{body}: {error}");
+    }
+}

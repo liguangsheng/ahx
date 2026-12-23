@@ -327,6 +327,61 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_whole_reply_reads_the_same_as_a_streamed_one() {
+        let usage = json!({
+            "prompt_tokens":100, "completion_tokens":10,
+            "prompt_tokens_details":{"cached_tokens":30}
+        });
+        let chunk = |delta: Value| json!({"choices":[{"index":0, "delta":delta}]});
+        let streamed = [
+            chunk(json!({"role":"assistant", "reasoning_content":"think"})),
+            chunk(json!({"reasoning_content":"ing"})),
+            chunk(json!({"content":"hel"})),
+            chunk(json!({"content":"lo"})),
+            chunk(
+                json!({"tool_calls":[{"index":0, "id":"a", "function":{"name":"read", "arguments":"{\"pa"}}]}),
+            ),
+            chunk(json!({"tool_calls":[{"index":0, "function":{"arguments":"th\":\"x\"}"}}]})),
+            chunk(
+                json!({"tool_calls":[{"index":1, "id":"b", "function":{"name":"bash", "arguments":"{}"}}]}),
+            ),
+            json!({"choices":[{"index":0, "delta":{}, "finish_reason":"tool_calls"}]}),
+            json!({"choices":[], "usage":usage}),
+        ];
+        // 整条回复里的工具调用没有 index。
+        let whole = json!({
+            "choices":[{"index":0, "finish_reason":"tool_calls", "message":{
+                "role":"assistant", "content":"hello", "reasoning_content":"thinking",
+                "tool_calls":[
+                    {"id":"a", "type":"function", "function":{"name":"read", "arguments":"{\"path\":\"x\"}"}},
+                    {"id":"b", "type":"function", "function":{"name":"bash", "arguments":"{}"}}
+                ]
+            }}],
+            "usage":usage
+        });
+
+        let read = |chunks: &[Value]| {
+            let mut reply = Reply::default();
+            let mut deltas = Vec::new();
+            for chunk in chunks {
+                reply
+                    .push(&chunk.to_string(), &mut |delta| deltas.push(delta))
+                    .unwrap();
+            }
+            (reply.finish().unwrap(), deltas)
+        };
+        let (whole, deltas) = read(&[whole]);
+        assert_eq!(whole, read(&streamed).0);
+        assert_eq!(
+            deltas,
+            [
+                StreamDelta::Thinking("thinking".into()),
+                StreamDelta::Text("hello".into()),
+            ]
+        );
+    }
+
+    #[test]
     fn cached_prompt_usage_matches_pi_node_fixture() {
         let fixture: Value = serde_json::from_str(include_str!(
             "../tests/fixtures/pi_completions_cached_usage.json"

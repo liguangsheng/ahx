@@ -29,6 +29,16 @@ pub struct AnthropicConfig {
     pub max_tokens: u64,
     pub idle_timeout: Duration,
     pub thinking: ThinkingSettings,
+    /// 关掉后整条回复生成完才一次给出，`idle_timeout` 就是最多等它多久。
+    pub stream: bool,
+}
+
+/// 请求出错时所处的阶段，用来说明是哪一种超时。
+#[derive(Clone, Copy)]
+enum Phase {
+    Headers,
+    Stream,
+    Body,
 }
 
 pub struct Anthropic {
@@ -77,6 +87,38 @@ impl Anthropic {
 
     fn body(&self, request: CompletionRequest<'_>) -> Value {
         request::body(&self.config, request)
+    }
+
+    /// 超时说明哪一种、多少秒，例如 "timed out waiting for stream data after 300s (idle timeout)"。
+    fn transport(&self, error: &reqwest::Error, phase: Phase) -> String {
+        if !error.is_timeout() {
+            let stage = match phase {
+                Phase::Headers => "request",
+                Phase::Stream => "stream",
+                Phase::Body => "reply",
+            };
+            return format!("Anthropic {stage} failed: {error}");
+        }
+        let idle = self.config.idle_timeout.as_secs_f64();
+        match phase {
+            Phase::Headers if error.is_connect() => format!(
+                "timed out connecting after {}s (connect timeout)",
+                CONNECT_TIMEOUT.as_secs()
+            ),
+            // 要等整条回复生成完才有数据，正常的长回复也会撞上，所以说明怎么改。
+            _ if !self.config.stream => format!(
+                "timed out waiting for the complete reply after {idle}s (idle timeout); it is not streamed, so raise timeoutSeconds if replies take longer"
+            ),
+            Phase::Headers => {
+                format!("timed out waiting for response headers after {idle}s (idle timeout)")
+            }
+            Phase::Stream => {
+                format!("timed out waiting for stream data after {idle}s (idle timeout)")
+            }
+            Phase::Body => {
+                format!("timed out reading the response body after {idle}s (idle timeout)")
+            }
+        }
     }
 
     fn request_error(&self, status: u16, retry_after_ms: Option<u64>, body: String) -> ModelError {
@@ -208,7 +250,7 @@ impl Model for Anthropic {
                 .send()
                 .await
                 .map_err(|error| ModelError::RetryableRequest {
-                    message: format!("Anthropic request failed: {error}"),
+                    message: self.transport(&error, Phase::Headers),
                     retry_after_ms: None,
                 })?;
         let status = response.status();
@@ -221,10 +263,29 @@ impl Model for Anthropic {
             return Err(self.request_error(status.as_u16(), retry_after_ms, body));
         }
         let mut reply = Reply::new(self.config.provider.clone(), self.config.model.clone());
+        let content_type = response.headers().get(header::CONTENT_TYPE);
+        let content_type = content_type
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        // 有的网关不理会 `stream`，只用其中一种，所以看它实际发来的是什么。
+        if content_type.starts_with("application/json")
+            || (!self.config.stream && !content_type.starts_with("text/event-stream"))
+        {
+            let text = response
+                .text()
+                .await
+                .map_err(|error| ModelError::RetryableResponse {
+                    message: self.transport(&error, Phase::Body),
+                    retry_after_ms: None,
+                })?;
+            reply.push_whole(&text, on_delta)?;
+            return reply.finish();
+        }
+
         let mut stream = response.bytes_stream().eventsource();
         while let Some(event) = stream.try_next().await.map_err(|error| match error {
             EventStreamError::Transport(error) => ModelError::RetryableResponse {
-                message: format!("Anthropic stream failed: {error}"),
+                message: self.transport(&error, Phase::Stream),
                 retry_after_ms: None,
             },
             other => ModelError::Response(other.to_string()),

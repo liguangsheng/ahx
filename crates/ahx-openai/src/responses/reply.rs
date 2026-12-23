@@ -7,7 +7,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use wire::{Event, Item, Response, backfill_encrypted_content, encode_text_signature, parse_item};
 
-use super::super::OpenAiConfig;
+use super::super::{OpenAiConfig, broken_reply};
 
 struct Slot {
     content_index: usize,
@@ -155,6 +155,42 @@ impl Reply {
             _ => {}
         }
         Ok(())
+    }
+
+    /// 非流式的整条回复，内容同 `response.completed` 带的那个对象。
+    pub(super) fn push_whole(
+        &mut self,
+        data: &str,
+        on_delta: &mut ahx_core::DeltaSink<'_>,
+    ) -> Result<(), ModelError> {
+        let mut response: Response =
+            serde_json::from_str(data).map_err(|error| broken_reply(&error, data))?;
+        // 有的网关出错时也回 200，正文里只有 `error`。
+        if response.status.is_none() && response.error.is_some() {
+            response.status = Some("failed".into());
+        }
+
+        for (index, raw) in response.output.iter().enumerate() {
+            let item = parse_item(raw).map_err(ModelError::Response)?;
+            // 输出到上限时断在参数中间的调用，留着不收尾，同流式时一样。
+            if item.kind == "function_call" && item.status.as_deref() == Some("incomplete") {
+                self.create_slot(index, &item);
+            } else {
+                self.finish_item(index, item, raw.get())?;
+            }
+        }
+        for block in &self.message.content {
+            match block {
+                ContentBlock::Thinking { thinking, .. } if !thinking.is_empty() => {
+                    on_delta(StreamDelta::Thinking(thinking.clone()));
+                }
+                ContentBlock::Text { text, .. } if !text.is_empty() => {
+                    on_delta(StreamDelta::Text(text.clone()));
+                }
+                _ => {}
+            }
+        }
+        self.finish_response(response)
     }
 
     pub(super) fn finish(self) -> Result<AssistantMessage, ModelError> {

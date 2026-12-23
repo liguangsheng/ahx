@@ -87,7 +87,7 @@ pub(crate) fn body(config: &AnthropicConfig, request: CompletionRequest<'_>) -> 
         "model":config.model,
         "messages":messages,
         "max_tokens":max_tokens,
-        "stream":true,
+        "stream":config.stream,
     });
     if !request.system_prompt.is_empty() {
         body["system"] = json!([{
@@ -120,12 +120,16 @@ pub(crate) fn body(config: &AnthropicConfig, request: CompletionRequest<'_>) -> 
             .tools
             .iter()
             .map(|tool| {
-                json!({
+                let mut tool = json!({
                     "name":tool.name,
                     "description":tool.description,
-                    "eager_input_streaming":true,
                     "input_schema":legacy_input_schema(&tool.parameters),
-                })
+                });
+                // 参数边生成边发，只对流式有意义。
+                if config.stream {
+                    tool["eager_input_streaming"] = json!(true);
+                }
+                tool
             })
             .collect::<Vec<_>>();
         if let Some(last) = tools.last_mut() {
