@@ -1,22 +1,27 @@
 use super::{CompactionEntry, CompactionPreparation, CompactionSettings};
 use crate::{Entry, EntryPayload, Message};
+use std::borrow::{Borrow, Cow};
 
-pub fn prepare_compaction(
-    entries: &[Entry],
+/// `branch` 是活动分支，从前往后。
+pub fn prepare_compaction<E: Borrow<Entry>>(
+    branch: &[E],
     settings: CompactionSettings,
 ) -> Option<CompactionPreparation> {
-    if matches!(entries.last()?.payload, EntryPayload::Compaction(_)) {
+    if matches!(branch.last()?.borrow().payload, EntryPayload::Compaction(_)) {
         return None;
     }
-    let projected = crate::context::projected_entries(entries);
+    let projected = crate::context::projected_entries(branch);
     let previous = projected.iter().position(|(entry, messages)| {
         matches!(entry.payload, EntryPayload::Compaction(_)) && !messages.is_empty()
     });
+    let has = |index: usize, wanted: fn(&Message) -> bool| {
+        projected[index].1.iter().any(|message| wanted(message))
+    };
     let start = previous.map_or(0, |index| index + 1);
     let cut_points: Vec<_> = (start..projected.len())
         .filter(|index| {
             !matches!(projected[*index].0.payload, EntryPayload::Compaction(_))
-                && projected[*index].1.iter().any(is_cut_point)
+                && has(*index, is_cut_point)
         })
         .collect();
     let mut cut = *cut_points.first()?;
@@ -26,7 +31,7 @@ pub fn prepare_compaction(
         let tokens: u64 = projected[index]
             .1
             .iter()
-            .map(crate::context::estimate_message_tokens)
+            .map(|message| crate::context::estimate_message_tokens(message))
             .sum();
         if tokens == 0 {
             continue;
@@ -58,13 +63,11 @@ pub fn prepare_compaction(
     {
         cut -= 1;
     }
-    let starts_turn = projected.get(cut)?.1.iter().any(is_turn_start);
-    let turn_start = if starts_turn {
+    projected.get(cut)?;
+    let turn_start = if has(cut, is_turn_start) {
         None
     } else {
-        (start..=cut)
-            .rev()
-            .find(|index| projected[*index].1.iter().any(is_turn_start))
+        (start..=cut).rev().find(|index| has(*index, is_turn_start))
     };
     let history_end = turn_start.unwrap_or(cut);
     let collect = |from: usize, to: usize| {
@@ -75,9 +78,10 @@ pub fn prepare_compaction(
                     .iter()
                     .filter(|message| {
                         !matches!(entry.payload, EntryPayload::Compaction(_))
-                            && !matches!(message, Message::System(_))
+                            && !matches!(message.as_ref(), Message::System(_))
                     })
                     .cloned()
+                    .map(Cow::into_owned)
             })
             .collect::<Vec<_>>()
     };
@@ -100,7 +104,7 @@ pub fn prepare_compaction(
         messages_to_summarize,
         turn_prefix_messages,
         is_split_turn: turn_start.is_some(),
-        tokens_before: crate::estimate_entries_tokens(entries),
+        tokens_before: crate::context::context_usage(branch, 0).used_tokens,
         previous_summary: previous_compaction.map(|compaction| compaction.summary.clone()),
         read_files,
         modified_files,

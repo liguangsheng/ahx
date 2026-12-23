@@ -4,7 +4,7 @@ use crate::{
     ThinkingLevel, ToolCall, ToolContext, ToolError, ToolRegistry, ToolResultMessage,
     TurnEndReason, TurnResult, Usage, UserMessage,
     compaction::CompactionError,
-    estimate_entries_tokens, new_entry_id, now_iso8601, now_unix_ms,
+    new_entry_id, now_iso8601, now_unix_ms,
     retry::{self, CallFailure, RetrySchedule},
 };
 use futures::{StreamExt, stream::FuturesUnordered};
@@ -197,8 +197,7 @@ impl Agent {
         self.push_entry(EntryPayload::Message(Message::System(SystemMessage {
             content: self.system_prompt.clone(),
         })));
-        self.context_usage =
-            crate::context::context_usage(&self.entries, self.model.context_window());
+        self.count_context();
         self.context_usage.unknown = false;
         self.load_plugins();
     }
@@ -311,7 +310,22 @@ impl Agent {
     }
 
     pub fn active_entries(&self) -> Vec<Entry> {
-        crate::context::branch_entries(&self.entries, self.active_leaf_id.as_deref())
+        self.branch().into_iter().cloned().collect()
+    }
+
+    /// 活动分支，从前往后。
+    fn branch(&self) -> Vec<&Entry> {
+        crate::context::branch(&self.entries, self.active_leaf_id.as_deref())
+    }
+
+    /// 重新估算上下文占用。
+    fn count_context(&mut self) {
+        self.context_usage =
+            crate::context::context_usage(&self.branch(), self.model.context_window());
+    }
+
+    fn can_compact(&self) -> bool {
+        crate::compaction::prepare_compaction(&self.branch(), self.config.compaction).is_some()
     }
 
     pub fn active_leaf_id(&self) -> Option<&str> {
@@ -410,12 +424,7 @@ impl Agent {
         mut emit: impl FnMut(AgentEvent) + Send,
     ) -> Result<crate::CompactionResult, CompactionError> {
         if reason != crate::CompactionReason::Manual
-            && (!self.config.compaction.enabled
-                || crate::compaction::prepare_compaction(
-                    &self.active_entries(),
-                    self.config.compaction,
-                )
-                .is_none())
+            && (!self.config.compaction.enabled || !self.can_compact())
         {
             return Err(CompactionError::NothingToCompact(
                 "Nothing to compact (session too small)",
@@ -447,10 +456,7 @@ impl Agent {
                     system_message,
                 }));
                 self.since_request.compacted = true;
-                self.context_usage = crate::context::context_usage(
-                    &self.active_entries(),
-                    self.model.context_window(),
-                );
+                self.count_context();
                 result.estimated_tokens_after = self.context_usage.used_tokens;
                 emit(AgentEvent::ContextUsageChanged {
                     context_usage: self.context_usage,
@@ -506,20 +512,23 @@ impl Agent {
         if cancellation.is_cancelled() {
             return Err(CompactionError::Cancelled);
         }
-        let active = self.active_entries();
-        let preparation = crate::compaction::prepare_compaction(&active, self.config.compaction)
-            .ok_or_else(|| {
-                CompactionError::NothingToCompact(
-                    if matches!(
-                        active.last().map(|entry| &entry.payload),
-                        Some(EntryPayload::Compaction(_))
-                    ) {
-                        "Already compacted"
-                    } else {
-                        "Nothing to compact (session too small)"
-                    },
-                )
-            })?;
+        let preparation = {
+            let branch = self.branch();
+            crate::compaction::prepare_compaction(&branch, self.config.compaction).ok_or_else(
+                || {
+                    CompactionError::NothingToCompact(
+                        if matches!(
+                            branch.last().map(|entry| &entry.payload),
+                            Some(EntryPayload::Compaction(_))
+                        ) {
+                            "Already compacted"
+                        } else {
+                            "Nothing to compact (session too small)"
+                        },
+                    )
+                },
+            )?
+        };
         let mut usage = Usage::default();
         let history_summary = if preparation.is_split_turn {
             if preparation.messages_to_summarize.is_empty() {
@@ -655,8 +664,8 @@ impl Agent {
 
     /// 日志里的消息（不含模型/档位切换条目），供界面与测试使用。
     pub fn history(&self) -> Vec<Message> {
-        self.active_entries()
-            .iter()
+        self.branch()
+            .into_iter()
             .filter_map(|entry| match &entry.payload {
                 EntryPayload::Message(Message::System(_)) => None,
                 EntryPayload::Message(message) => Some(message.clone()),
@@ -715,8 +724,7 @@ impl Agent {
         self.active_leaf_id = None;
         self.last_entry_id = None;
         self.session_id = SessionId::new_v4();
-        self.context_usage.used_tokens = estimate_entries_tokens(&self.active_entries());
-        self.context_usage.unknown = false;
+        self.count_context();
         self.load_plugins();
     }
 
@@ -725,8 +733,7 @@ impl Agent {
             target_id: target_id.to_owned(),
         });
         emit(AgentEvent::EntryAppended { entry });
-        self.context_usage =
-            crate::context::context_usage(&self.active_entries(), self.model.context_window());
+        self.count_context();
     }
 
     /// 溢出后的恢复：把失败的回复移出上下文，再压缩；返回是否可以重发请求。
@@ -817,7 +824,7 @@ impl Agent {
                 &mut emit,
             );
         }
-        if !self.active_entries().is_empty()
+        if self.active_leaf_id.is_some()
             && !self.context_usage.unknown
             && crate::compaction::should_compact(
                 self.context_usage.used_tokens,
@@ -896,11 +903,9 @@ impl Agent {
                 let message = loop {
                     emit(AgentEvent::AssistantStarted);
                     emit(AgentEvent::ModelThinking { round: round + 1 });
-                    let active = self.active_entries();
-                    let adapter_identity = self.model.adapter_identity();
-                    let context = crate::context::project_entries_for_model(
-                        &active,
-                        &adapter_identity,
+                    let context = crate::context::project_branch(
+                        &self.branch(),
+                        Some(&self.model.adapter_identity()),
                         |id, source| self.model.normalize_tool_call_id(id, source),
                     );
                     let request = CompletionRequest {
@@ -1118,11 +1123,7 @@ impl Agent {
                             self.model.context_window(),
                             self.config.compaction,
                         ))
-                        && {
-                            let active = self.active_entries();
-                            crate::compaction::prepare_compaction(&active, self.config.compaction)
-                                .is_some()
-                        };
+                        && self.can_compact();
                     if should_compact {
                         let completed_run =
                             finish_run(text, usage, rounds, TurnEndReason::Completed, &mut emit);
@@ -1213,13 +1214,12 @@ impl Agent {
     }
 
     fn image_input_error(&self) -> Option<String> {
-        let active = self.active_entries();
-        let has_images = crate::context::projected_entries(&active)
-            .into_iter()
+        let has_images = crate::context::projected_entries(&self.branch())
+            .iter()
             .flat_map(|(_, messages)| messages)
             .any(|message| {
                 matches!(
-                    message,
+                    message.as_ref(),
                     Message::UserWithImages { images, .. }
                         | Message::ToolResultWithImages { images, .. }
                         if !images.is_empty()
@@ -1236,8 +1236,7 @@ impl Agent {
     fn append_message(&mut self, mut message: Message, emit: &mut impl FnMut(AgentEvent)) {
         self.stamp_message_metadata(&mut message);
         self.push_entry(EntryPayload::Message(message.clone()));
-        self.context_usage =
-            crate::context::context_usage(&self.active_entries(), self.model.context_window());
+        self.count_context();
         emit(AgentEvent::MessageAdded { message });
         emit(AgentEvent::ContextUsageChanged {
             context_usage: self.context_usage,

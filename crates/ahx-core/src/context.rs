@@ -3,32 +3,36 @@ use crate::{
     AdapterIdentity, AssistantMessage, ContentBlock, Message, StopReason, ToolCall,
     ToolResultMessage, UserMessage,
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    borrow::{Borrow, Cow},
+    collections::{HashMap, HashSet},
+};
 
 /// 按 Pi 的 chars/4 规则估算追加日志的上下文 token 数。
-pub fn estimate_context_tokens(messages: &[Message]) -> u64 {
+pub fn estimate_context_tokens<M: Borrow<Message>>(messages: &[M]) -> u64 {
     let last_usage = messages
         .iter()
         .enumerate()
         .rev()
-        .find_map(|(index, message)| {
-            let Message::Assistant(assistant) = message else {
-                return None;
-            };
-            let tokens = assistant_usage_tokens(assistant)?;
-            Some((index, tokens))
-        });
+        .find_map(|(index, message)| Some((index, usage_tokens(message.borrow())?)));
     match last_usage {
-        Some((index, usage_tokens)) => usage_tokens.saturating_add(
-            messages[index + 1..]
-                .iter()
-                .map(estimate_message_tokens)
-                .fold(0, u64::saturating_add),
-        ),
-        None => messages
-            .iter()
-            .map(estimate_message_tokens)
-            .fold(0, u64::saturating_add),
+        Some((index, tokens)) => tokens.saturating_add(estimate_sum(&messages[index + 1..])),
+        None => estimate_sum(messages),
+    }
+}
+
+fn estimate_sum<M: Borrow<Message>>(messages: &[M]) -> u64 {
+    messages
+        .iter()
+        .map(|message| estimate_message_tokens(message.borrow()))
+        .fold(0, u64::saturating_add)
+}
+
+/// 这条消息带的用量；不是成功的回复时没有。
+fn usage_tokens(message: &Message) -> Option<u64> {
+    match message {
+        Message::Assistant(assistant) => assistant_usage_tokens(assistant),
+        _ => None,
     }
 }
 
@@ -95,7 +99,12 @@ fn utf16_len(text: &str) -> usize {
 
 /// 从叶节点沿 parentId 回溯，返回 root-first 的真实分支。
 pub fn branch_entries(entries: &[Entry], leaf_id: Option<&str>) -> Vec<Entry> {
-    let by_id: std::collections::HashMap<_, _> = entries
+    branch(entries, leaf_id).into_iter().cloned().collect()
+}
+
+/// 同 [`branch_entries`]，只借用。跑了几天的会话有几百 MB，每条消息都要用到，不能每次复制。
+pub(crate) fn branch<'a>(entries: &'a [Entry], leaf_id: Option<&str>) -> Vec<&'a Entry> {
+    let by_id: HashMap<_, _> = entries
         .iter()
         .map(|entry| (entry.id.as_str(), entry))
         .collect();
@@ -106,7 +115,7 @@ pub fn branch_entries(entries: &[Entry], leaf_id: Option<&str>) -> Vec<Entry> {
         if !visited.insert(entry.id.as_str()) {
             break;
         }
-        branch.push(entry.clone());
+        branch.push(entry);
         current = entry
             .parent_id
             .as_deref()
@@ -118,37 +127,43 @@ pub fn branch_entries(entries: &[Entry], leaf_id: Option<&str>) -> Vec<Entry> {
 
 /// 最新追加条目作为叶节点，供持久化会话恢复时选择活动分支。
 pub fn active_branch_entries(entries: &[Entry]) -> Vec<Entry> {
-    branch_entries(entries, entries.last().map(|entry| entry.id.as_str()))
+    active_branch(entries).into_iter().cloned().collect()
+}
+
+pub(crate) fn active_branch(entries: &[Entry]) -> Vec<&Entry> {
+    branch(entries, entries.last().map(|entry| entry.id.as_str()))
+}
+
+fn borrowed<E: Borrow<Entry>>(
+    entries: &[E],
+) -> impl DoubleEndedIterator<Item = &Entry> + ExactSizeIterator {
+    entries.iter().map(Borrow::borrow)
 }
 
 /// 最新检查点、保留的尾部以及检查点之后的条目。
-pub fn context_entries(entries: &[Entry]) -> Vec<&Entry> {
-    let Some(index) = entries
-        .iter()
-        .rposition(|entry| matches!(entry.payload, EntryPayload::Compaction(_)))
-    else {
-        return entries.iter().collect();
+pub fn context_entries<E: Borrow<Entry>>(branch: &[E]) -> Vec<&Entry> {
+    let mut entries = borrowed(branch).enumerate().rev();
+    let checkpoint = entries.find_map(|(index, entry)| match &entry.payload {
+        EntryPayload::Compaction(compaction) => Some((index, entry, compaction)),
+        _ => None,
+    });
+    let Some((index, checkpoint, compaction)) = checkpoint else {
+        return borrowed(branch).collect();
     };
-    let EntryPayload::Compaction(compaction) = &entries[index].payload else {
-        unreachable!()
-    };
-    let mut context = vec![&entries[index]];
-    if let Some(start) = entries[..index]
-        .iter()
-        .position(|entry| entry.id == compaction.first_kept_entry_id)
-    {
-        context.extend(
-            entries[start..index].iter().filter(|entry| {
-                !matches!(entry.payload, EntryPayload::Message(Message::System(_)))
-            }),
-        );
-    }
-    context.extend(&entries[index + 1..]);
-    context
+    let kept = borrowed(&branch[..index])
+        .skip_while(|entry| entry.id != compaction.first_kept_entry_id)
+        .filter(|entry| !matches!(entry.payload, EntryPayload::Message(Message::System(_))));
+    std::iter::once(checkpoint)
+        .chain(kept)
+        .chain(borrowed(&branch[index + 1..]))
+        .collect()
 }
 
-pub(crate) fn projected_entries(entries: &[Entry]) -> Vec<(&Entry, Vec<Message>)> {
-    let selected = context_entries(entries);
+/// 上下文里的每个条目，以及它给模型看的消息。
+pub(crate) fn projected_entries<E: Borrow<Entry>>(
+    branch: &[E],
+) -> Vec<(&Entry, Vec<Cow<'_, Message>>)> {
+    let selected = context_entries(branch);
     let omitted: HashSet<&str> = selected
         .iter()
         .filter_map(|entry| match &entry.payload {
@@ -160,36 +175,43 @@ pub(crate) fn projected_entries(entries: &[Entry]) -> Vec<(&Entry, Vec<Message>)
         .into_iter()
         .enumerate()
         .map(|(index, entry)| {
-            let messages = if omitted.contains(entry.id.as_str()) {
-                Vec::new()
-            } else {
-                match &entry.payload {
-                    EntryPayload::Message(message) => vec![message.clone()],
-                    EntryPayload::Compaction(compaction) if index == 0 => {
-                        let mut messages = Vec::new();
-                        if let Some(system) = &compaction.system_message {
-                            messages.push(Message::System(system.clone()));
-                        }
-                        messages.push(Message::CompactionSummary {
-                            summary: compaction.summary.clone(),
-                            tokens_before: compaction.tokens_before,
-                        });
-                        messages
-                    }
-                    EntryPayload::TurnStatus { .. } => Vec::new(),
-                    _ => Vec::new(),
+            let messages = match &entry.payload {
+                _ if omitted.contains(entry.id.as_str()) => Vec::new(),
+                EntryPayload::Message(message) => vec![Cow::Borrowed(message)],
+                EntryPayload::Compaction(compaction) if index == 0 => {
+                    let system = compaction.system_message.clone().map(Message::System);
+                    let summary = Message::CompactionSummary {
+                        summary: compaction.summary.clone(),
+                        tokens_before: compaction.tokens_before,
+                    };
+                    system
+                        .into_iter()
+                        .chain([summary])
+                        .map(Cow::Owned)
+                        .collect()
                 }
+                _ => Vec::new(),
             };
             (entry, messages)
         })
         .collect()
 }
 
-fn projected_messages(entries: &[Entry]) -> Vec<Message> {
-    let branch = active_branch_entries(entries);
-    projected_entries(&branch)
-        .into_iter()
+/// 一条分支发给模型的消息。
+pub(crate) fn project_branch<E: Borrow<Entry>>(
+    branch: &[E],
+    target: Option<&AdapterIdentity>,
+    normalize_tool_call_id: impl FnMut(&str, &AssistantMessage) -> String,
+) -> Vec<Message> {
+    let projected = projected_entries(branch);
+    let messages: Vec<&Message> = projected
+        .iter()
         .flat_map(|(_, messages)| messages)
+        .map(AsRef::as_ref)
+        .collect();
+    transform_messages(&messages, target, normalize_tool_call_id)
+        .into_iter()
+        .filter(|message| !matches!(message, Message::System(_)))
         .collect()
 }
 
@@ -198,59 +220,59 @@ pub fn project_entries_for_model(
     target: &AdapterIdentity,
     normalize_tool_call_id: impl FnMut(&str, &AssistantMessage) -> String,
 ) -> Vec<Message> {
-    let messages = projected_messages(entries);
-    transform_messages(&messages, Some(target), normalize_tool_call_id)
-        .into_iter()
-        .filter(|message| !matches!(message, Message::System(_)))
-        .collect()
+    project_branch(
+        &active_branch(entries),
+        Some(target),
+        normalize_tool_call_id,
+    )
 }
 
 pub fn project_entries(entries: &[Entry]) -> Vec<Message> {
-    let messages = projected_messages(entries);
-    transform_messages(&messages, None, |id, _| id.to_owned())
-        .into_iter()
-        .filter(|message| !matches!(message, Message::System(_)))
-        .collect()
+    project_branch(&active_branch(entries), None, |id, _| id.to_owned())
 }
 
 pub fn estimate_entries_tokens(entries: &[Entry]) -> u64 {
-    let branch = active_branch_entries(entries);
-    let projected = projected_entries(&branch);
-    let messages = projected
-        .iter()
-        .flat_map(|(_, messages)| messages.iter().cloned())
-        .collect::<Vec<_>>();
-    let invalidating = branch.iter().rposition(|entry| {
+    context_usage(&active_branch(entries), 0).used_tokens
+}
+
+pub(crate) fn context_usage<E: Borrow<Entry>>(
+    branch: &[E],
+    context_window: u64,
+) -> crate::ContextUsage {
+    let projected = projected_entries(branch);
+    // 第 `index` 条之后有没有带用量的回复。上下文的末尾就是它之后的那些条目。
+    let answered_since = |index: usize| {
+        let after = branch.len() - index - 1;
+        let recent = projected[projected.len() - after..].iter();
+        recent
+            .flat_map(|(_, messages)| messages)
+            .any(|message| usage_tokens(message).is_some())
+    };
+    let last = |wanted: fn(&EntryPayload) -> bool| {
+        borrowed(branch).rposition(|entry| wanted(&entry.payload))
+    };
+    let compacted = last(|payload| matches!(payload, EntryPayload::Compaction(_)));
+    let edited = last(|payload| {
         matches!(
-            entry.payload,
+            payload,
             EntryPayload::Compaction(_) | EntryPayload::ContextOmission { .. }
         )
     });
-    if let Some(boundary) = invalidating {
-        let usage_source = projected.iter().rev().find(|(_, messages)| messages.iter().any(|message| matches!(message, Message::Assistant(assistant) if assistant_usage_tokens(assistant).is_some())));
-        if usage_source.is_none_or(|(source, _)| {
-            !branch[boundary + 1..]
-                .iter()
-                .any(|entry| entry.id == source.id)
-        }) {
-            return messages.iter().map(estimate_message_tokens).sum();
-        }
-    }
-    estimate_context_tokens(&messages)
-}
 
-pub(crate) fn context_usage(entries: &[Entry], context_window: u64) -> crate::ContextUsage {
-    let branch = active_branch_entries(entries);
-    let unknown = branch.iter().rposition(|entry| matches!(entry.payload, EntryPayload::Compaction(_))).is_some_and(|boundary| {
-        !projected_entries(&branch).iter().any(|(entry, messages)| {
-            branch[boundary + 1..].iter().any(|candidate| candidate.id == entry.id)
-                && messages.iter().any(|message| matches!(message, Message::Assistant(assistant) if assistant_usage_tokens(assistant).is_some()))
-        })
-    });
+    let messages: Vec<&Message> = projected
+        .iter()
+        .flat_map(|(_, messages)| messages)
+        .map(AsRef::as_ref)
+        .collect();
     crate::ContextUsage {
-        used_tokens: estimate_entries_tokens(&branch),
+        // 上下文改过之后，之前的回复带的用量就不作数了。
+        used_tokens: if edited.is_some_and(|index| !answered_since(index)) {
+            estimate_sum(&messages)
+        } else {
+            estimate_context_tokens(&messages)
+        },
         context_window,
-        unknown,
+        unknown: compacted.is_some_and(|index| !answered_since(index)),
     }
 }
 
@@ -261,14 +283,15 @@ pub fn compaction_summary_text(summary: &str) -> String {
 }
 
 /// 按 adapter 身份转换历史，并恢复工具调用结果序列。
-pub fn transform_messages(
-    messages: &[Message],
+pub fn transform_messages<M: Borrow<Message>>(
+    messages: &[M],
     target: Option<&AdapterIdentity>,
     mut normalize_tool_call_id: impl FnMut(&str, &AssistantMessage) -> String,
 ) -> Vec<Message> {
     let mut id_map: HashMap<String, String> = HashMap::new();
     let transformed = messages
         .iter()
+        .map(Borrow::<Message>::borrow)
         .map(|message| match message {
             Message::System(_) | Message::User(_) | Message::UserWithImages { .. } => {
                 message.clone()
@@ -589,7 +612,7 @@ mod tests {
 
     #[test]
     fn empty_context_usage_is_zero() {
-        assert_eq!(estimate_context_tokens(&[]), 0);
+        assert_eq!(estimate_context_tokens::<Message>(&[]), 0);
     }
 
     #[test]
