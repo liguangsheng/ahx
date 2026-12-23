@@ -85,6 +85,8 @@ pub(crate) enum Target {
     Title(usize),
     /// 第几项里写着 `… 110 more lines` 的那一行，点了列出全部。
     More(usize),
+    /// 第几项里写着 `… 12 steps` 的那一行，点了进到那个子代理里。
+    Inside(usize),
 }
 
 /// 对话流里的一行：第几项的第几行。
@@ -251,6 +253,8 @@ pub(crate) struct Transcript {
     live: Option<usize>,
     /// 刚正常结束的一轮，结尾那一行是第几项。
     finished: Option<usize>,
+    /// 正在放进来的事是什么时候发生的，思考的用时按它算。
+    time: Option<Instant>,
 }
 
 // 内容
@@ -331,12 +335,21 @@ impl Transcript {
         }
     }
 
+    /// 接下来放进来的事是 `at` 发生的，可能早就过去了，例如刚进到一个子代理里时补上的。
+    pub(crate) fn set_time(&mut self, at: Instant) {
+        self.time = Some(at);
+    }
+
+    fn time(&self) -> Instant {
+        self.time.unwrap_or_else(Instant::now)
+    }
+
     /// 追加 thinking；换成别的内容后另起一项。正在生成的要计时，从记录里还原的不计。
     pub(crate) fn think(&mut self, delta: &str, generating: bool) {
         if !self.append(delta, |item| matches!(item, Item::Thinking(_))) {
             self.begin(Item::Thinking(Thought {
                 text: delta.to_owned(),
-                started: generating.then(Instant::now),
+                started: generating.then(|| self.time()),
                 took: None,
             }));
         }
@@ -380,9 +393,12 @@ impl Transcript {
         let Some(live) = self.live.take() else {
             return;
         };
+        let time = self.time();
         let entry = &mut self.entries[live];
         if let Item::Thinking(thought) = &mut entry.item {
-            thought.took = thought.started.map(|started| started.elapsed());
+            thought.took = thought
+                .started
+                .map(|started| time.saturating_duration_since(started));
             entry.changed();
             if let Role::Step(run) = entry.role {
                 self.settle(run);
@@ -450,6 +466,7 @@ impl Transcript {
         match target {
             Target::Title(index) => self.toggle(index, expanded, hide_thinking),
             Target::More(index) => self.entries[index].fold = Fold::Open,
+            Target::Inside(_) => return,
         }
         self.view = View::Clicked(self.top);
     }
@@ -485,6 +502,9 @@ impl Transcript {
         let (target, start) = match row {
             _ if row < drawn.handle => (Target::Title(at.entry), 1),
             _ if drawn.more == Some(row) => (Target::More(at.entry), self.text_start(at) - 1),
+            _ if drawn.inside.as_ref().is_some_and(|(line, _)| *line == row) => {
+                (Target::Inside(at.entry), self.text_start(at) - 1)
+            }
             _ => return None,
         };
         // 第一行右端可能还有用时，它不属于标题。
@@ -495,6 +515,12 @@ impl Transcript {
         };
         // 右边多留一列，最右一列是滚动条的。
         Some((target, start..(end + 1).min(key.width.saturating_sub(1))))
+    }
+
+    /// 第 `index` 项点了进到哪个子代理里，见 [`Target::Inside`]。
+    pub(crate) fn inside(&self, index: usize) -> Option<&str> {
+        let (_, drawn) = self.entries.get(index)?.rendered.as_ref()?;
+        drawn.inside.as_ref().map(|(_, id)| id.as_str())
     }
 
     /// 全部重新跟随全局开关。
@@ -719,7 +745,8 @@ impl Transcript {
     }
 
     fn prompt_near(&self, from: Position, step: isize) -> Position {
-        let prompt = |entry: &usize| matches!(self.entries[*entry].item, Item::User(_));
+        let prompt =
+            |entry: &usize| matches!(self.entries[*entry].item, Item::User(_) | Item::Told(_));
         // 前面有一行空行，停在消息块的第一行。
         let at = |entry| Position { entry, row: 1 };
         if step < 0 {

@@ -28,7 +28,7 @@ fn branches() -> [Entry; 6] {
 }
 
 fn picker(app: &App) -> &TreePicker {
-    match &app.dialog {
+    match &app.main.dialog {
         Some(Dialog::Tree(picker)) => picker,
         _ => panic!("会话树没有打开"),
     }
@@ -40,7 +40,7 @@ fn shown(row: &Row) -> &str {
 }
 
 fn select(app: &mut App, text: &str) {
-    let Some(Dialog::Tree(picker)) = &mut app.dialog else {
+    let Some(Dialog::Tree(picker)) = &mut app.main.dialog else {
         panic!("会话树没有打开");
     };
     let visible = picker.visible();
@@ -79,16 +79,16 @@ fn logged(log: &SessionLog) -> Vec<Entry> {
 async fn escape_twice_opens_the_tree() {
     let mut app = app_with(chain([user("root")])).await;
     press(&mut app, KeyCode::Esc).await;
-    assert!(app.dialog.is_none());
+    assert!(app.main.dialog.is_none());
     press(&mut app, KeyCode::Esc).await;
-    assert!(matches!(app.dialog, Some(Dialog::Tree(_))));
+    assert!(matches!(app.main.dialog, Some(Dialog::Tree(_))));
 
     // 有草稿时不打开。
     let mut app = app_with(chain([user("root")])).await;
     type_text(&mut app, "draft").await;
     press(&mut app, KeyCode::Esc).await;
     press(&mut app, KeyCode::Esc).await;
-    assert!(app.dialog.is_none());
+    assert!(app.main.dialog.is_none());
 }
 
 #[tokio::test]
@@ -133,7 +133,7 @@ async fn filters_hide_kinds_of_entries_and_search_narrows_them() {
     press(&mut app, KeyCode::Esc).await;
     assert_eq!(picker(&app).visible().len(), 6);
     press(&mut app, KeyCode::Esc).await;
-    assert!(app.dialog.is_none());
+    assert!(app.main.dialog.is_none());
 }
 
 #[tokio::test]
@@ -226,7 +226,7 @@ async fn startup_restores_the_active_branch_and_keeps_the_other_in_the_tree() {
             ]
         );
         press(&mut app, KeyCode::Up).await;
-        assert_eq!(app.editor.text(), "old prompt");
+        assert_eq!(app.main.editor.text(), "old prompt");
     }
 }
 
@@ -236,8 +236,8 @@ async fn choosing_a_prompt_goes_back_before_it_and_puts_it_in_the_editor() {
     submit(&mut app, "/tree").await;
     select(&mut app, "old prompt");
     press(&mut app, KeyCode::Enter).await;
-    assert!(app.dialog.is_none());
-    assert_eq!(app.editor.text(), "old prompt");
+    assert!(app.main.dialog.is_none());
+    assert_eq!(app.main.editor.text(), "old prompt");
     assert_eq!(prompts(&app).await, ["root"]);
     assert_eq!(logged(&app.log).len(), 6);
 }
@@ -259,7 +259,7 @@ async fn an_empty_session_has_no_tree() {
     assert_eq!(last_notice(&app), "No entries in session");
     submit(&mut app, "/fork").await;
     assert_eq!(last_notice(&app), "No messages to fork from");
-    assert!(app.dialog.is_none());
+    assert!(app.main.dialog.is_none());
 }
 
 async fn stored_app(root: &Path, entries: &[Entry]) -> (App, SessionStore, PathBuf) {
@@ -286,7 +286,7 @@ async fn forking_copies_the_path_before_the_chosen_prompt() {
     type_text(&mut app, "second").await;
     press(&mut app, KeyCode::Enter).await;
 
-    assert_eq!(app.editor.text(), "second task");
+    assert_eq!(app.main.editor.text(), "second task");
     assert_eq!(prompts(&app).await, ["first task"]);
     let path = app.log.path().unwrap();
     assert_ne!(path, source);
@@ -364,7 +364,7 @@ async fn compacted_history_is_read_back_from_the_session() {
         submit(&mut app, "/fork").await;
         select(&mut app, "second task");
         press(&mut app, KeyCode::Enter).await;
-        assert_eq!(app.editor.text(), "second task");
+        assert_eq!(app.main.editor.text(), "second task");
         assert_eq!(prompts(&app).await, ["first task"]);
         assert_eq!(logged(&app.log).len(), 2);
         assert_eq!(app.log.path().is_none(), read_only);
@@ -377,7 +377,7 @@ async fn forking_the_first_prompt_starts_an_unwritten_session() {
     let (mut app, ..) = stored_app(root.path(), &chain([user("first prompt")])).await;
     submit(&mut app, "/fork").await;
     press(&mut app, KeyCode::Enter).await;
-    assert_eq!(app.editor.text(), "first prompt");
+    assert_eq!(app.main.editor.text(), "first prompt");
     assert!(!app.log.path().unwrap().exists());
     let entries = logged(&app.log);
     assert!(matches!(

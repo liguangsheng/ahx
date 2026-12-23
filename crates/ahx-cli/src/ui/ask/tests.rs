@@ -93,7 +93,7 @@ async fn play(app: &mut App, keys: &Value) {
 }
 
 fn screen(app: &mut App, width: u16, rows: u16) -> Vec<Line<'static>> {
-    let Some(Dialog::Ask(ask)) = &mut app.dialog else {
+    let Some(Dialog::Ask(ask)) = &mut app.main.dialog else {
         panic!("对话框已经关了");
     };
     panel(ask, &Theme::markers(), Rect::new(0, 0, width, rows), rows).lines
@@ -138,7 +138,7 @@ async fn dialog_matches_the_extension() {
             }
         }
         play(&mut app, &scene["last"]).await;
-        assert!(app.dialog.is_none(), "{name}");
+        assert!(app.main.dialog.is_none(), "{name}");
         assert_eq!(answer.await.unwrap(), reply(&scene["reply"]), "{name}");
     }
     assert!(different.is_empty(), "{}", different.join("\n"));

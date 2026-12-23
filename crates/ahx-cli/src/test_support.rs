@@ -1,5 +1,5 @@
 use crate::{
-    app::App,
+    app::{App, Conversation},
     transcript::{Item, NoticeKind},
 };
 use ahx_core::{
@@ -147,7 +147,7 @@ pub(crate) async fn type_text(app: &mut App, text: &str) {
 
 /// 输入一段文字并按 Enter；直接写进输入框，不触发补全菜单。
 pub(crate) async fn submit(app: &mut App, text: &str) {
-    app.editor.set_text(text);
+    app.here_mut().editor.set_text(text);
     press(app, KeyCode::Enter).await;
 }
 
@@ -228,12 +228,18 @@ pub(crate) fn chain(messages: impl IntoIterator<Item = Message>) -> Vec<Entry> {
 /// 对话流的内容，一项一行，不含启动头和步骤并成的那一行。
 /// 例如 `user: 你好`、`read Done: 文件内容`、`· 提示`、`! 警告`、`✗ 错误`。
 pub(crate) fn outline(app: &App) -> Vec<String> {
-    app.transcript
+    outline_of(&app.main)
+}
+
+pub(crate) fn outline_of(conversation: &Conversation) -> Vec<String> {
+    conversation
+        .transcript
         .items()
         .filter_map(|item| {
             Some(match item {
                 Item::Header(_) | Item::Work(_) => return None,
                 Item::User(text) => format!("user: {text}"),
+                Item::Told(text) => format!("told: {text}"),
                 Item::Thinking(thought) => format!("thinking: {}", thought.text.trim()),
                 Item::Reply(text) => format!("reply: {}", text.trim()),
                 Item::Tool(call) => {
@@ -259,7 +265,7 @@ pub(crate) fn outline(app: &App) -> Vec<String> {
 
 /// 最近一条提示、警告或错误。
 pub(crate) fn last_notice(app: &App) -> String {
-    let notices = app.transcript.items().rev();
+    let notices = app.main.transcript.items().rev();
     notices
         .filter_map(|item| match item {
             Item::Notice { text, .. } => Some(text.clone()),

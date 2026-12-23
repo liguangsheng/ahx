@@ -148,7 +148,7 @@ pub(super) fn thinking(picker: &ThinkingPicker, app: &App, width: usize) -> Pane
     ];
     for (index, level) in picker.levels.iter().enumerate() {
         let selected = index == picker.selected;
-        let mark = if *level == app.thinking_level {
+        let mark = if *level == app.main.thinking_level {
             "✓ "
         } else {
             "  "

@@ -21,7 +21,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     if area.is_empty() {
         return;
     }
-    let home = app.home.clone();
+    let mut transcript = std::mem::take(&mut app.here_mut().transcript);
     let env = Env {
         theme: &app.theme,
         width: usize::from(area.width),
@@ -32,29 +32,31 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         },
         hide_thinking: app.hide_thinking,
         workspace: &app.workspace,
-        home: home.as_deref(),
+        home: app.home.as_deref(),
     };
-    app.visible = app.transcript.lay_out(&env, usize::from(area.height));
+    app.visible = transcript.lay_out(&env, usize::from(area.height));
+    app.here_mut().transcript = transcript;
+    let transcript = &app.here().transcript;
     let hovered = app.hovered();
     for (index, at) in app.visible.iter().enumerate() {
-        let Some(line) = app.transcript.line(*at) else {
+        let Some(line) = transcript.line(*at) else {
             continue;
         };
         let row = Rect::new(area.x, area.y + index as u16, area.width, 1);
         draw_line(frame, row, line);
-        if let Some((target, columns)) = app.transcript.target(*at)
+        if let Some((target, columns)) = transcript.target(*at)
             && hovered == Some(target)
         {
             light_up(frame, row, line.style.bg, columns, &app.theme);
         }
-        if let Some(light) = app.transcript.light(*at) {
+        if let Some(light) = transcript.light(*at) {
             light::draw(frame.buffer_mut(), row, light, app);
         }
     }
     highlight_selection(frame, area, app);
 
     scrollbar(frame, area, app);
-    if !app.transcript.following() {
+    if !app.here().transcript.following() {
         let size = (text_width(JUMP) as u16).min(area.width);
         let place = Rect::new(area.x + (area.width - size) / 2, area.bottom() - 1, size, 1);
         let style = app
@@ -96,7 +98,7 @@ fn light_up(
 /// 滚动后显示一小会儿，指针移到右边缘时也显示。
 fn scrollbar(frame: &mut Frame, area: Rect, app: &mut App) {
     app.regions.scrollbar = Rect::ZERO;
-    let Some(thumb) = app.transcript.thumb(usize::from(area.width)) else {
+    let Some(thumb) = app.here().transcript.thumb(usize::from(area.width)) else {
         return;
     };
     if !app.scrollbar_visible() {

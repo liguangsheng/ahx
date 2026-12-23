@@ -5,31 +5,31 @@ use super::*;
 impl App {
     /// Alt-Enter：等这一轮结束再发。
     pub(super) fn queue_follow_up(&mut self) {
-        let prompt = self.editor.take();
+        let prompt = self.main.editor.take();
         if prompt.is_empty() {
             return;
         }
-        self.editor.remember(&prompt);
+        self.main.editor.remember(&prompt);
         self.completion = None;
-        self.queued_messages = self.agent_queue.follow_up(prompt);
-        self.transcript.follow();
+        self.main.queued_messages = self.agent_queue.follow_up(prompt);
+        self.main.transcript.follow();
     }
 
     /// 把排队的消息放回输入框，返回条数。
     pub(crate) fn restore_queued_messages(&mut self) -> usize {
         let pending = self.agent_queue.clear();
         let count = pending.steering.len() + pending.follow_up.len();
-        self.queued_messages = QueueSnapshot::default();
+        self.main.queued_messages = QueueSnapshot::default();
         if count == 0 {
             return 0;
         }
         let mut messages = pending.steering;
         messages.extend(pending.follow_up);
-        let current = self.editor.expanded();
+        let current = self.main.editor.expanded();
         if !current.trim().is_empty() {
             messages.push(current);
         }
-        self.editor.set_text(&messages.join("\n\n"));
+        self.main.editor.set_text(&messages.join("\n\n"));
         self.completion = None;
         count
     }
@@ -37,16 +37,16 @@ impl App {
     /// 空闲时为排队的消息，或者后台送来的结果起一轮。
     pub(crate) fn start_queued_turn(&mut self) -> bool {
         // 选着会话或分支时先不动：对话马上可能换掉。
-        let notices = self.agent_queue.has_notices() && !self.quiet && self.dialog.is_none();
+        let notices = self.agent_queue.has_notices() && !self.quiet && self.main.dialog.is_none();
         let waiting = self.agent_queue.has_items() || notices;
-        if self.busy || self.turn_task.is_some() || !waiting {
+        if self.main.busy || self.turn_task.is_some() || !waiting {
             return false;
         }
         self.quiet = false;
         let cancellation = self.begin_work();
         let agent = Arc::clone(&self.agent);
         let events = self.event_tx.clone();
-        let thinking_level = self.thinking_level;
+        let thinking_level = self.main.thinking_level;
         let timer = events::Timer::start(self.questions.clone());
         self.turn_task = Some(tokio::spawn(async move {
             let mut agent = agent.lock().await;

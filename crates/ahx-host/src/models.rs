@@ -7,8 +7,8 @@ use crate::{
 use ahx_agent::ModelChoice;
 use ahx_anthropic::{Anthropic, AnthropicConfig};
 use ahx_core::{
-    AssistantMessage, CompletionRequest, DeltaSink, Model, ModelError, TextSink, ThinkingLevel,
-    ThinkingSettings, async_trait,
+    AssistantMessage, CompletionRequest, DEFAULT_CONTEXT_WINDOW, DeltaSink, Model, ModelError,
+    TextSink, ThinkingLevel, ThinkingSettings, async_trait,
 };
 use ahx_google::{Google, GoogleConfig};
 use ahx_openai::{OpenAiCompatible, OpenAiConfig, OpenAiResponses};
@@ -28,6 +28,7 @@ pub struct Entry {
     /// 不能切换的原因：协议没有 adapter，或配置无法解析。
     pub problem: Option<String>,
     reads_images: bool,
+    pub(crate) context_window: u64,
     cost: Option<Cost>,
     search: String,
 }
@@ -464,6 +465,7 @@ fn entry(
             provider_name: config.provider_name,
             api: config.api,
             reads_images: config.supports_images,
+            context_window: config.context_window,
             cost: config.cost,
         },
         Err(error) => Entry {
@@ -477,6 +479,7 @@ fn entry(
             api: String::new(),
             problem: Some(format!("{error:#}")),
             reads_images: false,
+            context_window: DEFAULT_CONTEXT_WINDOW,
             cost: None,
             search: model_ref.to_owned(),
         },

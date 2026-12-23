@@ -41,14 +41,14 @@ async fn dialog_waits_until_the_user_stops_typing() {
 
     assert!(!app.poll_questions());
     type_text(&mut app, "1").await;
-    assert!(app.dialog.is_none() && !app.bell, "手上的数字还是草稿");
+    assert!(app.main.dialog.is_none() && !app.bell, "手上的数字还是草稿");
 
     app.last_typed = app.last_typed.map(|at| at - QUIET);
     assert!(app.poll_questions() && app.bell);
     press(&mut app, KeyCode::Char('1')).await;
     let reply = task.await.unwrap();
     assert_eq!(reply.answers, [answer(&[0], None)]);
-    assert_eq!(app.editor.text(), "草稿1", "草稿原样保留");
+    assert_eq!(app.main.editor.text(), "草稿1", "草稿原样保留");
 }
 
 #[tokio::test]
@@ -65,7 +65,7 @@ async fn groups_are_shown_one_after_another_and_withdrawn_with_the_turn() {
     assert!(Screen::of(&mut app, 80, 24).contains("第二组？"));
     second.abort();
     assert!(second.await.is_err());
-    assert!(app.poll_questions() && app.dialog.is_none());
+    assert!(app.poll_questions() && app.main.dialog.is_none());
 }
 
 #[tokio::test]
@@ -114,7 +114,7 @@ async fn question_without_options_is_answered_in_words() {
 async fn editing_goes_to_the_answer_and_scrolling_to_the_conversation() {
     let (mut app, questions) = app_and_questions();
     let long = "一行\n\n".repeat(60);
-    app.transcript.push(Item::Reply(long));
+    app.main.transcript.push(Item::Reply(long));
     let task = ask(&questions, vec![question("哪个？", false)]).await;
     app.poll_questions();
     let bottom = Screen::of(&mut app, 80, 24).text();
@@ -125,12 +125,12 @@ async fn editing_goes_to_the_answer_and_scrolling_to_the_conversation() {
     app.handle_event(Event::Paste("粘贴\n两行".into())).await;
     ctrl(&mut app, 'g').await;
     assert!(matches!(app.detour.take(), Some(Detour::Editor(_))));
-    assert_eq!(app.editing().expanded(), "粘贴\n两行");
-    app.editing().set_text("改过的");
+    assert_eq!(app.main.editing().expanded(), "粘贴\n两行");
+    app.main.editing().set_text("改过的");
     press(&mut app, KeyCode::Enter).await;
     let reply = task.await.unwrap();
     assert_eq!(reply.answers, [answer(&[], Some("改过的"))]);
-    assert!(app.editor.is_empty());
+    assert!(app.main.editor.is_empty());
 }
 
 #[tokio::test]
@@ -163,7 +163,7 @@ async fn waiting_for_an_answer_does_not_keep_the_screen_busy() {
     start(&mut app, "ask", "ask_user_question");
     let task = ask(&questions, vec![question("哪个？", false)]).await;
     app.poll_questions();
-    assert!(app.dialog.is_some() && !app.animating());
+    assert!(app.main.dialog.is_some() && !app.animating());
     let row = |app: &mut App| {
         let screen = Screen::of(app, 80, 24);
         let (_, row) = screen.find("Ask");

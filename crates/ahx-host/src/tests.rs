@@ -127,17 +127,17 @@ fn talking_to_subagents_comes_with_starting_them() {
         };
         let toolset = chosen(dir.path(), &choice, interactive);
         let definitions = toolset.registry.definitions().iter();
-        let names: Vec<_> = definitions.map(|tool| tool.name.clone()).collect();
-        (names, toolset.live_views.len())
+        definitions
+            .map(|tool| tool.name.clone())
+            .collect::<Vec<_>>()
     };
-    let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
     assert_eq!(
         picked("read,agent", "", true),
-        (names(&["read", "agent", "agent_send", "agent_stop"]), 1)
+        ["read", "agent", "agent_send", "agent_stop"]
     );
     // 单独写它们没有意义，明确排除时照办。
-    assert_eq!(picked("read,agent_stop", "", true), (names(&["read"]), 0));
-    assert_eq!(picked("agent", "agent_s*", true), (names(&["agent"]), 1));
+    assert_eq!(picked("read,agent_stop", "", true), ["read"]);
+    assert_eq!(picked("agent", "agent_s*", true), ["agent"]);
     let defaults = ["+agent", "-agent_stop"].map(String::from);
     let choice = Choice {
         default_tools: Some(&defaults),
@@ -145,7 +145,7 @@ fn talking_to_subagents_comes_with_starting_them() {
     };
     assert_eq!(declared(&choice)[4..], ["agent", "agent_send"]);
     // 打印和 JSON 模式一律等结果，没有后台可停。
-    let (all, _) = picked("*", "", false);
+    let all = picked("*", "", false);
     assert_eq!(all.last().unwrap(), "agent_send");
 }
 

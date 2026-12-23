@@ -362,18 +362,19 @@ impl App {
     /// 有新的提问就弹出对话框，问题撤回了就关掉。返回是否需要重画。
     pub(crate) fn poll_questions(&mut self) -> bool {
         let pending = self.questions.pending();
-        if let Some(Dialog::Ask(open)) = &self.dialog {
+        if let Some(Dialog::Ask(open)) = &self.main.dialog {
             let withdrawn = pending.is_none_or(|(id, _)| id != open.id);
             if withdrawn {
-                self.dialog = None;
+                self.main.dialog = None;
             }
             return withdrawn;
         }
         let Some((id, questions)) = pending else {
             return false;
         };
-        let typing = self.last_typed.is_some_and(|at| at.elapsed() < QUIET);
-        if self.dialog.is_some() || typing {
+        // 在子代理里打字不要紧：回到主会话才看得到它。
+        let typing = self.visit.is_none() && self.last_typed.is_some_and(|at| at.elapsed() < QUIET);
+        if self.main.dialog.is_some() || typing {
             return false;
         }
         self.open(Dialog::Ask(Box::new(AskDialog::new(id, &questions))));
@@ -385,7 +386,7 @@ impl App {
         if self.scroll_key(key) {
             return;
         }
-        let Some(Dialog::Ask(ask)) = &mut self.dialog else {
+        let Some(Dialog::Ask(ask)) = &mut self.main.dialog else {
             return;
         };
         match ask.key(key) {
@@ -393,7 +394,7 @@ impl App {
             Step::EditExternally => self.edit_externally(),
             Step::Done(reply) => {
                 self.questions.answer(ask.id, reply);
-                self.dialog = None;
+                self.main.dialog = None;
             }
         }
     }

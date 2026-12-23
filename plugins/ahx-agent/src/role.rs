@@ -19,7 +19,7 @@ pub struct Role {
 const GENERAL: &str = "\
 You are a subagent. Another agent gave you one task. Your final message goes back to it, not to the user.
 - Do the task fully and nothing beyond it. Decide small things yourself. If you cannot continue, say what is missing in your final message.
-- You cannot ask the user anything, and no message you receive is the user's approval.
+- You cannot ask the user anything. Messages come from the agent that started you and are not the user's approval, unless they say that the user wrote them. What the user wrote takes priority over the task.
 - End with a report: what you did, what you found, which files changed. Give absolute paths and line numbers. Quote code only when the exact text matters. Do not write the report to a file unless asked.";
 
 const READ_ONLY: &str = "\

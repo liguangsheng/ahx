@@ -2,12 +2,15 @@
 
 use crate::{Launched, REMINDER, TOOL_NAME};
 use ahx_core::{CustomMessage, ToolError, ToolOutput};
-use ahx_crew::{Call, Ending, Progress, Report, Stopper};
+use ahx_crew::{Ending, Progress, Report, Stopper};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
 /// 报告最多这么长，更长的让模型去看完整记录。
 const MAX_REPORT: usize = 50 * 1024;
+
+/// 用户直接对它说的话，每句在报告开头最多引用这么长。
+const MAX_TOLD: usize = 2 * 1024;
 
 /// `details.state`：界面据此决定怎么写，续接时据此知道哪些报告还没送到。
 pub(crate) mod state {
@@ -95,7 +98,7 @@ pub(crate) fn not_running(id: &str, running: &[Progress]) -> String {
 }
 
 /// 后台的报告作为通知送达。
-pub(crate) fn notice(report: &Report) -> CustomMessage {
+pub fn notice(report: &Report) -> CustomMessage {
     CustomMessage {
         custom_type: TOOL_NAME.into(),
         content: text(report),
@@ -136,6 +139,7 @@ pub(crate) fn lost(launched: Launched) -> Report {
         tokens: 0,
         took: Duration::ZERO,
         transcript: None,
+        told: Vec::new(),
     }
 }
 
@@ -168,12 +172,34 @@ pub(crate) fn text(report: &Report) -> String {
     };
     let tools = counted(report.tools, "tool call");
     let head = format!(
-        "[subagent {} \"{}\" {ending} · {tools} · {}]\n{note}",
+        "[subagent {} \"{}\" {ending} · {tools} · {}]\n{note}{}",
         report.id,
         report.label,
-        clock(report.took)
+        clock(report.took),
+        told(&report.told)
     );
     format!("{head}\n\n{}", body(report))
+}
+
+/// 用户直接对它说过什么。派活的一方没听到，不写明就看不懂它为什么多做或者少做了。
+/// 每行前面加上 `>`，里面的空行也不会断开开头这一段。
+fn told(words: &[String]) -> String {
+    if words.is_empty() {
+        return String::new();
+    }
+    let quoted: Vec<String> = words
+        .iter()
+        .map(|words| {
+            let (kept, more) = match cut(words, MAX_TOLD) {
+                kept if kept.len() < words.len() => (kept, " …"),
+                whole => (whole, ""),
+            };
+            let lines = kept.lines().map(|line| format!("> {line}"));
+            let lines: Vec<String> = lines.map(|line| line.trim_end().to_owned()).collect();
+            lines.join("\n") + more
+        })
+        .collect();
+    format!("\nThe user spoke to it directly:\n{}", quoted.join("\n>\n"))
 }
 
 fn body(report: &Report) -> String {
@@ -181,19 +207,24 @@ fn body(report: &Report) -> String {
     if text.is_empty() {
         return "(no text output)".into();
     }
-    if text.len() <= MAX_REPORT {
+    let kept = cut(text, MAX_REPORT);
+    if kept.len() == text.len() {
         return text.into();
     }
-    let mut end = MAX_REPORT;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    let kept = &text[..end];
     let rest = match &report.transcript {
         Some(path) => format!("The full transcript is in {}", path.display()),
         None => "The rest was not saved".into(),
     };
     format!("{kept}\n\n[Report cut at 50 KB. {rest}]")
+}
+
+/// 开头最多 `limit` 字节。
+fn cut(text: &str, limit: usize) -> &str {
+    let mut end = limit.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 fn details(report: &Report) -> Value {
@@ -225,7 +256,6 @@ fn details_of(progress: &Progress, state: &str) -> Value {
         "state": state,
         "tools": progress.tools,
         "tokens": progress.tokens,
-        "doing": progress.doing.as_deref().map(brief),
     })
 }
 
@@ -237,27 +267,8 @@ fn output(content: String, details: Value) -> ToolOutput {
     }
 }
 
-/// 正在做什么，例如 `Read src/main.rs`、`$ cargo test`。
-pub(crate) fn brief(call: &Call) -> String {
-    let given = |key: &str| {
-        let value = call.arguments[key].as_str().unwrap_or_default();
-        value.trim().lines().next().unwrap_or_default().to_owned()
-    };
-    let text = match call.name.as_str() {
-        "bash" => format!("$ {}", given("command")),
-        "read" => format!("Read {}", given("path")),
-        "edit" => format!("Edit {}", given("path")),
-        "write" => format!("Write {}", given("path")),
-        "grep" => format!("Grep {}", given("pattern")),
-        "find" => format!("Find {}", given("pattern")),
-        "ls" => format!("List {}", given("path")),
-        name => name.to_owned(),
-    };
-    text.trim_end().to_owned()
-}
-
 /// `45s`、`2m 10s`、`1h 2m`。
-pub(crate) fn clock(time: Duration) -> String {
+fn clock(time: Duration) -> String {
     let seconds = time.as_secs();
     let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
     match seconds {

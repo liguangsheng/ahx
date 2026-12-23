@@ -1,8 +1,12 @@
-//! 在对话流里的记录。每个子代理占一行，做完了也一直显示；展开后有任务和报告。
+//! 在对话流里的记录。每个子代理占一行，做完了也一直显示；展开后有任务和报告，末行点了进到里面。
 //!
 //! ```text
-//! Agent explore  Map the entry point  12 tools · 45k tokens    1m 20s
-//!   Read src/main.rs                      ← 等的时候写它在做什么
+//! Agent explore  Map the entry point                           1m 20s
+//!   12 tools · 45k tokens
+//!   Find where the program starts.
+//!
+//!   It starts in src/main.rs.
+//!   … 12 steps
 //! ```
 //!
 //! 在后台跑的有两行：派出时一行，报告送到时再有一行。对它说话也占一行，写作 `Message`。
@@ -56,10 +60,7 @@ fn record(call: &Call<'_>, name: &str, role: &str, label: &str, said: &str) -> R
             rows.extend(lines("\n", Role::Dim));
         }
         rows.extend(lines(report, Role::Output));
-    } else if details["state"] == state::RUNNING
-        && let Some(doing) = text(details, "doing")
-    {
-        rows.push(Row::clipped(Lead::None, [Part::new(Role::Muted, doing)]));
+        rows.extend(inside(call));
     }
     Record {
         result: outcome(call),
@@ -79,10 +80,30 @@ pub(crate) fn stop(call: &Call<'_>) -> Option<Record> {
     let mut rows = vec![Row::clipped(Lead::None, title)];
     if call.expanded {
         rows.extend(lines(report(call), Role::Output));
+        rows.extend(inside(call));
     }
     Some(Record {
         result: outcome(call),
         ..Record::new(Stage::Step, rows)
+    })
+}
+
+/// 末行，点了进到这个子代理里看它的过程，例如 `… 12 steps`；刚派出时还不知道有几步。
+fn inside(call: &Call<'_>) -> Option<Row> {
+    let details = details(call);
+    // 等到一半出错的只有文字，编号写在开头：`[subagent 3fa9c1d2 "…" failed · …]`。
+    let named = || {
+        let text = call.output.as_ref()?.text;
+        text.strip_prefix("[subagent ")?.split(' ').next()
+    };
+    let id = text(details, "agent").or_else(named)?;
+    let steps = match details["tools"].as_u64() {
+        None | Some(0) => "… steps".into(),
+        Some(count) => format!("… {}", counted(count as usize, "step")),
+    };
+    Some(Row {
+        subagent: Some(id.to_owned()),
+        ..Row::clipped(Lead::None, [Part::new(Role::Dim, steps)])
     })
 }
 
@@ -110,7 +131,7 @@ fn outcome(call: &Call<'_>) -> Option<Part> {
 }
 
 /// 结束的一个怎么样了，例如 `finished`，以及用了多少。
-pub(crate) fn ended(details: &Value) -> (&str, Option<String>) {
+fn ended(details: &Value) -> (&str, Option<String>) {
     let state = match details["state"].as_str() {
         Some(state::PARTIAL) => "incomplete",
         state => state.unwrap_or_default(),
@@ -120,7 +141,7 @@ pub(crate) fn ended(details: &Value) -> (&str, Option<String>) {
 }
 
 /// 用了几次工具、上下文多大；还没开始时没有。
-pub(crate) fn spent(tools: usize, tokens: u64) -> Option<String> {
+fn spent(tools: usize, tokens: u64) -> Option<String> {
     let tools = (tools > 0).then(|| counted(tools, "tool"));
     let tokens = (tokens > 0).then(|| format!("{} tokens", thousands(tokens)));
     let parts: Vec<String> = tools.into_iter().chain(tokens).collect();

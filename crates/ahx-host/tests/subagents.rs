@@ -2,8 +2,8 @@
 
 mod support;
 
-use ahx_core::ToolContext;
-use ahx_host::{StartupOptions, ThinkingLevel};
+use ahx_core::{EntryPayload, ToolContext};
+use ahx_host::{AgentEvent, Message, StartupOptions, ThinkingLevel};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -384,15 +384,19 @@ async fn a_report_read_back_is_the_one_that_was_sent() {
     let mut host = rig.open(options).await;
     turn(&mut host, "go").await;
     let leaf = host.agent.active_leaf_id().unwrap().to_owned();
+    // 用户直接对它说过的话，报告里也有。
+    let id = host.subagents.list()[0].id.clone();
+    host.subagents.tell(&id, "mind the tabs").await.unwrap();
     gate.open();
     // 等另两个结束、它读完文件再停。
     let read = |rig: &Rig| rig.delegated().iter().any(answered);
     while host.subagents.running() > 1 || !read(&rig) {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    host.subagents.stop_all();
-    let rows = || host.live_views.iter().flat_map(|view| view().panel);
-    while !rows().any(|row| row.text.contains(" · stopped")) {
+    for member in host.subagents.list() {
+        assert!(host.subagents.stop(&member.id));
+    }
+    while host.subagents.reported().len() < 4 {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
 
@@ -412,6 +416,7 @@ async fn a_report_read_back_is_the_one_that_was_sent() {
         "\nError: ",
         "was stopped by the user",
         "stopped at its tool round limit",
+        "The user spoke to it directly:\n> mind the tabs\n\nfound it",
     ] {
         assert!(sent.iter().any(|report| report.contains(part)), "{sent:?}");
     }
@@ -516,7 +521,7 @@ async fn a_forked_session_continues_its_own_copy() {
     assert!(tools(&first).contains(&"bash") && !tools(&second).contains(&"bash"));
 }
 
-/// 压缩之后补发的不只是最初的任务，还有后来说的话。
+/// 压缩之后补发的不只是最初的任务，还有后来说的话，用户直接说的也算。
 #[tokio::test]
 async fn later_messages_survive_compaction_too() {
     let rig = Rig::new(conversation("look", "keep every tab", |last, _| {
@@ -527,12 +532,16 @@ async fn later_messages_survive_compaction_too() {
     }));
     let mut host = rig.open(rig.options()).await;
     turn(&mut host, "go").await;
+    let records = transcripts(host.session_log.path().unwrap());
+    let id = records[0].file_stem().unwrap().to_str().unwrap();
+    host.subagents.tell(id, "be quick").await.unwrap();
+    all_done(&host).await;
     turn(&mut host, "ask").await;
     let said = said(rig.delegated().last().unwrap());
     assert!(said.iter().any(|(_, text)| text.contains("<summary>")));
     assert_eq!(
         said.last().unwrap().1,
-        "Your task, word for word:\n\nlook\n\nA later message about it, word for word:\n\nkeep every tab"
+        "Your task, word for word:\n\nlook\n\nA later message about it, word for word:\n\nThe user wrote this to you directly:\n\nbe quick\n\nA later message about it, word for word:\n\nkeep every tab"
     );
 }
 
@@ -634,4 +643,98 @@ async fn a_made_up_id_cannot_reach_other_files() {
         format!("There is no subagent \"{id}\" in this session.")
     );
     assert_eq!(fs::read(session).unwrap(), before);
+}
+
+fn spoken(message: &Message) -> Option<String> {
+    match message {
+        Message::User(user) => Some(format!("task: {}", user.content)),
+        Message::Custom(custom) => Some(format!("user: {}", ahx_host::said_by_user(custom)?)),
+        Message::Assistant(reply) => Some(reply.text()),
+        _ => None,
+    }
+}
+
+/// 用户进去看，直接对它说话：在跑的读到之后接着做，做完的又跑起来，一直在看的都看得到。
+#[tokio::test]
+async fn the_user_can_watch_one_and_speak_to_it() {
+    let gate = Gate::default();
+    let work = {
+        let gate = gate.clone();
+        move |_: &str, body: &Value| {
+            gate.wait();
+            let last = said(body).pop().unwrap().1;
+            Answer::Say(format!("re: {}", last.rsplit('\n').next().unwrap()))
+        }
+    };
+    let rig = Rig::new(script(vec![delegate("general", "look", false)], work));
+    let mut host = rig.open(rig.options()).await;
+    turn(&mut host, "go").await;
+    let subagents = host.subagents.clone();
+    let id = subagents.list()[0].id.clone();
+    let mut watch = subagents.watch(&id).unwrap();
+    assert_eq!(
+        (watch.model.as_str(), watch.context_usage.context_window),
+        ("deep", 40_000)
+    );
+    assert_eq!(watch.thinking_level, ThinkingLevel::Low);
+
+    subagents.tell(&id, "mind the tabs").await.unwrap();
+    assert_eq!(subagents.waiting(&id), ["mind the tabs"]);
+    gate.open();
+    all_done(&host).await;
+    let request = said(rig.delegated().last().unwrap());
+    assert_eq!(
+        request.last().unwrap().1,
+        "The user wrote this to you directly:\n\nmind the tabs"
+    );
+    assert_eq!(subagents.reported()[0].told, ["mind the tabs"]);
+
+    // 说过的话，加上最后那条结局。任务可能还没写进记录，也可能已经写进去了。
+    let mut shown = || -> Vec<String> {
+        let events = std::iter::from_fn(|| watch.events.try_recv().ok());
+        let events = events.filter_map(|(_, event)| match event {
+            AgentEvent::MessageAdded { message } => spoken(&message),
+            AgentEvent::EntryAppended { .. } => Some("end".into()),
+            _ => None,
+        });
+        let recorded = std::mem::take(&mut watch.entries).into_iter();
+        let recorded = recorded.filter_map(|entry| match entry.payload {
+            EntryPayload::Message(message) => spoken(&message),
+            _ => None,
+        });
+        recorded.chain(events).collect()
+    };
+    let first = [
+        "task: look",
+        "re: look",
+        "user: mind the tabs",
+        "re: mind the tabs",
+        "end",
+    ];
+    assert_eq!(shown(), first);
+
+    // 主会话还没读到上一份报告，用户又接着问。
+    subagents.tell(&id, "and then?").await.unwrap();
+    all_done(&host).await;
+    assert_eq!(shown(), ["user: and then?", "re: and then?", "end"]);
+    assert_eq!(subagents.past(&id).unwrap().told, ["and then?"]);
+    let ids: Vec<_> = subagents.reported().iter().map(|r| r.id.clone()).collect();
+    assert_eq!(ids, [id.clone(), id.clone()]);
+    turn(&mut host, "so?").await;
+    assert_eq!(mentions(&rig, "The user spoke to it directly:"), 2);
+    assert!(subagents.reported().is_empty());
+
+    // 之后再进去，全在记录里。
+    let mut again = subagents.watch(&id).unwrap();
+    let recorded = again
+        .entries
+        .iter()
+        .filter_map(|entry| match &entry.payload {
+            EntryPayload::Message(message) => spoken(message),
+            _ => None,
+        });
+    assert_eq!(recorded.count(), 6);
+    assert!(again.events.try_recv().is_err());
+    let error = subagents.watch("abc").err().unwrap();
+    assert_eq!(error.to_string(), "Its transcript is missing");
 }

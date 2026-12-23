@@ -153,13 +153,6 @@ impl AgentQueue {
         receipt
     }
 
-    /// 逐个看还没送到的通知。
-    pub fn each_notice(&self, mut visit: impl FnMut(&CustomMessage)) {
-        let state = self.state.lock().expect("agent queue poisoned");
-        let notices = state.notices.iter();
-        notices.for_each(|notice| visit(&notice.item.message));
-    }
-
     /// 有值得起一轮的通知；[`leave`](Self::leave) 留下的不算。
     pub fn has_notices(&self) -> bool {
         let state = self.state.lock().expect("agent queue poisoned");

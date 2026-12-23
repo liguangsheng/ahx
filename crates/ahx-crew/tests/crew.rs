@@ -1,16 +1,19 @@
 //! 登记处：并行、排队、说话、停下、报告送给谁。
 
 use ahx_core::{
-    Agent, AgentConfig, AssistantMessage, CancellationToken, CompletionRequest, ContentBlock,
-    CustomMessage, Message, Model, ModelError, StopReason, TextSink, Tool, ToolCall, ToolContext,
-    ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnResult, Usage, async_trait,
+    Agent, AgentConfig, AgentEvent, AssistantMessage, CancellationToken, CompletionRequest,
+    ContentBlock, CustomMessage, Message, Model, ModelError, StopReason, TextSink, Tool, ToolCall,
+    ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnResult, Usage,
+    async_trait,
 };
-use ahx_crew::{Crew, Ending, Hired, Order, Recruiter, Report, Sent, Step, Stopper, Ticket, Tools};
+use ahx_crew::{
+    Crew, Ending, Hired, Order, Recruiter, Report, Sent, Step, Stopper, Ticket, Tools, Words,
+};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
 
@@ -114,6 +117,8 @@ struct Office {
     gate: Option<Arc<Semaphore>>,
     /// 各次运行的结局。
     closed: Arc<Mutex<Vec<String>>>,
+    /// 各个子代理的会话里先后多了什么，例如 `user:task`、`assistant:did it`。
+    heard: Arc<Mutex<Vec<(String, String)>>>,
     /// 派出过的编号和任务。
     known: Arc<Mutex<Vec<(String, Order)>>>,
 }
@@ -145,7 +150,20 @@ impl Recruiter for Office {
         })
     }
 
-    fn closed(&self, _: &mut Agent, result: &TurnResult, _: &Ending, _: Duration) {
+    fn heard(&self, id: &str, event: &AgentEvent) {
+        let AgentEvent::MessageAdded { message } = event else {
+            return;
+        };
+        let line = match message {
+            Message::User(user) => format!("user:{}", user.content),
+            Message::Custom(custom) => format!("{}:{}", custom.custom_type, custom.content),
+            Message::Assistant(reply) => format!("assistant:{}", reply.text()),
+            _ => return,
+        };
+        self.heard.lock().unwrap().push((id.into(), line));
+    }
+
+    fn closed(&self, _: &str, _: &mut Agent, result: &TurnResult, _: &Ending, _: Duration) {
         let reason = format!("{:?}", result.end_reason);
         self.closed.lock().unwrap().push(reason);
     }
@@ -168,6 +186,7 @@ impl Recruiter for Office {
             tokens: 0,
             took: Duration::ZERO,
             transcript: None,
+            told: Vec::new(),
         })
     }
 }
@@ -248,6 +267,13 @@ impl Rig {
         }
     }
 
+    /// `id` 的会话里先后多了什么。
+    fn heard(&self, id: &str) -> Vec<String> {
+        let heard = self.office.heard.lock().unwrap();
+        let own = heard.iter().filter(|(known, _)| known == id);
+        own.map(|(_, line)| line.clone()).collect()
+    }
+
     /// 送到派活的一方的通知。
     async fn delivered(&mut self) -> Vec<String> {
         let cancellation = CancellationToken::new();
@@ -274,6 +300,19 @@ fn notice(report: &Report) -> CustomMessage {
         content: format!("{}: {:?} {}", report.label, report.ending, report.text),
         display: true,
         details: None,
+    }
+}
+
+/// 用户直接对它说的话。
+fn from_user(text: &str) -> Words {
+    Words::User {
+        text: text.into(),
+        message: CustomMessage {
+            custom_type: "direct".into(),
+            content: format!("[direct] {text}"),
+            display: true,
+            details: None,
+        },
     }
 }
 
@@ -527,7 +566,9 @@ async fn words_sent_at_the_last_moment_are_not_lost() {
     for round in 0..400 {
         let ticket = rig.start("quick");
         let id = ticket.id().to_owned();
-        for _ in 0..round % 40 {
+        // 隔 0 到 1 毫秒，有时它还在跑，有时已经做完。
+        let moment = Instant::now() + Duration::from_micros(round % 50 * 20);
+        while Instant::now() < moment {
             tokio::task::yield_now().await;
         }
         let sent = rig.crew.send(&id, "wait").await.unwrap();
@@ -535,4 +576,116 @@ async fn words_sent_at_the_last_moment_are_not_lost() {
         assert_eq!(heard_in(sent, ticket).await, "heard wait", "round {round}");
     }
     assert!((1..400).contains(&resumed), "两种情况都要碰到：{resumed}");
+}
+
+#[tokio::test]
+async fn the_user_can_speak_to_a_running_one() {
+    let rig = rig();
+    let ticket = rig.start("tool");
+    let id = ticket.id().to_owned();
+    while ticket.progress().tools == 0 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let send = async |text: &str| rig.crew.send(&id, from_user(text)).await.unwrap();
+    assert!(matches!(send("nothing").await, Sent::Heard(_)));
+    assert_eq!(rig.crew.waiting(&id), ["nothing"]);
+    // 读到之前可以取回。
+    assert_eq!(rig.crew.take_back(&id), ["nothing"]);
+    assert!(rig.crew.take_back(&id).is_empty() && rig.crew.waiting(&id).is_empty());
+
+    send("look left").await;
+    rig.gate.add_permits(1);
+    let report = ticket.report().await;
+    assert_eq!(report.text, "heard [direct] look left");
+    assert_eq!(report.told, ["look left"]);
+    assert!(rig.crew.waiting(&id).is_empty());
+    assert_eq!(
+        rig.heard(&id),
+        [
+            "user:tool",
+            "assistant:looking",
+            "assistant:did tool",
+            "direct:[direct] look left",
+            "assistant:heard [direct] look left",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_user_can_continue_a_finished_one() {
+    let mut rig = rig();
+    let ticket = rig.start("a");
+    let id = ticket.id().to_owned();
+    ticket.report().await;
+    let sent = rig.crew.send(&id, from_user("and b?")).await;
+    let Ok(Sent::Resumed(again)) = sent else {
+        panic!("应当接着跑");
+    };
+    // 就是为这句话跑起来的，取不回来。
+    assert!(rig.crew.take_back(&id).is_empty());
+    again.deliver(notice);
+    rig.settled(0).await;
+    let reported = rig.crew.reported();
+    assert_eq!(reported[0].told, ["and b?"]);
+    assert_eq!(
+        rig.delivered().await,
+        ["Do a: Completed heard [direct] and b?"]
+    );
+    assert!(rig.crew.reported().is_empty());
+}
+
+/// 还没轮到它时先说的话，排在任务后面。
+#[tokio::test]
+async fn words_told_before_it_starts_follow_the_task() {
+    let rig = rig();
+    let holding: Vec<_> = (0..8).map(|_| rig.start("hold")).collect();
+    let ticket = rig.start("a");
+    let id = ticket.id().to_owned();
+    rig.crew.send(&id, from_user("mind c")).await.unwrap();
+    assert_eq!(rig.crew.waiting(&id), ["mind c"]);
+    rig.gate.add_permits(8);
+    ticket.report().await;
+    let expected = ["user:a", "direct:[direct] mind c"];
+    assert_eq!(rig.heard(&id)[..2], expected);
+    for ticket in holding {
+        ticket.report().await;
+    }
+}
+
+/// 出错之后还有没读的话，就再试一次，不把话丢掉。
+#[tokio::test]
+async fn unread_words_get_another_try_after_a_failure() {
+    let rig = rig();
+    let ticket = rig.start("fail");
+    let id = ticket.id().to_owned();
+    // 第一次请求之前就排着，要到出错之后才读到：一次只读一句。
+    rig.crew.send(&id, "one").await.unwrap();
+    let report = ticket.report().await;
+    assert_eq!(report.ending, Ending::Completed);
+    assert_eq!(report.text, "heard one");
+}
+
+/// 用户自己停掉的不急着告诉派活的一方，别的报告到了再一起送。
+#[tokio::test]
+async fn stopping_one_yourself_does_not_wake_the_parent() {
+    let mut rig = rig();
+    let (one, two) = (rig.start("hold"), rig.start("hold"));
+    rig.started(2).await;
+    let id = one.id().to_owned();
+    one.deliver(notice);
+    two.deliver(notice);
+    rig.crew.stop(&id, Stopper::User);
+    rig.settled(1).await;
+    assert!(!rig.parent.queue_handle().has_notices());
+    let reported = rig.crew.reported();
+    let endings: Vec<_> = reported.iter().map(|report| &report.ending).collect();
+    assert_eq!(endings, [&Ending::Stopped(Stopper::User)]);
+
+    rig.gate.add_permits(1);
+    rig.settled(0).await;
+    assert!(rig.parent.queue_handle().has_notices());
+    assert_eq!(
+        rig.delivered().await,
+        ["Do hold: Stopped(User) ", "Do hold: Completed released"]
+    );
 }

@@ -9,8 +9,8 @@ mod ticket;
 pub use ticket::{Step, Ticket};
 
 use ahx_core::{
-    Agent, AgentQueue, CancellationToken, CustomMessage, ThinkingLevel, TurnResult, Usage,
-    new_entry_id,
+    Agent, AgentEvent, AgentQueue, CancellationToken, CustomMessage, Receipt, ThinkingLevel,
+    TurnResult, Usage, new_entry_id,
 };
 use serde_json::Value;
 use std::{
@@ -61,8 +61,18 @@ pub trait Recruiter: Send + Sync {
     /// 把以前派出、已经结束的一个找回来，接着它的会话记录往下。
     fn recall(&self, id: &str) -> Result<Hired, String>;
 
+    /// 它跑的时候发生的每件事，宿主可以转给正在看它的人。
+    fn heard(&self, id: &str, event: &AgentEvent);
+
     /// 它跑完一次，在自己的会话记录末尾记下结局。
-    fn closed(&self, agent: &mut Agent, result: &TurnResult, ending: &Ending, took: Duration);
+    fn closed(
+        &self,
+        id: &str,
+        agent: &mut Agent,
+        result: &TurnResult,
+        ending: &Ending,
+        took: Duration,
+    );
 
     /// 以前派出的一个最后怎么样了，从它的会话记录里读；没有记录时为 None。
     fn past(&self, id: &str) -> Option<Report>;
@@ -106,6 +116,24 @@ pub struct Call {
     pub arguments: Value,
 }
 
+/// 对子代理说的一句话。
+#[derive(Clone, Debug)]
+pub enum Words {
+    /// 派活的一方说的。
+    Parent(String),
+    /// 用户直接对它说的：原话，和写明了来历、给它看的写法。
+    User {
+        text: String,
+        message: CustomMessage,
+    },
+}
+
+impl From<&str> for Words {
+    fn from(text: &str) -> Self {
+        Self::Parent(text.into())
+    }
+}
+
 /// 子代理结束时交回来的东西。
 #[derive(Clone, Debug)]
 pub struct Report {
@@ -120,6 +148,8 @@ pub struct Report {
     pub tokens: u64,
     pub took: Duration,
     pub transcript: Option<PathBuf>,
+    /// 这一次里用户直接对它说过的话，它没来得及读的不算。
+    pub told: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,6 +201,10 @@ struct Shared {
     /// 派活的一方，后台的报告送到这里。
     parent: OnceLock<AgentQueue>,
     members: Mutex<Vec<Member>>,
+    /// 找回一个以前派出的，同时只有一处在找。
+    recalling: tokio::sync::Mutex<()>,
+    /// 送出去的报告，派活的一方读到之前留着。
+    reported: Mutex<Vec<(Arc<Report>, Receipt)>>,
     /// 等界面取走，计入合计。
     replies: Mutex<Vec<Reply>>,
 }
@@ -181,6 +215,8 @@ struct Member {
     state: watch::Sender<State>,
     /// 对它说的话放在这里。
     queue: AgentQueue,
+    /// 其中用户直接说的。
+    told: Vec<Told>,
     cancel: CancellationToken,
     stopped_by: Option<Stopper>,
     /// 还在排队，轮到它时放行；已经开始的没有。
@@ -191,12 +227,22 @@ struct Member {
     notice: Option<Notice>,
 }
 
+/// 用户直接对它说的一句话。
+struct Told {
+    text: String,
+    receipt: Receipt,
+    /// 这一次就是为这句话跑起来的。
+    opens: bool,
+}
+
 impl Default for Crew {
     fn default() -> Self {
         Self(Arc::new(Shared {
             recruiter: OnceLock::new(),
             parent: OnceLock::new(),
             members: Mutex::default(),
+            recalling: tokio::sync::Mutex::default(),
+            reported: Mutex::default(),
             replies: Mutex::default(),
         }))
     }
@@ -231,26 +277,31 @@ impl Crew {
         });
         let hired = recruiter.hire(&id, &order)?;
         let progress = Progress::new(id, order.role, order.label, hired.model.clone());
-        let started = self.begin(progress, hired, order.task);
+        let started = self.begin(progress, hired, Words::Parent(order.task));
         started.ok_or_else(|| "the subagent could not be started".into())
     }
 
     /// 对以前派出的一个说话：在跑的读到之后调整，已经结束的接着往下做。
-    pub async fn send(&self, id: &str, message: &str) -> Result<Sent, String> {
+    pub async fn send(&self, id: &str, words: impl Into<Words>) -> Result<Sent, String> {
+        let words = words.into();
         loop {
             // 正在停下或者交报告的，等它结束再接着用。
             while let Some(mut leaving) = self.leaving(id) {
                 while leaving.changed().await.is_ok() {}
             }
-            if let Some(progress) = self.tell(id, message) {
+            // 同时对它说了几句时一句句来：前一句让它跑起来，后一句它就听得到，不会找回两个。
+            let _turn = self.0.recalling.lock().await;
+            if let Some(progress) = self.tell(id, &words) {
                 return Ok(Sent::Heard(progress));
+            }
+            if self.leaving(id).is_some() {
+                continue;
             }
             let recruiter = self.recruiter()?;
             let past = recruiter.past(id).ok_or_else(|| unknown(id))?;
             let hired = recruiter.recall(id)?;
             let progress = Progress::new(past.id, past.role, past.label, past.model);
-            // 同一条回复里对它说了几句时，另一句可能已经让它跑起来了。
-            if let Some(ticket) = self.begin(progress, hired, message.to_owned()) {
+            if let Some(ticket) = self.begin(progress, hired, words.clone()) {
                 return Ok(Sent::Resumed(ticket));
             }
         }
@@ -263,11 +314,32 @@ impl Crew {
         members.iter().map(progress).collect()
     }
 
-    /// 逐个看已经送出、派活的一方还没读到的通知。
-    pub fn undelivered(&self, visit: impl FnMut(&CustomMessage)) {
-        if let Some(parent) = self.0.parent.get() {
-            parent.each_notice(visit);
-        }
+    /// 已经送出、派活的一方还没读到的报告。
+    pub fn reported(&self) -> Vec<Arc<Report>> {
+        let unread = self.unread();
+        unread.iter().map(|(report, _)| report.clone()).collect()
+    }
+
+    /// 用户直接对它说了、它还没读到的话。
+    pub fn waiting(&self, id: &str) -> Vec<String> {
+        let members = self.members();
+        let member = members.iter().find(|member| member.id == id);
+        let told = member.into_iter().flat_map(|member| &member.told);
+        told.filter(|told| told.receipt.waiting())
+            .map(|told| told.text.clone())
+            .collect()
+    }
+
+    /// 取回它还没读到的话。它就是为那句话跑起来的，取不回来。
+    pub fn take_back(&self, id: &str) -> Vec<String> {
+        let mut members = self.members();
+        let Some(member) = members.iter_mut().find(|member| member.id == id) else {
+            return Vec::new();
+        };
+        let Member { told, queue, .. } = member;
+        told.extract_if(.., |told| !told.opens && queue.retract(&told.receipt))
+            .map(|told| told.text)
+            .collect()
     }
 
     /// 已经结束的一个最后怎么样了，见 [`Recruiter::past`]。
@@ -337,7 +409,7 @@ impl Crew {
     }
 
     /// 登记并开始跑；同一个编号的已经在跑时返回 None，它们会写进同一份记录。
-    fn begin(&self, progress: Progress, hired: Hired, message: String) -> Option<Ticket> {
+    fn begin(&self, progress: Progress, hired: Hired, words: Words) -> Option<Ticket> {
         let id = progress.id.clone();
         let state = watch::Sender::new(State {
             progress,
@@ -349,10 +421,23 @@ impl Crew {
         if members.iter().any(|member| member.id == id) {
             return None;
         }
+        let queue = hired.agent.queue_handle();
+        let (message, told) = match words {
+            Words::Parent(text) => (Some(text), Vec::new()),
+            Words::User { text, message } => {
+                let told = Told {
+                    text,
+                    receipt: queue.steer_as(message),
+                    opens: true,
+                };
+                (None, vec![told])
+            }
+        };
         members.push(Member {
             id: id.clone(),
             state: state.clone(),
-            queue: hired.agent.queue_handle(),
+            queue,
+            told,
             cancel: cancel.clone(),
             stopped_by: None,
             turn: Some(go),
@@ -380,12 +465,19 @@ impl Crew {
     }
 
     /// 给在跑的一个插话；它不在跑时返回 None。
-    fn tell(&self, id: &str, message: &str) -> Option<Progress> {
-        let members = self.members();
-        let mut members = members.iter();
+    fn tell(&self, id: &str, words: &Words) -> Option<Progress> {
+        let mut members = self.members();
+        let mut members = members.iter_mut();
         let member = members
             .find(|member| member.id == id && !member.closing && member.stopped_by.is_none())?;
-        member.queue.steer(message);
+        match words {
+            Words::Parent(text) => drop(member.queue.steer(text)),
+            Words::User { text, message } => member.told.push(Told {
+                text: text.clone(),
+                receipt: member.queue.steer_as(message.clone()),
+                opens: false,
+            }),
+        }
         Some(member.state.borrow().progress.clone())
     }
 
@@ -398,10 +490,23 @@ impl Crew {
         self.0.members.lock().expect("crew poisoned")
     }
 
-    fn post(&self, notice: CustomMessage) {
-        if let Some(parent) = self.0.parent.get() {
-            parent.post(notice);
-        }
+    /// 报告写成通知送给派活的一方。用户自己停掉的，他已经知道了，不必马上为它起一轮。
+    fn deliver(&self, report: &Arc<Report>, notice: Notice) {
+        let Some(parent) = self.0.parent.get() else {
+            return;
+        };
+        let receipt = match report.ending {
+            Ending::Stopped(Stopper::User) => parent.leave(notice(report)),
+            _ => parent.post(notice(report)),
+        };
+        self.unread().push((report.clone(), receipt));
+    }
+
+    /// 读到了的顺手去掉。
+    fn unread(&self) -> MutexGuard<'_, Vec<(Arc<Report>, Receipt)>> {
+        let mut reported = self.0.reported.lock().expect("crew poisoned");
+        reported.retain(|(_, receipt)| receipt.waiting());
+        reported
     }
 }
 

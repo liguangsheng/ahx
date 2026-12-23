@@ -34,12 +34,12 @@ async fn model_arguments_filter_while_typing_and_tab_completes() {
     assert_eq!(labels(&app), ["glm-5.4"]);
     press(&mut app, KeyCode::Tab).await;
     assert!(app.completion.is_none());
-    assert_eq!(app.editor.text(), "/model compat/glm-5.4");
+    assert_eq!(app.main.editor.text(), "/model compat/glm-5.4");
 
     // 补全的结果能直接定位到模型，不再打开选择器。
     press(&mut app, KeyCode::Enter).await;
-    assert_eq!(app.model, "GLM-5.4");
-    assert!(app.dialog.is_none());
+    assert_eq!(app.main.model, "GLM-5.4");
+    assert!(app.main.dialog.is_none());
 }
 
 #[tokio::test]
@@ -47,18 +47,18 @@ async fn enter_only_completes_an_argument_but_runs_a_command() {
     let mut app = model_app().await;
     type_text(&mut app, "/model fla").await;
     press(&mut app, KeyCode::Enter).await;
-    assert_eq!(app.editor.text(), "/model compat/glm-5.3-flash");
-    assert_eq!(app.model, "test-model");
+    assert_eq!(app.main.editor.text(), "/model compat/glm-5.3-flash");
+    assert_eq!(app.main.model, "test-model");
     press(&mut app, KeyCode::Enter).await;
-    assert_eq!(app.model, "GLM 5.3 Flash");
+    assert_eq!(app.main.model, "GLM 5.3 Flash");
 
     type_text(&mut app, "/mo").await;
     assert!(labels(&app).contains(&"model") && labels(&app).contains(&"motion"));
     type_text(&mut app, "d").await;
     assert_eq!(labels(&app), ["model"]);
     press(&mut app, KeyCode::Enter).await;
-    assert!(matches!(app.dialog, Some(Dialog::Model(_))));
-    assert!(app.editor.is_empty() && app.completion.is_none());
+    assert!(matches!(app.main.dialog, Some(Dialog::Model(_))));
+    assert!(app.main.editor.is_empty() && app.completion.is_none());
 }
 
 #[tokio::test]
@@ -75,7 +75,7 @@ async fn the_menu_opens_and_closes_with_the_text() {
     assert!(app.completion.is_none());
     press(&mut app, KeyCode::Tab).await;
     assert!(app.completion.is_some());
-    assert_eq!(app.editor.text(), "/model ");
+    assert_eq!(app.main.editor.text(), "/model ");
 
     app.handle_event(Event::Paste("g".into())).await;
     assert!(app.completion.is_none());
@@ -120,16 +120,16 @@ async fn files_appear_once_the_listing_is_ready() {
 
     // 目录后面接着选；选定文件后不留 `@`。
     press(&mut app, KeyCode::Enter).await;
-    assert_eq!(app.editor.text(), "看看 @src/");
+    assert_eq!(app.main.editor.text(), "看看 @src/");
     assert_eq!(labels(&app), ["app/", "main.rs", "keys.rs"]);
     type_text(&mut app, "ma").await;
     press(&mut app, KeyCode::Tab).await;
-    assert_eq!(app.editor.text(), "看看 src/main.rs ");
-    assert!(app.completion.is_none() && !app.busy);
+    assert_eq!(app.main.editor.text(), "看看 src/main.rs ");
+    assert!(app.completion.is_none() && !app.main.busy);
 
     type_text(&mut app, "@notes").await;
     press(&mut app, KeyCode::Tab).await;
-    assert_eq!(app.editor.text(), "看看 src/main.rs \"my notes.md\" ");
+    assert_eq!(app.main.editor.text(), "看看 src/main.rs \"my notes.md\" ");
 }
 
 #[tokio::test]
@@ -146,11 +146,11 @@ async fn tab_completes_plain_paths() {
     let (_root, mut app) = workspace();
     type_text(&mut app, "cat sr").await;
     press(&mut app, KeyCode::Tab).await;
-    assert_eq!(app.editor.text(), "cat src/");
+    assert_eq!(app.main.editor.text(), "cat src/");
     press(&mut app, KeyCode::Tab).await;
     assert_eq!(labels(&app), ["app/", "main.rs"]);
     press(&mut app, KeyCode::Down).await;
     press(&mut app, KeyCode::Enter).await;
-    assert_eq!(app.editor.text(), "cat src/main.rs ");
-    assert!(!app.busy);
+    assert_eq!(app.main.editor.text(), "cat src/main.rs ");
+    assert!(!app.main.busy);
 }

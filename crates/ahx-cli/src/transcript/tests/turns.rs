@@ -512,7 +512,10 @@ fn a_closing_line_without_its_turn_is_dropped() {
     let mut talk = Talk::default()
         .done()
         .done()
-        .puts(Item::Compacted { tokens: 45_678 })
+        .puts(Item::Compacted {
+            tokens: 45_678,
+            browsable: true,
+        })
         .runs("ls")
         .says(&["好了。"])
         .done();

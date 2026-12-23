@@ -35,7 +35,8 @@ fn max_rows(screen: u16) -> u16 {
 /// 需要的高度，含上下边线。
 pub(super) fn height(app: &mut App, width: u16, screen: u16) -> u16 {
     let limit = usize::from(max_rows(screen));
-    let view = app.editor.view(usize::from(text_columns(width)), limit);
+    let columns = usize::from(text_columns(width));
+    let view = app.here_mut().editor.view(columns, limit);
     u16::try_from(view.rows.len()).unwrap_or(1) + 2
 }
 
@@ -49,15 +50,14 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     }
     let limit = usize::from(area.height - 2);
-    let view = app
-        .editor
-        .view(usize::from(text_columns(area.width)), limit);
+    let columns = usize::from(text_columns(area.width));
+    let view = app.here_mut().editor.view(columns, limit);
     let sign = if view.above == 0 {
         shell_sign(&view.rows[0])
     } else {
         0
     };
-    let tone = app.tone();
+    let tone = app.here().tone();
 
     // 边线左右各缩进一列。
     let inner = usize::from(area.width.saturating_sub(2));
@@ -123,16 +123,16 @@ fn upper(app: &App, width: usize, above: usize) -> Line<'static> {
     let mut room = width.saturating_sub(line_width(&left) + LEAST_RULE);
 
     let mut right = Vec::new();
-    let name = app.session_name.as_deref().map(plain).unwrap_or_default();
+    let name = name(app);
     let hidden = format!(" ↑ {above} more ");
     if above > 0 && text_width(&hidden) + 2 <= room {
         room -= text_width(&hidden) + 2;
         right.push(Span::styled(hidden, dim));
         right.push(Span::styled("──", app.theme.rule()));
     }
-    if !name.trim().is_empty() && room >= 4 {
-        let name = truncate(&Line::from(format!(" {}", name.trim())), room, "…");
-        right.push(Span::styled(name.to_string(), dim));
+    if line_width(&name) > 0 && room >= 4 {
+        right.push(Span::raw(" "));
+        right.extend(truncate(&name, room - 1, "…").spans);
     }
 
     let used = line_width(&left)
@@ -147,12 +147,32 @@ fn upper(app: &App, width: usize, above: usize) -> Line<'static> {
     Line::from(spans)
 }
 
+/// 在跟谁说话：主会话的名字，或者正在看的子代理。
+fn name(app: &App) -> Line<'static> {
+    let theme = &app.theme;
+    let shown = |text: &str| plain(text).trim().replace('\n', " ");
+    if let Some(visit) = &app.visit {
+        let mut roster = app.roster.iter();
+        let member = roster.find(|member| member.id == visit.id);
+        let parts = member.map(|member| {
+            let role = format!("{}  ", shown(&member.role));
+            vec![
+                Span::styled(role, theme.fg(Token::Muted)),
+                Span::styled(shown(&member.label), theme.fg(Token::Text)),
+            ]
+        });
+        return Line::from(parts.unwrap_or_default());
+    }
+    let name = app.session_name.as_deref().map(shown).unwrap_or_default();
+    Line::styled(name, theme.fg(Token::Dim))
+}
+
 /// `⠹ 15.3s `；压缩和等着重试时写明在做什么，例如 `⠹ Retry 2/5 in 8s · 18.2s `。空闲时为空。
 fn status(app: &App) -> Vec<Span<'static>> {
     let theme = &app.theme;
     let muted = theme.fg(Token::Muted);
-    let tone = theme.fg(app.tone());
-    let (icon, label) = match app.activity() {
+    let tone = theme.fg(app.here().tone());
+    let (icon, label) = match app.here().activity() {
         None => return Vec::new(),
         Some(Activity::Working) => (tone, None),
         Some(Activity::Compacting(label)) => (tone, Some((label, muted))),

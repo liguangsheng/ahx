@@ -1,6 +1,6 @@
 //! `!命令` 和 `!!命令`：用与 bash 工具相同的 shell、前缀和截断规则直接执行。
 
-use super::{events::truncation_note, *};
+use super::{conversation::truncation_note, *};
 use crate::transcript::{ShellRun, ShellStatus};
 use ahx_host::BashRun;
 
@@ -26,12 +26,13 @@ impl Running {
 impl App {
     pub(crate) fn execute_shell(&mut self, command: String, excluded: bool) {
         if self.shell_run.is_some() {
-            self.transcript.push(Item::warning(
+            self.main.transcript.push(Item::warning(
                 "A bash command is already running. Press Esc to cancel it first.",
             ));
             return;
         }
-        self.transcript
+        self.main
+            .transcript
             .push(Item::Shell(ShellRun::new(command.clone(), excluded)));
         let cancel = CancellationToken::new();
         let (sender, events) = mpsc::unbounded_channel();
@@ -85,7 +86,7 @@ impl App {
         };
         let changed = !output.is_empty() || result.is_some();
         if !output.is_empty() {
-            self.transcript.update_shell(|run| run.append(&output));
+            self.main.transcript.update_shell(|run| run.append(&output));
         }
         if let Some(result) = result
             && let Some(running) = self.shell_run.take()
@@ -106,14 +107,16 @@ impl App {
         let run = match result {
             Ok(run) => run,
             Err(error) => {
-                self.transcript
+                self.main
+                    .transcript
                     .update_shell(|run| run.status = ShellStatus::Finished(None));
-                self.transcript
+                self.main
+                    .transcript
                     .push(Item::error(format!("Bash command failed: {error}")));
                 return;
             }
         };
-        self.transcript.update_shell(|block| {
+        self.main.transcript.update_shell(|block| {
             block.output = run.output.clone();
             block.status = if run.cancelled {
                 ShellStatus::Cancelled
@@ -143,7 +146,7 @@ impl App {
 
     /// 忙时执行的命令等整轮结束后再写进会话，避免打断工具调用与结果的对位。
     pub(crate) async fn flush_pending_bash(&mut self) {
-        if self.busy || self.pending_bash.is_empty() {
+        if self.main.busy || self.pending_bash.is_empty() {
             return;
         }
         let mut agent = self.agent.lock().await;

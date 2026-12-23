@@ -41,7 +41,7 @@ fn color(app: &App, token: Token) -> Color {
 }
 
 fn usage(app: &mut App, used_tokens: u64, unknown: bool) {
-    app.context_usage = ContextUsage {
+    app.main.context_usage = ContextUsage {
         used_tokens,
         context_window: 128_000,
         unknown,
@@ -58,17 +58,17 @@ async fn every_screen_survives_any_size() {
         for entry in &entries {
             app.log.append(entry);
         }
-        app.show_entries(&entries);
+        app.main.show_entries(&entries);
         if keys.len() > 1 {
             submit(&mut app, keys).await;
         } else {
             type_text(&mut app, keys).await;
         }
-        app.busy = true;
-        app.queued_messages.steering = vec!["排队的消息".into()];
+        app.main.busy = true;
+        app.main.queued_messages.steering = vec!["排队的消息".into()];
         for (width, height) in SIZES {
             let screen = Screen::of(&mut app, width, height);
-            if width >= 40 && app.dialog.is_none() {
+            if width >= 40 && app.main.dialog.is_none() {
                 let rows = screen.rows();
                 let count = |is: fn(&&String) -> bool| rows.iter().filter(is).count();
                 let upper = count(|row| row.starts_with(" ● ") && row.contains("s ──"));
@@ -86,18 +86,19 @@ async fn every_screen_survives_any_size() {
 #[tokio::test]
 async fn the_header_lists_what_was_loaded_and_expands() {
     let mut app = marked();
-    app.header = Header {
+    app.main.header = Some(Header {
         context: vec!["~/.ahx/AGENTS.md".into(), "AGENTS.md".into()],
         skills: vec!["review".into()],
         roles: Vec::new(),
         tools: vec!["read".into(), "bash".into(), "todo".into()],
         plugins: Vec::new(),
-    };
-    app.show_entries(&[]);
+    });
+    app.main.show_entries(&[]);
     assert!(!Screen::of(&mut app, 100, 40).contains("Plugins"));
 
-    app.header.plugins.push("todo v0.1.0".into());
-    app.show_entries(&[]);
+    let header = app.main.header.as_mut().unwrap();
+    header.plugins.push("todo v0.1.0".into());
+    app.main.show_entries(&[]);
     let screen = Screen::of(&mut app, 100, 40);
     assert!(
         screen.rows()[1].starts_with("   ahx v"),
@@ -194,7 +195,7 @@ fn the_upper_line_carries_the_time_and_the_session_name() {
 #[tokio::test]
 async fn the_editor_grows_scrolls_and_marks_shell_commands() {
     let mut app = marked();
-    app.thinking_level = ahx_host::ThinkingLevel::High;
+    app.main.thinking_level = ahx_host::ThinkingLevel::High;
     type_text(&mut app, "ls").await;
     let screen = Screen::of(&mut app, 60, 20);
     assert_eq!(screen.cell("› ls").fg, color(&app, Token::ThinkingHigh));
@@ -213,7 +214,7 @@ async fn the_editor_grows_scrolls_and_marks_shell_commands() {
     assert_eq!(Screen::of(&mut app, 60, 20).find("!! ls").0, 0);
 
     let lines: Vec<_> = (0..20).map(|n| format!("第{n}行")).collect();
-    app.editor.set_text(&lines.join("\n"));
+    app.main.editor.set_text(&lines.join("\n"));
     let screen = Screen::of(&mut app, 60, 20);
     assert!(screen.contains("── ↑ 14 more ──"), "{}", screen.text());
     assert!(screen.contains("第19行") && !screen.contains("第13行"));
@@ -228,8 +229,8 @@ async fn the_editor_grows_scrolls_and_marks_shell_commands() {
 fn queued_messages_sit_right_above_the_editor() {
     let mut app = marked();
     app.plugin_views = vec![panel(None, &[("计划", Role::Plain)])];
-    app.queued_messages.steering = vec!["adjust\nanswer".into()];
-    app.queued_messages.follow_up = vec!["add tests ".repeat(9)];
+    app.main.queued_messages.steering = vec!["adjust\nanswer".into()];
+    app.main.queued_messages.follow_up = vec!["add tests ".repeat(9)];
     let screen = Screen::of(&mut app, 60, 24);
     let (_, y) = screen.find("adjust answer");
     let rows = &screen.rows()[y as usize - 1..];
@@ -326,7 +327,7 @@ fn the_status_line_gives_way_from_the_least_important() {
         spread(80, "test-model", "/workspace/ahx")
     );
 
-    app.thinking_level = ahx_host::ThinkingLevel::Max;
+    app.main.thinking_level = ahx_host::ThinkingLevel::Max;
     app.spending.cost = 0.154;
     app.plugin_views = vec![panel(Some("BG 2"), &[])];
     for (width, left, right) in [
@@ -439,7 +440,7 @@ fn tree(entries: Vec<ahx_core::Entry>) -> App {
     for entry in &entries {
         rows.push(entry);
     }
-    app.dialog = Some(Dialog::Tree(TreePicker::new(
+    app.main.dialog = Some(Dialog::Tree(TreePicker::new(
         rows,
         TreeMode::Navigate,
         leaf,
@@ -625,7 +626,7 @@ fn the_session_picker_keeps_the_selection_in_view() {
     let mut picker = SessionPicker::new(sessions, false);
     picker.selected = 20;
     let mut app = marked();
-    app.dialog = Some(Dialog::Sessions(picker));
+    app.main.dialog = Some(Dialog::Sessions(picker));
     let screen = Screen::of(&mut app, 80, 24);
     assert!(screen.contains("Resume Session (Current Folder)"));
     assert!(screen.contains("› session-20"));
@@ -637,8 +638,8 @@ fn the_session_picker_keeps_the_selection_in_view() {
 async fn a_long_conversation_scrolls_to_both_ends() {
     let mut app = marked();
     let lines: Vec<String> = (0..100).map(|line| format!("第 {line:03} 行")).collect();
-    app.transcript.push(Item::User(lines.join("\n")));
-    app.transcript.push(Item::Turn(TurnSummary {
+    app.main.transcript.push(Item::User(lines.join("\n")));
+    app.main.transcript.push(Item::Turn(TurnSummary {
         outcome: "Done".into(),
         ended_at: "12:00:00".into(),
         took: Some(Duration::from_millis(1_300)),
@@ -719,7 +720,7 @@ fn entry_of_a_finished_turn() -> AgentEvent {
 fn light_follows_the_work_and_then_goes_out() {
     let start = |reduced: bool| {
         let mut app = colorful(reduced);
-        app.busy = true;
+        app.main.busy = true;
         app.apply_event(AgentEvent::MessageAdded {
             message: user("做事"),
         });
@@ -755,7 +756,7 @@ fn light_follows_the_work_and_then_goes_out() {
 
     let ended = app.motion.now;
     app.apply_event(entry_of_a_finished_turn());
-    app.busy = false;
+    app.main.busy = false;
     app.motion.now = ended + Duration::from_millis(400);
     assert_ne!(lit(&mut app, "Completed in 1m 5s", Token::Muted), "");
     assert!(app.animating());
@@ -831,7 +832,7 @@ fn light_flows_along_the_upper_line_while_working() {
     assert!(bright(&mut app).is_empty());
 
     let mut still = colorful(true);
-    still.busy = true;
+    still.main.busy = true;
     still.motion.now += Duration::from_millis(1_000);
     assert!(bright(&mut still).is_empty());
     assert!(!still.glowing());
@@ -844,7 +845,7 @@ fn the_upper_line_fades_out_after_the_work() {
         message: user("做事"),
     });
     app.apply_event(entry_of_a_finished_turn());
-    app.busy = false;
+    app.main.busy = false;
     let ended = app.motion.now;
     let mut line = |milliseconds| {
         app.motion.now = ended + Duration::from_millis(milliseconds);
@@ -860,7 +861,7 @@ fn the_upper_line_fades_out_after_the_work() {
 #[test]
 fn without_motion_frames_do_not_change_while_idle() {
     let mut app = marked();
-    app.transcript.push(Item::Reply("内容".into()));
+    app.main.transcript.push(Item::Reply("内容".into()));
     let first = Screen::of(&mut app, 80, 24).text();
     app.motion.now += Duration::from_secs(10);
     assert_eq!(Screen::of(&mut app, 80, 24).text(), first);

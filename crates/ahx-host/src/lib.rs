@@ -27,14 +27,12 @@ use config::{Overrides, Settings};
 use models::{Catalog, Tuning};
 use prompt::Sources;
 use serde_json::Value;
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
-use subagents::Office;
+use std::{path::PathBuf, sync::Arc};
+use subagents::Kit;
 use tools::Choice;
 use trust::{Decision, TrustStore};
 
+pub use ahx_agent::said_by_user;
 pub use ahx_core::{
     Agent, AgentEvent, AgentQueue, AssistantMessage, BashExecutionMessage, CancellationToken,
     ContentBlock, ContextUsage, CustomMessage, DEFAULT_CONTEXT_WINDOW, ImageContent, Message,
@@ -48,8 +46,13 @@ pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_
 pub use last_model::LastModel;
 pub use models::{ConnectedModel, Entry as ModelEntry, Switch as ModelSwitch};
 pub use prompt::PromptSource;
-pub use subagents::Subagents;
+pub use subagents::{Moment, Subagents, Watch};
 pub use trust::TrustChoice;
+
+/// 子代理的情况，见 [`Subagents`]。
+pub mod crew {
+    pub use ahx_crew::{Call, Ending, Progress, Report, Stopper};
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct StartupOptions {
@@ -540,7 +543,7 @@ pub async fn prepare(
     let config = Arc::new(config);
     let subagents = Subagents::new(
         crew,
-        Office {
+        Kit {
             config: Arc::clone(&config),
             catalog: Arc::clone(&catalog),
             prompt: prompt.clone(),
@@ -548,9 +551,8 @@ pub async fn prepare(
             files,
             shell: shell.clone(),
             tools: subagent_tools,
-            log: Mutex::new(session_log.clone()),
-            unsaved: Mutex::default(),
         },
+        session_log.clone(),
     );
     if let Some(name) = &options.session_name {
         resumed_name = agent.record_session_name(Some(name.clone()));
@@ -689,11 +691,8 @@ impl Toolset {
     /// 登记派活的插件，只留下选中的工具。
     fn complete(&mut self, options: ahx_agent::Options) -> Result<()> {
         let agent = AgentPlugin::new(self.crew.clone(), options);
-        self.registry.register_plugin(agent.clone())?;
+        self.registry.register_plugin(agent)?;
         self.registry.retain_ordered(&self.selected);
-        if self.delegates() {
-            self.live_views.push(Arc::new(move || agent.view()));
-        }
         Ok(())
     }
 }

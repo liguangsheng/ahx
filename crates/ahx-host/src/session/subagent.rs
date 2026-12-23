@@ -6,6 +6,7 @@ use super::{
     CANCELLED, DONE, LoadedSession, ROUND_LIMIT, ReplyUsage, STOPPED, SessionLog, TRUNCATED,
     directory::Directory, log::Lines, read_header,
 };
+use ahx_agent::said_by_user;
 use ahx_core::{Entry, EntryPayload, Message};
 use ahx_crew::{Ending, Stopper};
 use anyhow::Context;
@@ -47,6 +48,8 @@ pub(crate) struct Past {
     pub(crate) tools: usize,
     pub(crate) tokens: u64,
     pub(crate) took: Duration,
+    /// 用户直接对它说过的话。
+    pub(crate) told: Vec<String>,
 }
 
 impl SessionLog {
@@ -117,6 +120,7 @@ impl SessionLog {
             tools: 0,
             tokens: 0,
             took: Duration::ZERO,
+            told: Vec::new(),
         };
         self.each(|entry| past.add(entry))?;
         Ok(past)
@@ -124,6 +128,15 @@ impl SessionLog {
 }
 
 impl Past {
+    /// 又有人对它说话：上一次已经结束的，从头算起。
+    fn resume(&mut self) {
+        if self.outcome.take().is_some() {
+            self.text.clear();
+            self.tools = 0;
+            self.told.clear();
+        }
+    }
+
     pub(crate) fn ending(&self) -> Ending {
         match self.outcome.as_deref() {
             Some(DONE) => Ending::Completed,
@@ -138,10 +151,12 @@ impl Past {
     fn add(&mut self, entry: Entry) {
         match entry.payload {
             EntryPayload::Message(Message::User(_) | Message::UserWithImages { .. }) => {
-                // 上一次结束之后又接着用，从头算起。
-                if self.outcome.take().is_some() {
-                    self.text.clear();
-                    self.tools = 0;
+                self.resume();
+            }
+            EntryPayload::Message(Message::Custom(message)) => {
+                if let Some(text) = said_by_user(&message) {
+                    self.resume();
+                    self.told.push(text.to_owned());
                 }
             }
             EntryPayload::Message(Message::Assistant(reply)) => {

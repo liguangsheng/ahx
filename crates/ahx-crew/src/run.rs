@@ -1,13 +1,14 @@
 //! 一个子代理从排队到交报告。
 
-use crate::{Call, Crew, Ending, Hired, Reply, Stopper, admit, ticket::State};
+use crate::{Call, Crew, Ending, Hired, Reply, Report, Stopper, admit, ticket::State};
 use ahx_core::{Agent, AgentEvent, CancellationToken, Message, TurnEndReason};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 use tokio::sync::{oneshot, watch};
 
 /// 要做的事。
 pub(crate) struct Work {
-    pub(crate) message: String,
+    /// 派活的一方说的话；用户直接说的已经放进它的队列，这里没有。
+    pub(crate) message: Option<String>,
     pub(crate) state: watch::Sender<State>,
     /// 轮到它时收到一次。
     pub(crate) turn: oneshot::Receiver<()>,
@@ -46,8 +47,20 @@ async fn carry_out(crew: Crew, mut agent: Agent, work: Work) -> (Ending, String)
     let started = Instant::now();
     state.send_modify(|state| state.progress.started = Some(started));
     let mut said = String::new();
-    let mut observe = |event| observe(&crew, &state, &mut said, event);
-    let mut result = agent.run_turn(&message, cancel.clone(), &mut observe).await;
+    let mut observe = |event| {
+        if let Ok(recruiter) = crew.recruiter() {
+            recruiter.heard(&id, &event);
+        }
+        observe(&crew, &state, &mut said, event);
+    };
+    let first = match message {
+        Some(message) => Some(agent.run_turn(&message, cancel.clone(), &mut observe).await),
+        None => agent.run_queued(cancel.clone(), &mut observe).await,
+    };
+    // 队列里有话却没跑，是刚好停下了。
+    let Some(mut result) = first else {
+        return (crew.stopped(&id), String::new());
+    };
     // 说完最后一句之后又有话送来，接着做。
     while !crew.close(&id, &result.end_reason) {
         match agent.run_queued(cancel.clone(), &mut observe).await {
@@ -64,7 +77,7 @@ async fn carry_out(crew: Crew, mut agent: Agent, work: Work) -> (Ending, String)
         TurnEndReason::Interrupted => crew.stopped(&id),
     };
     if let Ok(recruiter) = crew.recruiter() {
-        recruiter.closed(&mut agent, &result, &ending, started.elapsed());
+        recruiter.closed(&id, &mut agent, &result, &ending, started.elapsed());
     }
     if ending == Ending::Completed {
         return (ending, result.response);
@@ -107,13 +120,13 @@ impl Crew {
         self.0.replies.lock().expect("crew poisoned").push(reply);
     }
 
-    /// 不再收话，准备交报告；做完了却还有没读的话时返回 false。
+    /// 不再收话，准备交报告；还有没读的话时返回 false，出错的也再试一次。
     fn close(&self, id: &str, reason: &TurnEndReason) -> bool {
         let mut members = self.members();
         let Some(member) = members.iter_mut().find(|member| member.id == id) else {
             return true;
         };
-        let more = *reason == TurnEndReason::Completed && member.queue.has_items();
+        let more = *reason != TurnEndReason::Interrupted && member.queue.has_items();
         member.closing = !more;
         member.closing
     }
@@ -134,13 +147,20 @@ impl Crew {
         };
         let member = members.remove(at);
         admit(&mut members);
-        let mut report = member.state.borrow().progress.report(ending, text);
-        report.transcript = transcript;
+        let told = member.told.into_iter();
+        let report = Arc::new(Report {
+            transcript,
+            told: told
+                .filter(|told| !told.receipt.waiting())
+                .map(|told| told.text)
+                .collect(),
+            ..member.state.borrow().progress.report(ending, text)
+        });
         if let Some(notice) = member.notice {
-            self.post(notice(&report));
+            self.deliver(&report, notice);
         }
         member
             .state
-            .send_modify(|state| state.report = Some(Arc::new(report)));
+            .send_modify(|state| state.report = Some(report));
     }
 }

@@ -363,7 +363,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     app.theme = theme;
     app.hide_thinking = interface.hide_thinking_block;
     app.set_external_editor(interface.external_editor);
-    app.header = header;
+    app.main.header = Some(header);
     app.questions = prepared.questions;
     app.set_live_views(prepared.live_views);
     app.set_subagents(prepared.subagents);
@@ -387,9 +387,9 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     }
     warnings.extend(prepared.file_warnings);
     for warning in warnings {
-        app.transcript.push(Item::warning(warning));
+        app.main.transcript.push(Item::warning(warning));
     }
-    app.editor.set_text(&session.typed);
+    app.main.editor.set_text(&session.typed);
     app.set_initial_prompts(messages);
     if prepared.resume_on_start {
         app.open_resume_picker();
@@ -654,7 +654,7 @@ async fn run_loop(
                 let was_animating = app.animating();
                 app.tick();
                 dirty |= app.poll_plugins();
-                dirty |= app.poll_subagents();
+                dirty |= app.poll_subagents().await;
                 dirty |= app.poll_questions();
                 if std::mem::take(&mut app.bell) {
                     session.ring();
@@ -691,12 +691,12 @@ async fn run_loop(
                     session.pause()?;
                     println!("Launching external editor: {command}");
                     println!("ahx will resume when the editor exits.");
-                    let draft = app.editing().expanded();
+                    let draft = app.here_mut().editing().expanded();
                     let edited = signals.lend(files::edit(&command, &draft)).await;
                     session.resume()?;
                     match edited {
-                        Ok(text) => app.editing().set_text(&text),
-                        Err(error) => app.transcript.status(error.to_string()),
+                        Ok(text) => app.here_mut().editing().set_text(&text),
+                        Err(error) => app.here_mut().transcript.status(error.to_string()),
                     }
                 }
             }

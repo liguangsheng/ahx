@@ -1,13 +1,16 @@
 //! 派活、等待、插话、停下，以及换分支或续接之后补上没送到的报告。
 
-use ahx_agent::{AgentPlugin, ModelChoice, Options, Role as AgentRole, tool_view};
+use ahx_agent::{
+    AgentPlugin, ModelChoice, Options, Role as AgentRole, from_user, notice, said_by_user,
+    tool_view,
+};
 use ahx_core::{
-    Agent, AgentConfig, AgentQueue, AssistantMessage, Boundary, CancellationToken,
+    Agent, AgentConfig, AgentEvent, AgentQueue, AssistantMessage, Boundary, CancellationToken,
     CompletionRequest, ContentBlock, CustomMessage, Entry, EntryPayload, History, Message, Model,
     ModelError, Plugin, SessionId, StopReason, TextSink, Tool, ToolContext, ToolOutput,
     ToolRegistry, ToolResultMessage, TurnResult, Usage, async_trait,
 };
-use ahx_crew::{Crew, Ending, Hired, Order, Recruiter, Report, Stopper, Tools};
+use ahx_crew::{Crew, Ending, Hired, Order, Recruiter, Report, Stopper, Tools, Words};
 use ahx_view::{Call, Output, Record, Role, Stage};
 use serde_json::{Value, json};
 use std::{
@@ -87,7 +90,9 @@ impl Recruiter for Desk {
         self.hire(id, &order(&past.label, "again"))
     }
 
-    fn closed(&self, _: &mut Agent, _: &TurnResult, _: &Ending, _: Duration) {}
+    fn heard(&self, _: &str, _: &AgentEvent) {}
+
+    fn closed(&self, _: &str, _: &mut Agent, _: &TurnResult, _: &Ending, _: Duration) {}
 
     fn past(&self, id: &str) -> Option<Report> {
         let past = self.0.past.lock().unwrap();
@@ -177,18 +182,14 @@ async fn starts_in_the_background_and_says_what_to_expect() {
     assert_eq!((order.task.as_str(), &order.tools), ("task", &Tools::All));
     assert!(order.instructions.starts_with("You are a subagent."));
 
-    // 名单里有它；结束了也还在，报告送到之后才没有。
-    let panel = rig.plugin.view().panel;
-    assert!(panel[0].text.starts_with("general  Do it · "), "{panel:?}");
     rig.office.gate.add_permits(1);
     while !rig.parent.has_notices() {
         tokio::time::sleep(Duration::from_millis(1)).await;
     }
-    let panel = rig.plugin.view().panel;
-    assert_eq!(panel.len(), 1);
-    assert_eq!(panel[0].text, "general  Do it · finished · 3 tokens");
+    assert_eq!(rig.crew.reported()[0].ending, Ending::Completed);
+    // 收回时按这个来源找。
     rig.parent.withdraw("agent");
-    assert!(rig.plugin.view().panel.is_empty());
+    assert!(rig.crew.reported().is_empty());
 }
 
 #[tokio::test]
@@ -288,14 +289,14 @@ async fn user_message_ends_the_wait_but_not_the_work() {
     let waiting = rig.call("agent", input);
     let speak = async {
         tokio::time::sleep(Duration::from_millis(10)).await;
-        assert!(rig.plugin.view().panel.is_empty(), "等着的不在名单里");
+        assert!(!rig.crew.list()[0].background);
         rig.parent.steer("by the way");
     };
     let (output, ()) = tokio::join!(waiting, speak);
     let output = output.unwrap();
     assert!(output.content.contains("moved to the background"));
     assert_eq!(output.details.unwrap()["state"], "background");
-    assert_eq!(rig.plugin.view().panel.len(), 1);
+    assert!(rig.crew.list()[0].background);
 
     rig.office.gate.add_permits(1);
     while !rig.parent.has_notices() {
@@ -355,7 +356,7 @@ async fn sending_reaches_a_running_one_or_wakes_a_finished_one() {
     let text = "Subagent a1 is continuing in the background. Its report will arrive";
     assert!(output.content.starts_with(text), "{}", output.content);
     assert_eq!(output.details.as_ref().unwrap()["label"], "Do it");
-    assert_eq!(rig.plugin.view().panel.len(), 2);
+    assert_eq!(rig.crew.list().len(), 2);
 
     // 也可以等。
     rig.crew.stop_all(Stopper::User);
@@ -428,12 +429,6 @@ async fn role_files_add_and_replace_roles() {
     }
     assert_eq!(orders[0].model, None);
     assert_eq!(orders[1].model.as_deref(), Some("opus"));
-    // 另外指定过模型的，名单里写出来。
-    let panel = rig.plugin.view().panel;
-    assert!(
-        panel[1].text.starts_with("vision  Look · opus · "),
-        "{panel:?}"
-    );
 }
 
 #[tokio::test]
@@ -497,6 +492,7 @@ fn past(id: &str, ending: Ending) -> Report {
         tokens: 0,
         took: Duration::from_secs(130),
         transcript: None,
+        told: Vec::new(),
     }
 }
 
@@ -620,7 +616,7 @@ fn record_shows_what_it_does_and_how_it_went() {
     let details = |state: &str| {
         json!({
             "agent": "a1", "role": "explore", "label": "Map it", "state": state,
-            "tools": 12, "tokens": 45_200, "doing": "Read src/main.rs"
+            "tools": 12, "tokens": 45_200
         })
     };
 
@@ -630,15 +626,20 @@ fn record_shows_what_it_does_and_how_it_went() {
         (Stage::Lasting, vec!["Agentexplore  Map it".into()])
     );
 
+    // 正在做什么写在名单里，这里只有一行。
     let record = shown("agent", input.clone(), "", details("running"), false);
-    assert_eq!(rows(&record)[1..], ["Read src/main.rs"]);
+    assert_eq!(record.rows.len(), 1);
     assert_eq!(record.result.unwrap().text, "12 tools · 45k tokens");
 
-    // 刚派到后台的，展开只有任务。
+    // 刚派到后台的，展开只有任务；还不知道有几步，也点得进去。
     let text = "Started subagent a1 in the background.";
-    let record = shown("agent", input.clone(), text, details("background"), true);
-    let state = "in background · 12 tools · 45k tokens";
-    assert_eq!(rows(&record)[1..], [state, "Map", "the crate"]);
+    let mut launched = details("background");
+    (launched["tools"], launched["tokens"]) = (0.into(), 0.into());
+    let record = shown("agent", input.clone(), text, launched, true);
+    let expected = ["in background", "Map", "the crate", "… steps"];
+    assert_eq!(rows(&record)[1..], expected);
+    let inside = |record: &Record| record.rows.last().unwrap().subagent.clone();
+    assert_eq!(inside(&record).as_deref(), Some("a1"));
 
     // 晚到的报告没有参数，展开是报告原文，不含写给模型看的开头。
     let mut done = details("finished");
@@ -648,8 +649,15 @@ fn record_shows_what_it_does_and_how_it_went() {
     let record = shown("agent", Value::Null, text, done, true);
     assert_eq!(
         rows(&record)[1..],
-        ["12 tools · 45k tokens", "One entry point.", "", "Done."]
+        [
+            "12 tools · 45k tokens",
+            "One entry point.",
+            "",
+            "Done.",
+            "… 12 steps"
+        ]
     );
+    assert_eq!(inside(&record).as_deref(), Some("a1"));
     assert_eq!(record.took, Some(Duration::from_secs(80)));
 
     let text = "[subagent a1 \"Map it\" failed]\nError: quota exceeded\nBelow…\n\n(no text output)";
@@ -659,6 +667,29 @@ fn record_shows_what_it_does_and_how_it_went() {
         (reason.role, reason.text.as_str()),
         (Role::Error, "quota exceeded")
     );
+
+    // 等着的那个出错时只有文字，编号写在开头。
+    let call = Call {
+        arguments: &input,
+        output: Some(Output {
+            text,
+            details: &Value::Null,
+        }),
+        failed: true,
+        expanded: true,
+    };
+    let record = tool_view("agent").unwrap()(&call).unwrap();
+    assert_eq!(inside(&record).as_deref(), Some("a1"));
+    // 还没派出就被拒绝的，没有里面可看。
+    let refused = Call {
+        output: Some(Output {
+            text: "Unknown subagent type",
+            details: &Value::Null,
+        }),
+        ..call
+    };
+    let record = tool_view("agent").unwrap()(&refused).unwrap();
+    assert_eq!(inside(&record), None);
 
     let record = shown(
         "agent_stop",
@@ -681,7 +712,43 @@ fn record_shows_what_it_does_and_how_it_went() {
         [
             "Messageexplore  Map it",
             "opus · in background · 12 tools · 45k tokens",
-            "And the tests?"
+            "And the tests?",
+            "… 12 steps"
         ]
     );
+}
+
+#[test]
+fn words_from_the_user_are_marked_and_can_be_told_apart() {
+    let Words::User { text, message } = from_user("look left\n\nthen right") else {
+        panic!("应当是用户说的");
+    };
+    assert_eq!(text, "look left\n\nthen right");
+    assert_eq!(
+        message.content,
+        "The user wrote this to you directly:\n\nlook left\n\nthen right"
+    );
+    assert_eq!(said_by_user(&message), Some(text.as_str()));
+    let report = notice(&past("a1", Ending::Completed));
+    assert_eq!(said_by_user(&report), None);
+}
+
+/// 派活的一方没听到用户说了什么，报告里写明。
+#[test]
+fn a_report_quotes_what_the_user_told_it() {
+    let mut report = past("a1", Ending::Completed);
+    report.told = vec!["look left\n\nthen right".into(), "字".repeat(2_000)];
+    let message = notice(&report);
+    let (head, body) = message.content.split_once("\n\n").unwrap();
+    assert_eq!(body, "found it");
+    let (note, long) = head.rsplit_once("\n>\n").unwrap();
+    let expected = "This is the subagent's report, not a message from the user.\nThe user spoke to it directly:\n> look left\n>\n> then right";
+    assert!(note.ends_with(expected), "{note}");
+    assert!(long.starts_with("> 字字") && long.ends_with("字 …"));
+    assert!(long.len() < 2_100, "{}", long.len());
+
+    // 展开后仍然只有报告原文。
+    let details = message.details.unwrap();
+    let record = shown("agent", Value::Null, &message.content, details, true);
+    assert_eq!(rows(&record)[1..], ["3 tools", "found it", "… 3 steps"]);
 }

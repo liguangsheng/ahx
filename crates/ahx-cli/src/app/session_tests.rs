@@ -25,7 +25,7 @@ fn save(store: &SessionStore, messages: impl IntoIterator<Item = Message>) -> Pa
 }
 
 fn picker(app: &App) -> &SessionPicker {
-    match &app.dialog {
+    match &app.main.dialog {
         Some(Dialog::Sessions(picker)) => picker,
         _ => panic!("会话选择器没有打开"),
     }
@@ -58,7 +58,7 @@ async fn the_resume_picker_searches_and_restores_a_session() {
     assert_eq!(picker(&app).visible().len(), 1);
     press(&mut app, KeyCode::Enter).await;
 
-    assert!(app.dialog.is_none());
+    assert!(app.main.dialog.is_none());
     assert_eq!(app.log.path(), Some(path.as_path()));
     assert_eq!(
         outline(&app),
@@ -70,7 +70,7 @@ async fn the_resume_picker_searches_and_restores_a_session() {
         ]
     );
     press(&mut app, KeyCode::Up).await;
-    assert_eq!(app.editor.text(), "searchable marker");
+    assert_eq!(app.main.editor.text(), "searchable marker");
 }
 
 #[tokio::test]
@@ -84,7 +84,7 @@ async fn cancelling_the_picker_opened_at_startup_quits() {
         app.resume_on_start = startup;
         app.open_resume_picker();
         press(&mut app, KeyCode::Esc).await;
-        assert!(app.dialog.is_none());
+        assert!(app.main.dialog.is_none());
         assert_eq!(app.should_quit, startup);
     }
 }
@@ -94,7 +94,7 @@ async fn new_and_name_leave_an_empty_session_unwritten() {
     let root = tempfile::tempdir().unwrap();
     let mut app = test_support::app();
     app.session_store = Some(store(root.path(), "here"));
-    app.transcript.push(Item::User("old".into()));
+    app.main.transcript.push(Item::User("old".into()));
     app.spending.cost = 1.5;
     submit(&mut app, "/new").await;
     assert_eq!(outline(&app), ["· New session started"]);
@@ -122,7 +122,7 @@ async fn settings_changes_are_not_part_of_the_conversation() {
         agent.record_thinking_level();
         agent.entries().to_vec()
     };
-    app.show_entries(&entries);
+    app.main.show_entries(&entries);
     assert_eq!(outline(&app), ["user: hello"]);
 }
 
@@ -140,7 +140,7 @@ async fn turn_results_and_compaction_failures_are_restored() {
         reason: ahx_core::CompactionReason::Overflow,
         error_message: "Context overflow recovery failed: HTTP 400".into(),
     };
-    app.show_entries(&[
+    app.main.show_entries(&[
         entry("a", None, EntryPayload::Message(user("hello"))),
         entry("b", Some("a"), status),
         entry("c", Some("b"), failure),
@@ -171,7 +171,7 @@ fn plugin_messages_are_shown_live_and_restored_unless_hidden() {
         live.apply_event(AgentEvent::MessageAdded { message });
     }
     let mut restored = test_support::app();
-    restored.show_entries(&chain(messages));
+    restored.main.show_entries(&chain(messages));
     for app in [&live, &restored] {
         assert_eq!(outline(app), ["[background-task] visible"]);
     }
@@ -197,23 +197,35 @@ fn compacted(reason: ahx_core::CompactionReason, done: bool, will_retry: bool) -
 
 #[tokio::test]
 async fn compaction_stays_busy_until_the_run_settles() {
-    use ahx_core::CompactionReason::{Overflow, Threshold};
+    use ahx_core::CompactionReason::{Manual, Overflow, Threshold};
 
     let mut app = test_support::app();
+    app.apply_event(AgentEvent::CompactionStarted { reason: Manual });
+    let compacting = Activity::Compacting("Compacting".into());
+    assert_eq!(app.main.activity(), Some(compacting));
+    app.apply_event(compacted(Manual, true, false));
+    assert_eq!(app.main.activity(), None);
+
+    // 发消息时上下文快满了，先压缩再请求：还是同一轮，用时接着算。
+    app.main.begin(app.motion.now);
     app.apply_event(AgentEvent::CompactionStarted { reason: Threshold });
-    let compacting = Activity::Compacting("Auto-compacting".into());
-    assert_eq!(app.activity(), Some(compacting));
     app.apply_event(compacted(Threshold, true, false));
-    assert_eq!(app.activity(), None);
+    app.apply_event(AgentEvent::RunStarted);
+    app.motion.now += Duration::from_secs(5);
+    assert_eq!(app.main.activity(), Some(Activity::Working));
+    assert_eq!(app.elapsed(), Duration::from_secs(5));
+    app.apply_event(AgentEvent::RunFinished {
+        reason: TurnEndReason::Completed,
+    });
 
     // 溢出后还要重发请求。
     app.apply_event(AgentEvent::CompactionStarted { reason: Overflow });
     app.apply_event(compacted(Overflow, false, true));
-    assert_eq!(app.activity(), Some(Activity::Working));
+    assert_eq!(app.main.activity(), Some(Activity::Working));
 
     // 工具轮之间压缩，压完接着跑。
     app.apply_event(AgentEvent::RunStarted);
     app.apply_event(AgentEvent::CompactionStarted { reason: Threshold });
     app.apply_event(compacted(Threshold, false, false));
-    assert_eq!(app.activity(), Some(Activity::Working));
+    assert_eq!(app.main.activity(), Some(Activity::Working));
 }

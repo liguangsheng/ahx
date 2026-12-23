@@ -67,7 +67,7 @@ impl Ticket {
             Some(member) => member.deliver(Some(notice)),
             None => {
                 if let Some(report) = &self.state.borrow().report {
-                    self.crew.post(notice(report));
+                    self.crew.deliver(report, notice);
                 }
             }
         }
@@ -105,6 +105,7 @@ impl Progress {
                 .started
                 .map_or(Duration::ZERO, |started| started.elapsed()),
             transcript: None,
+            told: Vec::new(),
         }
     }
 

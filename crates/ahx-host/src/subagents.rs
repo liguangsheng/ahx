@@ -1,5 +1,9 @@
 //! 造子代理：设置、模型和提示词同主会话，文件工具和主会话共用一套，各自有自己的会话记录。
 
+mod watch;
+
+pub use watch::{Moment, Watch};
+
 use crate::{
     LoadedSession, ReplyUsage, SessionLog,
     config::Config,
@@ -7,11 +11,13 @@ use crate::{
     prompt::{self, Prompt},
     session::{self, ROUND_LIMIT, STOPPED, TRUNCATED, record_ending},
 };
+use ahx_agent::{from_user, notice, said_by_user};
 use ahx_core::{
-    Agent, AgentConfig, Boundary, CustomMessage, EntryPayload, Message, Model, Plugin,
-    PluginManifest, SessionId, ThinkingLevel, Tool, ToolRegistry, TurnResult,
+    Agent, AgentConfig, AgentEvent, Boundary, Branch, CustomMessage, EntryPayload, Message, Model,
+    Plugin, PluginManifest, SessionId, ThinkingLevel, Tool, ToolRegistry, TurnResult,
+    context_usage,
 };
-use ahx_crew::{Crew, Ending, Hired, Order, Recruiter, Report, Stopper, Tools};
+use ahx_crew::{Crew, Ending, Hired, Order, Progress, Recruiter, Report, Sent, Stopper, Tools};
 use ahx_tools::{FileTools, Shell};
 use anyhow::Context;
 use serde_json::json;
@@ -21,8 +27,9 @@ use std::{
     sync::{Arc, Mutex, MutexGuard},
     time::Duration,
 };
+use watch::Live;
 
-/// 界面手上的一份：停下、换会话和退出时收尾，以及取走用量。
+/// 界面手上的一份：看名单、进去看过程、对它说话、停下，以及换会话和退出时收尾。
 #[derive(Clone)]
 pub struct Subagents {
     crew: Crew,
@@ -30,8 +37,14 @@ pub struct Subagents {
 }
 
 impl Subagents {
-    pub(crate) fn new(crew: Crew, office: Office) -> Self {
-        let office = Arc::new(office);
+    /// `log` 是主会话的记录。
+    pub(crate) fn new(crew: Crew, kit: Kit, log: SessionLog) -> Self {
+        let office = Arc::new(Office {
+            kit,
+            log: Mutex::new(log),
+            unsaved: Mutex::default(),
+            lives: Mutex::default(),
+        });
         let recruiter: Arc<dyn Recruiter> = Arc::<Office>::clone(&office);
         crew.set_recruiter(recruiter);
         Self { crew, office }
@@ -41,17 +54,56 @@ impl Subagents {
     pub fn follow(&self, log: &SessionLog) {
         *self.office.log() = log.clone();
         self.office.unsaved().clear();
+        self.office.lives().clear();
+    }
+
+    /// 正在跑和排队的，按派出的先后。
+    pub fn list(&self) -> Vec<Progress> {
+        self.crew.list()
+    }
+
+    /// 做完了、报告主会话还没读到的。
+    pub fn reported(&self) -> Vec<Arc<Report>> {
+        self.crew.reported()
+    }
+
+    /// 已经结束的一个最后怎么样了；要读一遍它的记录。
+    pub fn past(&self, id: &str) -> Option<Report> {
+        self.crew.past(id)
+    }
+
+    /// 进去看它的过程，在跑的和已经结束的都可以。丢掉返回的 `events` 就算出来了。
+    pub fn watch(&self, id: &str) -> anyhow::Result<Watch> {
+        self.office.watch(id)
+    }
+
+    /// 用户直接对它说。在跑的下一步之前读到；已经结束的接着往下做，做完再向主会话报告一次。
+    pub async fn tell(&self, id: &str, text: &str) -> Result<(), String> {
+        if let Sent::Resumed(ticket) = self.crew.send(id, from_user(text)).await? {
+            ticket.deliver(notice);
+        }
+        Ok(())
+    }
+
+    /// 用户直接对它说了、它还没读到的话。
+    pub fn waiting(&self, id: &str) -> Vec<String> {
+        self.crew.waiting(id)
+    }
+
+    /// 取回它还没读到的话。
+    pub fn take_back(&self, id: &str) -> Vec<String> {
+        self.crew.take_back(id)
+    }
+
+    /// 用户要停下这一个；已经结束时返回 false。
+    pub fn stop(&self, id: &str) -> bool {
+        self.crew.stop(id, Stopper::User)
     }
 
     /// 还有几个在跑或排队，正在收尾的不算。
     pub fn running(&self) -> usize {
         let crew = self.crew.list();
         crew.iter().filter(|member| !member.stopping).count()
-    }
-
-    /// 用户要全部停下。
-    pub fn stop_all(&self) {
-        self.crew.stop_all(Stopper::User);
     }
 
     /// 要退出了：全部停下，并等它们收尾。
@@ -73,7 +125,7 @@ impl Subagents {
 }
 
 /// 造子代理要用的东西。
-pub(crate) struct Office {
+pub(crate) struct Kit {
     pub(crate) config: Arc<Config>,
     pub(crate) catalog: Arc<Catalog>,
     pub(crate) prompt: Prompt,
@@ -83,10 +135,16 @@ pub(crate) struct Office {
     pub(crate) shell: Shell,
     /// 主会话开着的工具里，子代理也能用的。
     pub(crate) tools: Vec<String>,
+}
+
+struct Office {
+    kit: Kit,
     /// 主会话的记录。
-    pub(crate) log: Mutex<SessionLog>,
+    log: Mutex<SessionLog>,
     /// 主会话不写文件时，子代理的记录留在这里。
-    pub(crate) unsaved: Mutex<HashMap<String, SessionLog>>,
+    unsaved: Mutex<HashMap<String, SessionLog>>,
+    /// 在跑的，和有人在看的。
+    lives: Mutex<HashMap<String, Live>>,
 }
 
 /// 选好并连上的模型，和它的运行参数。
@@ -106,12 +164,58 @@ impl Office {
         self.unsaved.lock().expect("office poisoned")
     }
 
+    fn lives(&self) -> MutexGuard<'_, HashMap<String, Live>> {
+        self.lives.lock().expect("office poisoned")
+    }
+
+    /// `id` 要开始跑了。以前就在看着它的人接着看。
+    fn stage(&self, id: &str, live: Live) {
+        let mut lives = self.lives();
+        let before = lives.remove(id);
+        lives.insert(id.to_owned(), live.begin(before));
+    }
+
+    fn watch(&self, id: &str) -> anyhow::Result<Watch> {
+        let mut lives = self.lives();
+        lives.retain(|_, live| live.wanted());
+        if !lives.contains_key(id) {
+            let (log, _) = self.open(id).context("Its transcript is missing")?;
+            let past = LoadedSession::read(log)?;
+            let last = past.last().map(str::to_owned);
+            lives.insert(id.to_owned(), Live::new(past.log, last));
+        }
+        let live = lives.get_mut(id).expect("刚放进去");
+        let (saved, events) = live.watch()?;
+        drop(lives);
+
+        let config = &self.kit.config;
+        let (model, window) = match self.recorded(saved.model) {
+            Some(index) => {
+                let entry = &self.kit.catalog.entries()[index];
+                (entry.name.clone(), entry.context_window)
+            }
+            None => (config.model_name.clone(), config.context_window),
+        };
+        let Branch {
+            context,
+            thinking_level,
+            ..
+        } = saved.entries;
+        Ok(Watch {
+            model,
+            thinking_level: thinking_level.unwrap_or(config.thinking_level),
+            context_usage: context_usage(&context, window),
+            entries: context,
+            events,
+        })
+    }
+
     /// 目录里的第 `index` 个模型；None 是命令行给的那个，目录里没有它。
     fn seat(&self, index: Option<usize>, thinking: Option<ThinkingLevel>) -> anyhow::Result<Seat> {
-        let thinking = thinking.unwrap_or(self.config.thinking_level);
+        let thinking = thinking.unwrap_or(self.kit.config.thinking_level);
         Ok(match index {
             Some(index) => {
-                let switch = self.catalog.connect(index)?;
+                let switch = self.kit.catalog.connect(index)?;
                 Seat {
                     model: switch.model,
                     temperature: switch.temperature,
@@ -120,9 +224,9 @@ impl Office {
                 }
             }
             None => Seat {
-                model: models::connect(&self.config)?,
-                temperature: self.config.temperature,
-                max_tool_rounds: self.config.max_tool_rounds,
+                model: models::connect(&self.kit.config)?,
+                temperature: self.kit.config.temperature,
+                max_tool_rounds: self.kit.config.max_tool_rounds,
                 thinking,
             },
         })
@@ -131,12 +235,18 @@ impl Office {
     /// 会话里记着的模型在目录里的位置；`model` 是 provider 和模型 ID。
     fn recorded(&self, model: Option<(String, String)>) -> Option<usize> {
         let (provider, model) = model?;
-        self.catalog.position(&provider, &model)
+        self.kit.catalog.position(&provider, &model)
     }
 
     fn named(&self, name: &str) -> anyhow::Result<usize> {
-        self.catalog.exact(name).with_context(|| {
-            let known: Vec<_> = self.catalog.choices().into_iter().map(|c| c.name).collect();
+        self.kit.catalog.exact(name).with_context(|| {
+            let known: Vec<_> = self
+                .kit
+                .catalog
+                .choices()
+                .into_iter()
+                .map(|c| c.name)
+                .collect();
             format!("Unknown model \"{name}\". Available: {}", known.join(", "))
         })
     }
@@ -144,8 +254,8 @@ impl Office {
     /// `names` 里主会话也开着的工具，加上压缩后重发任务的插件。
     fn registry(&self, names: &[String], log: &SessionLog) -> anyhow::Result<ToolRegistry> {
         let mut registry = ToolRegistry::new();
-        registry.register_tools(self.files.tools())?;
-        registry.register_tools(self.shell.tools())?;
+        registry.register_tools(self.kit.files.tools())?;
+        registry.register_tools(self.kit.shell.tools())?;
         registry.register_plugin(Briefing(log.clone()))?;
         registry.retain_ordered(names);
         Ok(registry)
@@ -155,12 +265,12 @@ impl Office {
         AgentConfig {
             system_prompt,
             append_system_prompt: None,
-            working_dir: self.workspace.clone(),
+            working_dir: self.kit.workspace.clone(),
             max_tool_rounds: seat.max_tool_rounds,
             temperature: seat.temperature,
             thinking_level: seat.thinking,
-            retry: self.config.retry.clone(),
-            compaction: self.config.compaction,
+            retry: self.kit.config.retry.clone(),
+            compaction: self.kit.config.compaction,
         }
     }
 
@@ -177,7 +287,7 @@ impl Office {
         // 有的模型会把可选的参数都填上，写的其实就是自己。
         let other = (index != parent).then(|| seat.model.name().to_owned());
 
-        let mut names = self.tools.clone();
+        let mut names = self.kit.tools.clone();
         names.retain(|name| match &order.tools {
             Tools::All => true,
             Tools::Except(except) => !except.contains(name),
@@ -188,7 +298,7 @@ impl Office {
         }
 
         let session_id = SessionId::now_v7();
-        let cwd = self.workspace.display().to_string();
+        let cwd = self.kit.workspace.display().to_string();
         let mut header = crate::json::session_header(session_id, &cwd);
         if let Some(parent) = session.path() {
             header["parentSession"] = json!(parent.display().to_string());
@@ -203,17 +313,19 @@ impl Office {
         }
 
         let registry = self.registry(&names, &log)?;
-        let (prompt, role) = (&self.prompt, &order.instructions);
-        let template = prompt::render_subagent(prompt, &registry, &self.workspace, role);
+        let (prompt, role) = (&self.kit.prompt, &order.instructions);
+        let template = prompt::render_subagent(prompt, &registry, &self.kit.workspace, role);
         let config = self.agent_config(&seat, template.render(Some(&seat.model)));
         let identity = [seat.model.provider(), seat.model.model_id()];
         let [provider, model] = identity.map(|text| text.unwrap_or_default().to_owned());
 
         let mut agent = Agent::new(seat.model, registry, config);
-        agent.set_log(log);
+        agent.set_log(log.clone());
         agent.start_new_session(session_id);
         agent.record_model_change(&provider, &model);
         agent.record_thinking_level();
+        let live = Live::new(log.clone(), log.last());
+        self.stage(id, live.announce(&order.task));
         Ok(Hired {
             agent,
             model: other,
@@ -241,7 +353,7 @@ impl Office {
         let mut names: Vec<String> = recorded
             .filter_map(|name| Some(name.as_str()?.to_owned()))
             .collect();
-        names.retain(|name| self.tools.contains(name));
+        names.retain(|name| self.kit.tools.contains(name));
 
         let registry = self.registry(&names, &loaded.log)?;
         let config = self.agent_config(&seat, String::new());
@@ -249,7 +361,9 @@ impl Office {
         let mut agent =
             Agent::restore_with_session(loaded.id, seat.model, registry, config, entries);
         let transcript = loaded.log.path().map(PathBuf::from);
-        agent.set_log(loaded.log);
+        let last = loaded.last().map(str::to_owned);
+        agent.set_log(loaded.log.clone());
+        self.stage(id, Live::new(loaded.log, last));
         Ok(Hired {
             agent,
             model: other,
@@ -276,17 +390,36 @@ impl Recruiter for Office {
         self.rebuild(id).map_err(|error| format!("{error:#}"))
     }
 
-    fn closed(&self, agent: &mut Agent, result: &TurnResult, ending: &Ending, took: Duration) {
+    fn heard(&self, id: &str, event: &AgentEvent) {
+        if let Some(live) = self.lives().get_mut(id) {
+            live.heard(event);
+        }
+    }
+
+    fn closed(
+        &self,
+        id: &str,
+        agent: &mut Agent,
+        result: &TurnResult,
+        ending: &Ending,
+        took: Duration,
+    ) {
         let outcome = match ending {
-            Ending::Stopped(Stopper::User) => STOPPED,
-            Ending::Truncated => TRUNCATED,
-            Ending::RoundLimit => ROUND_LIMIT,
-            _ => {
-                record_ending(agent, result, took);
-                return;
-            }
+            Ending::Stopped(Stopper::User) => Some(STOPPED),
+            Ending::Truncated => Some(TRUNCATED),
+            Ending::RoundLimit => Some(ROUND_LIMIT),
+            _ => None,
         };
-        session::record(agent, outcome, result, took);
+        let entry = match outcome {
+            Some(outcome) => session::record(agent, outcome, result, took),
+            None => record_ending(agent, result, took),
+        };
+        let mut lives = self.lives();
+        if let Some(live) = lives.get_mut(id) {
+            live.heard(&AgentEvent::EntryAppended { entry });
+            live.end();
+        }
+        lives.retain(|_, live| live.wanted());
     }
 
     fn past(&self, id: &str) -> Option<Report> {
@@ -304,6 +437,7 @@ impl Recruiter for Office {
             tokens: past.tokens,
             took: past.took,
             transcript,
+            told: past.told,
         })
     }
 }
@@ -314,10 +448,12 @@ struct Briefing(SessionLog);
 impl Briefing {
     fn text(&self) -> std::io::Result<String> {
         let mut told = Vec::new();
-        self.0.each(|entry| {
-            if let EntryPayload::Message(Message::User(user)) = entry.payload {
-                told.push(user.content);
+        self.0.each(|entry| match entry.payload {
+            EntryPayload::Message(Message::User(user)) => told.push(user.content),
+            EntryPayload::Message(Message::Custom(message)) if said_by_user(&message).is_some() => {
+                told.push(message.content);
             }
+            _ => {}
         })?;
         let mut told = told.into_iter();
         let task = told.next().unwrap_or_default();

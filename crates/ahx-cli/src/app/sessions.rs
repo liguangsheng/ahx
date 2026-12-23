@@ -1,7 +1,7 @@
 //! 会话：新建、续接、命名、压缩，以及把会话记录还原成对话流。
 
 use super::*;
-use ahx_core::{Branch, Entry, EntryPayload};
+use ahx_core::Branch;
 use ahx_host::{LoadedSession, ReplyUsage, SessionSummary};
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -51,11 +51,13 @@ impl SessionPicker {
 
 impl App {
     pub(crate) async fn start_compaction(&mut self, instructions: Option<String>) {
-        if self.compacting.is_some() {
-            self.transcript.status("Compaction already in progress");
+        if self.main.compacting() {
+            self.main
+                .transcript
+                .status("Compaction already in progress");
             return;
         }
-        if self.busy || self.turn_task.is_some() {
+        if self.main.busy || self.turn_task.is_some() {
             self.cancel_turn().await;
         }
         let cancellation = self.begin_work();
@@ -74,7 +76,7 @@ impl App {
     pub(crate) fn open_resume_picker(&mut self) {
         let startup = std::mem::take(&mut self.resume_on_start);
         let Some(store) = &self.session_store else {
-            self.transcript.push(Item::error("会话存储不可用"));
+            self.main.transcript.push(Item::error("会话存储不可用"));
             return;
         };
         let sessions = store.list_current();
@@ -90,7 +92,7 @@ impl App {
         let Some(store) = &self.session_store else {
             return;
         };
-        if let Some(Dialog::Sessions(picker)) = &mut self.dialog {
+        if let Some(Dialog::Sessions(picker)) = &mut self.main.dialog {
             picker.everywhere = !picker.everywhere;
             picker.sessions = if picker.everywhere {
                 store.list_all()
@@ -111,13 +113,13 @@ impl App {
     }
 
     pub(super) fn cancel_session_picker(&mut self) {
-        if let Some(Dialog::Sessions(picker)) = self.dialog.take() {
+        if let Some(Dialog::Sessions(picker)) = self.main.dialog.take() {
             self.should_quit |= picker.startup;
         }
     }
 
     pub(super) async fn select_session(&mut self) {
-        let Some(Dialog::Sessions(picker)) = &self.dialog else {
+        let Some(Dialog::Sessions(picker)) = &self.main.dialog else {
             return;
         };
         let Some(path) = picker
@@ -127,9 +129,10 @@ impl App {
         else {
             return;
         };
-        self.dialog = None;
+        self.main.dialog = None;
         if let Err(error) = self.resume_session(&path).await {
-            self.transcript
+            self.main
+                .transcript
                 .push(Item::error(format!("无法续接会话：{error:#}")));
         }
         self.start_next_initial_prompt();
@@ -145,9 +148,11 @@ impl App {
             self.set_session_name(Some(name)).await;
         }
         if let Some(warning) = missing_model {
-            self.transcript.push(Item::warning(warning));
+            self.main.transcript.push(Item::warning(warning));
         }
-        self.transcript.status(format!("Resumed session{stopped}"));
+        self.main
+            .transcript
+            .status(format!("Resumed session{stopped}"));
         Ok(())
     }
 
@@ -165,8 +170,8 @@ impl App {
             agent.begin_session();
             self.record_settings(&mut agent);
         }
-        self.context_usage = agent.context_usage();
-        self.thinking_level = agent.thinking_level();
+        self.main.context_usage = agent.context_usage();
+        self.main.thinking_level = agent.thinking_level();
         self.thinking_levels = agent.thinking_settings().supported_levels();
         drop(agent);
         self.total_usage(&loaded.replies());
@@ -193,10 +198,10 @@ impl App {
         let switch = self.catalog.connect(index)?;
         let mut agent = self.agent.lock().await;
         agent.set_model(switch.model, switch.temperature, switch.max_tool_rounds);
-        self.model = switch.name;
+        self.main.model = switch.name;
         self.current_model = Some(index);
-        self.context_usage = agent.context_usage();
-        self.thinking_level = agent.thinking_level();
+        self.main.context_usage = agent.context_usage();
+        self.main.thinking_level = agent.thinking_level();
         self.thinking_levels = agent.thinking_settings().supported_levels();
         Ok(None)
     }
@@ -215,15 +220,17 @@ impl App {
         agent.set_log(log.clone());
         agent.start_new_session(id);
         self.record_settings(&mut agent);
-        self.context_usage = agent.context_usage();
+        self.main.context_usage = agent.context_usage();
         drop(agent);
         self.log = log;
         self.move_subagents();
         self.session_name = None;
         self.spending = Spending::default();
-        self.clear_transcript();
+        self.main.clear();
+        self.selection = None;
         let stopped = self.stopped_subagents(running);
-        self.transcript
+        self.main
+            .transcript
             .status(format!("New session started{stopped}"));
         Ok(())
     }
@@ -249,79 +256,11 @@ impl App {
         }
     }
 
-    fn clear_transcript(&mut self) {
-        self.transcript.clear();
-        self.selection = None;
-        self.transcript.push(Item::Header(self.header.clone()));
-    }
-
     /// 换过会话或分支之后，重建对话流和输入历史。
     pub(crate) async fn show_session(&mut self) {
         let agent = Arc::clone(&self.agent);
-        self.show_entries(agent.lock().await.entries());
-    }
-
-    pub(crate) fn show_entries(&mut self, entries: &[Entry]) {
-        self.rebuild_transcript(entries);
-        self.editor.forget_history();
-        for entry in entries {
-            if let EntryPayload::Message(
-                Message::User(ahx_core::UserMessage { content })
-                | Message::UserWithImages { content, .. },
-            ) = &entry.payload
-            {
-                self.editor.remember(content);
-            }
-        }
-    }
-
-    /// 只重建对话流，例如压缩之后。`entries` 是上下文用得到的条目。
-    pub(super) fn rebuild_transcript(&mut self, entries: &[Entry]) {
-        let spending = self.spending;
-        self.clear_transcript();
-        self.streamed = false;
-
-        let last_compaction = entries
-            .iter()
-            .rposition(|entry| matches!(entry.payload, EntryPayload::Compaction(_)));
-        if let Some(index) = last_compaction
-            && let EntryPayload::Compaction(compaction) = &entries[index].payload
-        {
-            self.transcript.push(Item::Compacted {
-                tokens: compaction.tokens_before,
-            });
-        }
-        for (index, entry) in entries.iter().enumerate() {
-            match &entry.payload {
-                EntryPayload::TurnStatus { .. } => self.show_turn_status(&entry.payload),
-                EntryPayload::Compaction(compaction) if Some(index) == last_compaction => {
-                    self.transcript.push(Item::Compaction {
-                        summary: compaction.summary.clone(),
-                        tokens: compaction.tokens_before,
-                    });
-                }
-                EntryPayload::CompactionFailure { error_message, .. } => {
-                    self.transcript.push(Item::error(error_message));
-                }
-                EntryPayload::Message(message) => {
-                    self.show_message(message);
-                    if let Message::Assistant(message) = message {
-                        for call in message.tool_calls() {
-                            self.show_tool_call(
-                                call.id.clone(),
-                                call.name.clone(),
-                                call.arguments.clone(),
-                                None,
-                            );
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        // 用量按整个会话累计，重排这一条分支不影响它。
-        self.spending = spending;
-        self.transcript.fail_running_tools("No result recorded");
+        self.main.show_entries(agent.lock().await.entries());
+        self.selection = None;
     }
 }
 

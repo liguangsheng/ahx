@@ -15,7 +15,7 @@ fn queued(steering: &[&str], follow_up: &[&str]) -> QueueSnapshot {
 #[tokio::test]
 async fn enter_steers_and_alt_enter_waits_for_the_turn() {
     let mut app = test_support::app();
-    app.busy = true;
+    app.main.busy = true;
     submit(&mut app, "steer me").await;
     type_text(&mut app, "after me").await;
     chord(&mut app, KeyModifiers::ALT, KeyCode::Enter).await;
@@ -23,20 +23,20 @@ async fn enter_steers_and_alt_enter_waits_for_the_turn() {
     submit(&mut app, "/tmp 是什么").await;
     submit(&mut app, "!").await;
     assert_eq!(
-        app.queued_messages,
+        app.main.queued_messages,
         queued(&["steer me", "/tmp 是什么", "!"], &["after me"])
     );
-    assert!(app.editor.is_empty());
+    assert!(app.main.editor.is_empty());
 
     // 排过队的也进输入历史。
     press(&mut app, KeyCode::Up).await;
-    assert_eq!(app.editor.text(), "!");
+    assert_eq!(app.main.editor.text(), "!");
 }
 
 #[tokio::test]
 async fn commands_run_at_once_while_busy() {
     let mut app = test_support::app();
-    app.busy = true;
+    app.main.busy = true;
     submit(&mut app, "/motion").await;
     assert!(!app.motion.reduced);
     submit(&mut app, "/new").await;
@@ -47,15 +47,18 @@ async fn commands_run_at_once_while_busy() {
 #[tokio::test]
 async fn alt_up_takes_queued_messages_back_in_front_of_the_draft() {
     let mut app = test_support::app();
-    app.busy = true;
+    app.main.busy = true;
     chord(&mut app, KeyModifiers::ALT, KeyCode::Up).await;
     assert_eq!(last_notice(&app), "No queued messages to restore");
     app.agent_queue.follow_up("add tests");
     app.agent_queue.steer("adjust answer");
     type_text(&mut app, "draft").await;
     chord(&mut app, KeyModifiers::ALT, KeyCode::Up).await;
-    assert_eq!(app.editor.text(), "adjust answer\n\nadd tests\n\ndraft");
-    assert_eq!(app.queued_messages, QueueSnapshot::default());
+    assert_eq!(
+        app.main.editor.text(),
+        "adjust answer\n\nadd tests\n\ndraft"
+    );
+    assert_eq!(app.main.queued_messages, QueueSnapshot::default());
     assert!(app.agent_queue.snapshot().is_empty());
     assert_eq!(outline(&app), ["· Restored 2 queued messages to editor"]);
 }
@@ -69,7 +72,7 @@ async fn escape_takes_the_queue_back_before_cancelling() {
     chord(&mut app, KeyModifiers::ALT, KeyCode::Enter).await;
     type_text(&mut app, "draft").await;
     press(&mut app, KeyCode::Esc).await;
-    assert_eq!(app.editor.text(), "guide\n\nafter\n\ndraft");
-    assert!(!app.busy);
+    assert_eq!(app.main.editor.text(), "guide\n\nafter\n\ndraft");
+    assert!(!app.main.busy);
     assert!(!app.start_next_initial_prompt());
 }

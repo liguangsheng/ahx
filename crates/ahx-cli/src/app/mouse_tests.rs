@@ -42,7 +42,7 @@ async fn click(app: &mut App, at: (u16, u16)) {
 fn app_with(items: impl IntoIterator<Item = Item>) -> App {
     let mut app = test_support::app();
     for item in items {
-        app.transcript.push(item);
+        app.main.transcript.push(item);
     }
     app
 }
@@ -155,8 +155,11 @@ fn finished_turn(command: &str, output: &str) -> [Item; 5] {
 #[tokio::test]
 async fn only_the_title_of_the_header_can_be_clicked() {
     let mut app = test_support::app();
-    app.header.tools = vec!["read".into(), "bash".into()];
-    app.show_entries(&[]);
+    app.main.header = Some(Header {
+        tools: vec!["read".into(), "bash".into()],
+        ..Header::default()
+    });
+    app.main.show_entries(&[]);
     let expanded = |app: &mut App| draw(app).contains("escape twice");
     let screen = draw(&mut app);
     let (x, title) = screen.find("ahx v");
@@ -417,7 +420,7 @@ async fn text_below_the_conversation_can_be_selected_too() {
     assert_eq!(crate::clipboard::copied(), "test-model");
 
     // 整行选中时，左边的提示符和空白不带进去。
-    app.editor.set_text("第一行\n第二行");
+    app.main.editor.set_text("第一行\n第二行");
     let (_, y) = draw(&mut app).find("第一行");
     down(&mut app, (0, y)).await;
     drag(&mut app, (59, y + 1)).await;
@@ -476,21 +479,21 @@ async fn clicks_place_the_cursor_and_choose_suggestions() {
     let (x, y) = draw(&mut app).find("世");
     click(&mut app, (x, y)).await;
     type_text(&mut app, "，").await;
-    assert_eq!(app.editor.text(), "你好，世界");
+    assert_eq!(app.main.editor.text(), "你好，世界");
 
     // `!` 画在提示符的位置，点正文时要算上它。
-    app.editor.set_text("!make test");
+    app.main.editor.set_text("!make test");
     let at = draw(&mut app).find("test");
     click(&mut app, at).await;
     type_text(&mut app, "-j8 ").await;
-    assert_eq!(app.editor.text(), "!make -j8 test");
+    assert_eq!(app.main.editor.text(), "!make -j8 test");
 
-    app.editor.set_text("");
+    app.main.editor.set_text("");
     type_text(&mut app, "/mo").await;
     let motion = draw(&mut app).find("motion");
     send(&mut app, MouseEventKind::ScrollDown, motion).await;
     assert_eq!(app.completion.as_ref().unwrap().selected, 1);
     click(&mut app, motion).await;
-    assert_eq!(app.editor.text(), "/motion ");
+    assert_eq!(app.main.editor.text(), "/motion ");
     assert!(app.completion.is_none());
 }

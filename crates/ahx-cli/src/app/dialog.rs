@@ -62,11 +62,11 @@ pub(super) fn cancels(key: KeyEvent) -> bool {
 impl App {
     pub(super) fn open(&mut self, dialog: Dialog) {
         self.completion = None;
-        self.dialog = Some(dialog);
+        self.main.dialog = Some(dialog);
     }
 
     pub(super) async fn dialog_key(&mut self, key: KeyEvent) {
-        match self.dialog {
+        match self.main.dialog {
             Some(Dialog::Model(_)) => self.model_picker_key(key).await,
             Some(Dialog::Thinking(_)) => self.thinking_picker_key(key),
             Some(Dialog::Sessions(_)) => self.session_picker_key(key).await,
@@ -78,12 +78,12 @@ impl App {
 
     /// 粘贴到搜索框，或者提问对话框里正在写的地方。
     pub(super) fn dialog_paste(&mut self, text: &str) {
-        if let Some(Dialog::Ask(ask)) = &mut self.dialog {
+        if let Some(Dialog::Ask(ask)) = &mut self.main.dialog {
             ask.paste(text);
             return;
         }
         let text = text.replace(['\r', '\n'], " ");
-        match &mut self.dialog {
+        match &mut self.main.dialog {
             Some(Dialog::Model(picker)) => {
                 picker.search.paste(&text);
                 self.filter_models();
@@ -99,7 +99,7 @@ impl App {
 
     /// 滚轮移动选中项。
     pub(super) fn dialog_wheel(&mut self, delta: isize) {
-        let (selected, total) = match &mut self.dialog {
+        let (selected, total) = match &mut self.main.dialog {
             Some(Dialog::Model(picker)) => (&mut picker.selected, picker.matches.len()),
             Some(Dialog::Thinking(picker)) => (&mut picker.selected, picker.levels.len()),
             Some(Dialog::Sessions(picker)) => {
@@ -118,7 +118,7 @@ impl App {
     }
 
     async fn session_picker_key(&mut self, key: KeyEvent) {
-        let Some(Dialog::Sessions(picker)) = &mut self.dialog else {
+        let Some(Dialog::Sessions(picker)) = &mut self.main.dialog else {
             return;
         };
         let total = picker.visible().len();
@@ -136,14 +136,14 @@ impl App {
     }
 
     fn thinking_picker_key(&mut self, key: KeyEvent) {
-        let Some(Dialog::Thinking(picker)) = &mut self.dialog else {
+        let Some(Dialog::Thinking(picker)) = &mut self.main.dialog else {
             return;
         };
         if cancels(key) {
-            self.dialog = None;
+            self.main.dialog = None;
         } else if key.code == KeyCode::Enter {
             let level = picker.levels[picker.selected];
-            self.dialog = None;
+            self.main.dialog = None;
             self.set_thinking_level(level);
         } else if let Some(selected) = moved(picker.selected, picker.levels.len(), key, PAGE) {
             picker.selected = selected;

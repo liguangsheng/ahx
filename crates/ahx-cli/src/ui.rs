@@ -1,4 +1,5 @@
-//! 全屏界面的绘制：上面是滚动的对话区，下面依次是插件面板、排队消息、输入框或选择器、状态栏。
+//! 全屏界面的绘制：上面是滚动的对话区，下面依次是插件面板、子代理名单、排队消息、
+//! 输入框或选择器、状态栏。
 
 mod ask;
 mod chat;
@@ -9,6 +10,7 @@ pub(crate) mod light;
 mod menu;
 #[cfg(test)]
 mod random_tests;
+mod roster;
 mod ruler;
 #[cfg(test)]
 mod tests;
@@ -34,17 +36,20 @@ use std::path::Path;
 pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     let screen = frame.area();
     app.cursor = None;
+    app.spots.clear();
     if screen.width < 20 || screen.height < 6 {
         frame.render_widget(Paragraph::new("ahx · 终端太小"), screen);
         return;
     }
     app.auto_scroll();
-    app.meter
-        .follow(ruler::share(app), app.motion.now, !app.motion.reduced);
+    let (share, now, animated) = (ruler::share(app), app.motion.now, !app.motion.reduced);
+    app.here_mut().meter.follow(share, now, animated);
     let width = usize::from(screen.width);
     let footer = footer::line(app, width);
     let queue = queue_lines(app, width);
-    let widgets = widget_lines(app, width, usize::from(screen.height / 3));
+    let limit = usize::from(screen.height / 3);
+    let widgets = widget_lines(app, width, limit);
+    let members = roster::entries(app, limit).len();
 
     // 对话区至少留一行；放不下时先压缩插件面板，再压缩排队消息。
     let mut room = screen.height - 1;
@@ -58,11 +63,13 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     let input_height = take(input.height(), 3);
     let menu_height = take(menu.len(), 0);
     let queue_height = take(queue.len(), 0);
+    let roster_height = take(members, 0);
     let widget_height = take(widgets.len(), 0);
 
     let [
         chat,
         widget_area,
+        roster_area,
         queue_area,
         input_area,
         menu_area,
@@ -70,6 +77,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     ] = Layout::vertical([
         Constraint::Min(1),
         Constraint::Length(widget_height),
+        Constraint::Length(roster_height),
         Constraint::Length(queue_height),
         Constraint::Length(input_height),
         Constraint::Length(menu_height),
@@ -79,6 +87,7 @@ pub(crate) fn draw(frame: &mut Frame, app: &mut App) {
     chat::draw(frame, chat, app);
     draw_lines(frame, queue_area, queue);
     draw_lines(frame, widget_area, widgets);
+    roster::draw(frame, roster_area, app, limit);
     match input {
         Input::Editor(_) => composer::draw(frame, input_area, app),
         Input::Panel(panel) => {
@@ -157,7 +166,7 @@ fn input_lines(app: &mut App, screen: Rect, room: u16) -> (Input, Vec<Line<'stat
     let width = usize::from(screen.width);
     // 列表按屏幕高度收缩，标题、搜索框和边线占去约 10 行。
     let rows = usize::from(screen.height / 2).saturating_sub(5).max(3);
-    let mut dialog = app.dialog.take();
+    let mut dialog = app.here_mut().dialog.take();
     let panel = match &mut dialog {
         Some(Dialog::Model(picker)) => {
             let sources = Sources {
@@ -183,11 +192,11 @@ fn input_lines(app: &mut App, screen: Rect, room: u16) -> (Input, Vec<Line<'stat
             let menu = app
                 .completion
                 .as_ref()
-                .map(|menu| menu::lines(menu, width, app.tone(), &app.theme));
+                .map(|menu| menu::lines(menu, width, app.here().tone(), &app.theme));
             return (Input::Editor(height), menu.unwrap_or_default());
         }
     };
-    app.dialog = dialog;
+    app.here_mut().dialog = dialog;
     (Input::Panel(panel), Vec::new())
 }
 
@@ -205,7 +214,7 @@ fn draw_line(frame: &mut Frame, area: Rect, line: &Line<'_>) {
 
 /// 排队的消息紧贴在输入框上方，右端写它什么时候送达：下一步之前，还是这一轮结束之后。
 fn queue_lines(app: &App, width: usize) -> Vec<Line<'static>> {
-    let queued = &app.queued_messages;
+    let queued = &app.here().queued_messages;
     let steering = queued.steering.iter().map(|text| (text, "steering"));
     let follow_up = queued.follow_up.iter().map(|text| (text, "follow-up"));
     let dim = app.theme.fg(Token::Dim);
@@ -227,8 +236,12 @@ fn queue_lines(app: &App, width: usize) -> Vec<Line<'static>> {
 }
 
 /// 输入框上方恒有一行空行，然后是插件面板；面板太长时写明省略了多少。
+/// 面板说的是主会话的事，进到子代理里时不显示。
 fn widget_lines(app: &App, width: usize, limit: usize) -> Vec<Line<'static>> {
     let mut lines = vec![Line::default()];
+    if app.visit.is_some() {
+        return lines;
+    }
     let panel: Vec<_> = app
         .plugin_views
         .iter()

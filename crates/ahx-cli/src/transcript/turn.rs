@@ -81,7 +81,7 @@ impl Transcript {
                 self.add(item, Role::Step(run));
                 self.settle(run);
             }
-            Item::User(_) | Item::Reply(_) => {
+            Item::User(_) | Item::Told(_) | Item::Reply(_) => {
                 self.turn();
                 // 开头只有空白的回复还看不见，等写出字来再说。
                 if item.has_content() {
@@ -189,10 +189,11 @@ impl Transcript {
         if let Some(run) = turn.run.filter(|_| done) {
             self.finish_run(run);
         }
-        // 结尾写着 Cancelled，前面那句不必再说一遍。
+        // 结尾写着 Cancelled 或 Stopped，前面那句不必再说一遍。
         let aborted =
             |entry: &Entry| matches!(&entry.item, Item::Notice { text, .. } if text == ABORTED);
-        if summary.outcome == CANCELLED && self.entries.last().is_some_and(aborted) {
+        let interrupted = [CANCELLED, STOPPED].contains(&summary.outcome.as_str());
+        if interrupted && self.entries.last().is_some_and(aborted) {
             self.entries.pop();
         }
         for entry in &self.entries[turn.start..] {

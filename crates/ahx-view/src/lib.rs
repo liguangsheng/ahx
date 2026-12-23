@@ -83,6 +83,8 @@ pub struct Row {
     pub text: Vec<Part>,
     /// 放不下时折行，否则截断。
     pub wraps: bool,
+    /// 点这一行的字，进到这个编号的子代理里看它的过程。
+    pub subagent: Option<String>,
 }
 
 impl Row {
@@ -92,6 +94,7 @@ impl Row {
             lead,
             text: text.into(),
             wraps: true,
+            subagent: None,
         }
     }
 
@@ -101,6 +104,7 @@ impl Row {
             lead,
             text: text.into(),
             wraps: false,
+            subagent: None,
         }
     }
 }

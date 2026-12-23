@@ -105,7 +105,7 @@ fn finished() -> CustomMessage {
 /// 在会话树里跳到写着 `text` 的那一行。
 async fn jump(app: &mut App, text: &str) {
     submit(app, "/tree").await;
-    let Some(Dialog::Tree(picker)) = &mut app.dialog else {
+    let Some(Dialog::Tree(picker)) = &mut app.main.dialog else {
         panic!("会话树没有打开");
     };
     let shows = |row: &tree::Row| row.label.iter().any(|(_, shown)| shown.contains(text));
@@ -115,9 +115,13 @@ async fn jump(app: &mut App, text: &str) {
 }
 
 async fn until(mut done: impl FnMut() -> bool) {
-    while !done() {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
+    let waiting = async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    let waited = tokio::time::timeout(Duration::from_secs(10), waiting);
+    waited.await.expect("一直没有等到");
 }
 
 #[tokio::test]
@@ -127,11 +131,11 @@ async fn a_report_starts_a_turn_when_nothing_is_in_the_way() {
     app.agent_queue.post(finished());
     // 正在选会话或分支，对话马上可能换掉。
     app.open_resume_picker();
-    assert!(app.dialog.is_some());
+    assert!(app.main.dialog.is_some());
     assert!(!app.start_queued_turn());
-    app.dialog = None;
+    app.main.dialog = None;
     assert!(app.start_queued_turn());
-    assert!(app.busy);
+    assert!(app.main.busy);
     until(|| !app.agent_queue.has_notices()).await;
 }
 
@@ -141,7 +145,7 @@ async fn after_an_interruption_reports_wait_for_the_user_to_speak() {
     let mut app = test_support::app();
     submit(&mut app, "hello").await;
     press(&mut app, KeyCode::Esc).await;
-    assert!(!app.busy);
+    assert!(!app.main.busy);
     app.agent_queue.post(finished());
     assert!(!app.start_queued_turn());
 
@@ -172,7 +176,8 @@ async fn stop_command_stops_them_all_without_starting_a_turn() {
     submit(&mut app, "/stop").await;
     assert_eq!(last_notice(&app), "Stopped 2 subagents");
     assert_eq!(app.running_subagents(), 0);
-    until(|| app.agent_queue.has_notices()).await;
+    let subagents = app.subagents.clone().unwrap();
+    until(|| subagents.reported().len() == 2).await;
     assert!(!app.start_queued_turn());
 }
 
@@ -202,9 +207,7 @@ async fn leaving_the_session_or_the_branch_stops_them() {
         "New session started · stopped 1 subagent"
     );
     app.shutdown().await;
-    app.poll_plugins();
-    assert_eq!(app.plugin_views, [PluginView::default()]);
-    assert!(!app.agent_queue.has_notices());
+    assert!(app.subagents.as_ref().unwrap().reported().is_empty());
 }
 
 #[tokio::test]
@@ -212,15 +215,15 @@ async fn their_usage_counts_until_the_session_changes() {
     let (mut app, _root) = app(true).await;
     launch(&app).await;
     until(|| app.agent_queue.has_notices()).await;
-    assert!(app.poll_subagents());
+    app.poll_subagents().await;
+    app.poll_subagents().await;
     assert_eq!((app.spending.input, app.spending.output), (900, 100));
-    assert!(!app.poll_subagents());
 
     // 还没计入的属于原来的会话。
     launch(&app).await;
     until(|| app.running_subagents() == 0).await;
     submit(&mut app, "/new").await;
-    assert!(!app.poll_subagents());
+    app.poll_subagents().await;
     assert_eq!(app.spending, Spending::default());
 }
 

@@ -9,51 +9,86 @@ pub(super) struct Command {
     /// 参数写法，没有参数的为空。
     pub(super) argument: &'static str,
     pub(super) detail: &'static str,
-    /// 要用到 Agent，请求进行中不能执行。
-    idle_only: bool,
+    pub(super) needs: Needs,
+}
+
+/// 什么时候能执行。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Needs {
+    /// 随时，进到子代理里也行。
+    Nothing,
+    /// 是对主会话做的，在子代理里不行。
+    Main,
+    /// 还要用到主会话的 Agent，请求进行中也不行。
+    IdleMain,
 }
 
 const fn command(
     name: &'static str,
     argument: &'static str,
     detail: &'static str,
-    idle_only: bool,
+    needs: Needs,
 ) -> Command {
     Command {
         name,
         argument,
         detail,
-        idle_only,
+        needs,
     }
 }
 
 /// 顺序即空查询时的菜单顺序。
 pub(super) const COMMANDS: [Command; 15] = [
-    command("model", "<provider/model>", "Select model", true),
-    command("tree", "", "Navigate session tree (switch branches)", true),
-    command("thinking", "<level>", "Set thinking level", false),
-    command("copy", "", "Copy last agent message to clipboard", false),
-    command("name", "<name>", "Set session display name", true),
-    command("session", "", "Show session info and stats", true),
-    command("hotkeys", "", "Show all keyboard shortcuts", false),
+    command("model", "<provider/model>", "Select model", Needs::IdleMain),
+    command(
+        "tree",
+        "",
+        "Navigate session tree (switch branches)",
+        Needs::IdleMain,
+    ),
+    command("thinking", "<level>", "Set thinking level", Needs::Main),
+    command(
+        "copy",
+        "",
+        "Copy last agent message to clipboard",
+        Needs::Nothing,
+    ),
+    command(
+        "name",
+        "<name>",
+        "Set session display name",
+        Needs::IdleMain,
+    ),
+    command(
+        "session",
+        "",
+        "Show session info and stats",
+        Needs::IdleMain,
+    ),
+    command("hotkeys", "", "Show all keyboard shortcuts", Needs::Nothing),
     command(
         "fork",
         "",
         "Create a new fork from a previous user message",
-        true,
+        Needs::IdleMain,
     ),
-    command("new", "", "Start a new session", true),
+    command("new", "", "Start a new session", Needs::IdleMain),
     command(
         "compact",
         "[instructions]",
         "Manually compact the session context",
-        false,
+        Needs::Main,
     ),
-    command("resume", "", "Resume another session", true),
-    command("stop", "", "Stop all running subagents", false),
-    command("plugins", "", "查看已加载的插件", false),
-    command("motion", "", "开关动画", false),
-    command("quit", "", "Quit ahx", false),
+    command("resume", "", "Resume another session", Needs::IdleMain),
+    command(
+        "stop",
+        "",
+        "Stop all subagents; inside one, stop just it",
+        Needs::Nothing,
+    ),
+    command("plugins", "", "查看已加载的插件", Needs::Nothing),
+    command("motion", "", "开关动画", Needs::Nothing),
+    command("quit", "", "Quit ahx", Needs::Nothing),
 ];
 
 const HOTKEYS: &str = include_str!("hotkeys.md");
@@ -61,17 +96,21 @@ const HOTKEYS: &str = include_str!("hotkeys.md");
 impl App {
     /// 发送输入框里的内容：命令、`!` 命令或者消息。忙时消息排队，插进当前这一轮。
     pub(super) async fn submit_input(&mut self) {
-        let text = self.editor.take();
+        let text = self.here_mut().editor.take();
         self.completion = None;
         if text.is_empty() {
             return;
         }
-        self.editor.remember(&text);
-        self.transcript.follow();
+        self.here_mut().editor.remember(&text);
+        self.here_mut().transcript.follow();
         // `!!` 的输出不进上下文；只有感叹号时按普通消息处理。
         for (prefix, excluded) in [("!!", true), ("!", false)] {
             if let Some(rest) = text.strip_prefix(prefix) {
                 let script = rest.trim();
+                if !script.is_empty() && self.visit.is_some() {
+                    self.main_only("! 命令");
+                    return;
+                }
                 if !script.is_empty() {
                     self.execute_shell(script.to_owned(), excluded);
                     return;
@@ -82,8 +121,10 @@ impl App {
         if self.run_command(&text).await {
             return;
         }
-        if self.busy {
-            self.queued_messages = self.agent_queue.steer(text);
+        if self.visit.is_some() {
+            self.tell(text);
+        } else if self.main.busy {
+            self.main.queued_messages = self.agent_queue.steer(text);
         } else {
             self.start_turn(text, Vec::new());
         }
@@ -104,9 +145,13 @@ impl App {
         let Some(command) = COMMANDS.iter().find(|command| command.name == name) else {
             return false;
         };
-        if command.idle_only && self.busy {
-            self.transcript
-                .status(format!("请求进行中，结束后再执行 /{name}"));
+        if command.needs != Needs::Nothing && self.visit.is_some() {
+            self.main_only(&format!("/{name}"));
+            return true;
+        }
+        if command.needs == Needs::IdleMain && self.main.busy {
+            let text = format!("请求进行中，结束后再执行 /{name}");
+            self.main.transcript.status(text);
             return true;
         }
         match name {
@@ -120,7 +165,8 @@ impl App {
             "hotkeys" => self.show_hotkeys(),
             "new" => {
                 if let Err(error) = self.new_session().await {
-                    self.transcript
+                    self.here_mut()
+                        .transcript
                         .push(Item::error(format!("无法新建会话：{error:#}")));
                 }
             }
@@ -129,25 +175,26 @@ impl App {
                 self.start_compaction(instructions).await;
             }
             "resume" => self.open_resume_picker(),
-            "stop" => self.stop_subagents(),
+            "stop" => self.stop_command().await,
             "plugins" => {
                 let text = if self.plugins.is_empty() {
                     "没有加载插件".into()
                 } else {
                     self.plugins.join("\n")
                 };
-                self.transcript.push(Item::Facts(vec![
+                self.here_mut().transcript.push(Item::Facts(vec![
                     Fact::Heading("Plugins".into()),
                     Fact::Text(text),
                 ]));
             }
             "motion" => {
                 self.motion.reduced = !self.motion.reduced;
-                self.transcript.status(if self.motion.reduced {
+                let text = if self.motion.reduced {
                     "动画已关闭"
                 } else {
                     "动画已开启"
-                });
+                };
+                self.here_mut().transcript.status(text);
             }
             "quit" => self.should_quit = true,
             _ => return false,
@@ -155,9 +202,15 @@ impl App {
         true
     }
 
+    /// 在子代理里做了只对主会话有用的事。
+    fn main_only(&mut self, what: &str) {
+        let text = format!("主会话里才能用 {what}");
+        self.here_mut().transcript.status(text);
+    }
+
     pub(super) fn show_hotkeys(&mut self) {
-        self.transcript.push(Item::Document(HOTKEYS));
-        self.transcript.follow();
+        self.here_mut().transcript.push(Item::Document(HOTKEYS));
+        self.here_mut().transcript.follow();
     }
 
     async fn name_command(&mut self, name: &str) {
@@ -165,16 +218,19 @@ impl App {
             match &self.session_name {
                 Some(name) => {
                     let text = format!("Session name: {name}");
-                    self.transcript.status(text);
+                    self.main.transcript.status(text);
                 }
-                None => self.transcript.push(Item::warning("Usage: /name <name>")),
+                None => self
+                    .main
+                    .transcript
+                    .push(Item::warning("Usage: /name <name>")),
             }
             return;
         }
         self.set_session_name(Some(name.to_owned())).await;
         let name = self.session_name.as_deref().unwrap_or(name);
         let text = format!("Session name set: {name}");
-        self.transcript.status(text);
+        self.main.transcript.status(text);
     }
 
     pub(super) async fn copy(&mut self, text: &str) {
@@ -186,12 +242,18 @@ impl App {
 
     /// 复制最后一条回复。`quiet` 时只在右上角闪一下。
     pub(super) async fn copy_last_reply(&mut self, quiet: bool) {
-        let last = self.transcript.items().rev().find_map(|item| match item {
-            Item::Reply(text) => Some(text.trim().to_owned()),
-            _ => None,
-        });
+        let last = self
+            .here()
+            .transcript
+            .items()
+            .rev()
+            .find_map(|item| match item {
+                Item::Reply(text) => Some(text.trim().to_owned()),
+                _ => None,
+            });
         let Some(text) = last else {
-            self.transcript
+            self.here_mut()
+                .transcript
                 .push(Item::error("No agent messages to copy yet."));
             return;
         };
@@ -201,9 +263,10 @@ impl App {
         }
         match crate::clipboard::copy(&text).await {
             Ok(()) => self
+                .here_mut()
                 .transcript
                 .status("Copied last agent message to clipboard"),
-            Err(error) => self.transcript.push(Item::error(error)),
+            Err(error) => self.here_mut().transcript.push(Item::error(error)),
         }
     }
 
@@ -267,7 +330,7 @@ impl App {
                 pair("Total:", format!("${cost:.3}")),
             ]);
         }
-        self.transcript.push(Item::Facts(facts));
+        self.main.transcript.push(Item::Facts(facts));
     }
 }
 

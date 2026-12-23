@@ -5,6 +5,7 @@ mod commands;
 mod complete;
 #[cfg(test)]
 mod complete_tests;
+mod conversation;
 mod dialog;
 mod events;
 mod keys;
@@ -29,11 +30,18 @@ mod tests;
 pub(crate) mod tree;
 #[cfg(test)]
 mod tree_tests;
+mod visit;
+#[cfg(test)]
+mod visit_tests;
 
 pub(crate) use ask::AskDialog;
 pub(crate) use complete::Completion;
+pub(crate) use conversation::Conversation;
 pub(crate) use dialog::{Dialog, ModelPicker, PAGE, ThinkingPicker, window};
+pub(crate) use mouse::Spot;
 pub(crate) use sessions::SessionPicker;
+pub(crate) use subagents::{Member, MemberState};
+pub(crate) use visit::Visit;
 
 use crate::{
     editor::Editor,
@@ -88,12 +96,6 @@ pub(crate) enum Activity {
     },
 }
 
-struct Retry {
-    attempt: usize,
-    max_attempts: usize,
-    until: Instant,
-}
-
 /// 本会话累计的用量，显示在状态栏。
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Spending {
@@ -113,6 +115,8 @@ pub(crate) struct Regions {
     pub(crate) menu: Rect,
     pub(crate) jump: Rect,
     pub(crate) scrollbar: Rect,
+    /// 子代理的名单。
+    pub(crate) roster: Rect,
     /// 输入框第一行开头有几个字画成了提示符，不在 `editor` 里，例如 `!ls` 的 `!`。
     pub(crate) sign: usize,
 }
@@ -134,20 +138,24 @@ pub(crate) struct App {
     pending_prompts: VecDeque<InitialPrompt>,
     cancel_token: Option<CancellationToken>,
 
+    /// 主会话。
+    pub(crate) main: Conversation,
+    /// 正在看的子代理。
+    pub(crate) visit: Option<Visit>,
+    visits: visit::Visits,
     pub(crate) theme: Theme,
     pub(crate) motion: Motion,
-    pub(crate) meter: Meter,
-    pub(crate) transcript: Transcript,
-    pub(crate) header: Header,
-    pub(crate) editor: Editor,
     pub(crate) completion: Option<Completion>,
-    pub(crate) dialog: Option<Dialog>,
     pub(crate) selection: Option<Selection>,
     /// 按住左键拖动的是什么。
     drag: Option<mouse::Drag>,
     last_click: Option<mouse::Click>,
+    /// 按下左键时点到了名单里的什么，松开时才做。
+    pressed: Option<Spot>,
     wheel: mouse::Wheel,
     pub(crate) regions: Regions,
+    /// 上一帧名单里点了有反应的地方。
+    pub(crate) spots: Vec<(Rect, Spot)>,
     /// 上一帧对话区里的行，从上到下。
     pub(crate) visible: Vec<Position>,
     /// 上一帧对话区下面各行的文字，供鼠标选择。
@@ -157,8 +165,6 @@ pub(crate) struct App {
     /// 右上角短暂显示的一句话。
     pub(crate) flash: Option<(String, Duration)>,
     scrolled_at: Option<Duration>,
-    /// 最近一轮结束的时间，结尾那一行上有光扫过一次。
-    settled_at: Option<Duration>,
     /// 指针停在对话区右边缘。
     hovering: bool,
     /// 指针在哪里；开始打字后不再理会。
@@ -176,10 +182,8 @@ pub(crate) struct App {
     pub(crate) expand_tools: bool,
     pub(crate) hide_thinking: bool,
     external_editor: Option<String>,
-    pub(crate) thinking_level: ThinkingLevel,
     /// 当前模型支持的档位。
     thinking_levels: Vec<ThinkingLevel>,
-    pub(crate) model: String,
     /// /model 可选的模型；当前模型不在目录里时 current_model 为 None。
     pub(crate) catalog: ModelCatalog,
     pub(crate) current_model: Option<usize>,
@@ -192,27 +196,19 @@ pub(crate) struct App {
     /// 正在等文件清单，扫描完要补上 `@` 菜单。
     awaiting_files: bool,
     pub(crate) auto_compact: bool,
-    pub(crate) context_usage: ContextUsage,
     pub(crate) spending: Spending,
     pub(crate) plugins: Vec<String>,
     live_views: Vec<LiveView>,
     /// 各插件的状态栏标签和面板，每次 tick 刷新。
     pub(crate) plugin_views: Vec<PluginView>,
 
-    pub(crate) busy: bool,
-    run_active: bool,
-    turn_started: Option<Duration>,
     /// 本轮开始前已经累计等了用户多久，算用时要去掉之后等的部分。
     waited_before: Duration,
-    compacting: Option<String>,
-    retrying: Option<Retry>,
-    /// 当前这条回复已经流式显示过内容，收到完整消息时不再重复。
-    streamed: bool,
     agent_queue: AgentQueue,
-    pub(crate) queued_messages: QueueSnapshot,
     /// 插件向用户提的问题。
     pub(crate) questions: Questions,
     subagents: Option<Subagents>,
+    pub(crate) roster: Vec<Member>,
     /// 用户刚中断过，后台送来的结果先留着，等他说话时一起送达。
     quiet: bool,
 
@@ -236,10 +232,13 @@ impl App {
         workspace: PathBuf,
         reduced_motion: bool,
     ) -> Self {
-        let model = agent.model_name().to_owned();
-        let thinking_level = agent.thinking_level();
+        let mut main = Conversation::new(
+            agent.model_name().to_owned(),
+            agent.thinking_level(),
+            agent.context_usage(),
+        );
+        main.header = Some(Header::default());
         let thinking_levels = agent.thinking_settings().supported_levels();
-        let context_usage = agent.context_usage();
         let plugins = agent
             .tools()
             .manifests()
@@ -251,35 +250,34 @@ impl App {
             agent_queue: agent.queue_handle(),
             questions: Questions::default(),
             subagents: None,
+            roster: Vec::new(),
             quiet: false,
             live_views: Vec::new(),
             plugin_views: Vec::new(),
-            queued_messages: QueueSnapshot::default(),
             agent: Arc::new(Mutex::new(agent)),
             event_tx,
             event_rx,
             turn_task: None,
             pending_prompts: VecDeque::new(),
             cancel_token: None,
+            main,
+            visit: None,
+            visits: visit::Visits::default(),
             theme: Theme::system(&Display::default()),
             motion: Motion::new(reduced_motion),
-            meter: Meter::default(),
-            transcript: Transcript::default(),
-            header: Header::default(),
-            editor: Editor::default(),
             completion: None,
-            dialog: None,
             selection: None,
             drag: None,
             last_click: None,
+            pressed: None,
             wheel: mouse::Wheel::default(),
             regions: Regions::default(),
+            spots: Vec::new(),
             visible: Vec::new(),
             dock: Vec::new(),
             cursor: None,
             flash: None,
             scrolled_at: None,
-            settled_at: None,
             hovering: false,
             pointer: None,
             detour: None,
@@ -291,9 +289,7 @@ impl App {
             expand_tools: false,
             hide_thinking: false,
             external_editor: None,
-            thinking_level,
             thinking_levels,
-            model,
             catalog: ModelCatalog::default(),
             current_model: None,
             last_model: None,
@@ -303,16 +299,9 @@ impl App {
             workspace,
             home: dirs::home_dir(),
             auto_compact: true,
-            context_usage,
             spending: Spending::default(),
             plugins,
-            busy: false,
-            run_active: false,
-            turn_started: None,
             waited_before: Duration::ZERO,
-            compacting: None,
-            retrying: None,
-            streamed: false,
             shell: Shell::default(),
             shell_run: None,
             pending_bash: Vec::new(),
@@ -333,8 +322,8 @@ impl App {
     }
 
     pub(crate) fn start_next_initial_prompt(&mut self) -> bool {
-        if self.busy || self.turn_task.is_some() || matches!(self.dialog, Some(Dialog::Sessions(_)))
-        {
+        let choosing = matches!(self.main.dialog, Some(Dialog::Sessions(_)));
+        if self.main.busy || self.turn_task.is_some() || choosing {
             return false;
         }
         if self.start_queued_turn() {
@@ -357,49 +346,40 @@ impl App {
         }
     }
 
-    /// 正在做什么；空闲时为 None。`!` 命令的进度显示在它自己的块里。
-    pub(crate) fn activity(&self) -> Option<Activity> {
-        if let Some(reason) = &self.compacting {
-            return Some(Activity::Compacting(reason.clone()));
+    /// 正在看的那一段对话：主会话，或者进去看的子代理。
+    pub(crate) fn here(&self) -> &Conversation {
+        match &self.visit {
+            Some(visit) => &visit.conversation,
+            None => &self.main,
         }
-        if let Some(retry) = &self.retrying {
-            let left = retry.until.saturating_duration_since(Instant::now());
-            if !left.is_zero() {
-                return Some(Activity::Retrying {
-                    attempt: retry.attempt,
-                    max_attempts: retry.max_attempts,
-                    seconds: left.as_secs() + u64::from(left.subsec_nanos() > 0),
-                });
-            }
-        }
-        self.busy.then_some(Activity::Working)
     }
 
-    /// 本轮用了多久，等用户回答提问的时间不算。
+    pub(crate) fn here_mut(&mut self) -> &mut Conversation {
+        match &mut self.visit {
+            Some(visit) => &mut visit.conversation,
+            None => &mut self.main,
+        }
+    }
+
+    /// 正在看的这一段，本轮用了多久。
     pub(crate) fn elapsed(&self) -> Duration {
-        let Some(started) = self.turn_started else {
-            return Duration::ZERO;
-        };
-        let waited = self.questions.waited().saturating_sub(self.waited_before);
-        self.motion
-            .now
-            .saturating_sub(started)
-            .saturating_sub(waited)
+        match &self.visit {
+            Some(visit) => visit.conversation.elapsed(self.motion.now),
+            None => self.main_elapsed(),
+        }
     }
 
-    /// 输入框现在的颜色：跟着思考档位，写 `!` 命令时另用一种。不思考时没有自己的颜色。
-    pub(crate) fn tone(&self) -> Token {
-        match self.thinking_level {
-            _ if self.editor.is_shell_command() => Token::BashMode,
-            ThinkingLevel::Off => Token::Muted,
-            level => thinking_token(level),
-        }
+    /// 主会话本轮用了多久，等用户回答提问的时间不算。
+    pub(crate) fn main_elapsed(&self) -> Duration {
+        let waited = self.questions.waited().saturating_sub(self.waited_before);
+        self.main.elapsed(self.motion.now).saturating_sub(waited)
     }
 
     /// 终端光标：主输入框里和提示符同色，别处用终端自己的颜色。
     pub(crate) fn caret(&self) -> Option<Caret> {
-        let color = match self.theme.color(self.tone()) {
-            Color::Rgb(r, g, b) if self.dialog.is_none() => Some(Rgb { r, g, b }),
+        let here = self.here();
+        let color = match self.theme.color(here.tone()) {
+            Color::Rgb(r, g, b) if here.dialog.is_none() => Some(Rgb { r, g, b }),
             _ => None,
         };
         self.cursor.map(|at| Caret {
@@ -411,53 +391,50 @@ impl App {
         })
     }
 
-    /// 正在编辑的输入框：主输入框，或者提问对话框里自己写的回答。
-    pub(crate) fn editing(&mut self) -> &mut Editor {
-        match &mut self.dialog {
-            Some(Dialog::Ask(ask)) => &mut ask.own,
-            _ => &mut self.editor,
-        }
-    }
-
     /// 需要持续重画：有东西在转，或者有短暂显示的内容还没消失。
     pub(crate) fn animating(&self) -> bool {
+        let here = self.here();
         // 提问对话框盖住了转圈的那一行，等上几小时也不用一直重画。
-        let asking = matches!(self.dialog, Some(Dialog::Ask(_)));
-        (self.busy && (!asking || self.transcript.ticking()))
+        let asking = matches!(here.dialog, Some(Dialog::Ask(_)));
+        (here.busy && (!asking || here.transcript.ticking()))
+            // 名单第一行写着主会话用了多久。
+            || self.visit.is_some() && self.main.busy
             || self.shell_run.is_some()
             || self.flash.is_some()
             || self.settling().is_some()
             || self.just_scrolled()
-            || self.meter.moving(self.motion.now)
+            || here.meter.moving(self.motion.now)
             || matches!(self.drag, Some(mouse::Drag::Select { .. }))
     }
 
     /// 有光在走，或者刻度尺在滑，要画得比转圈密一些。
     pub(crate) fn glowing(&self) -> bool {
+        let here = self.here();
         !self.motion.reduced
             && (self.settling().is_some()
-                || self.transcript.running()
+                || here.transcript.running()
                 || self.flowing()
-                || self.meter.moving(self.motion.now))
+                || here.meter.moving(self.motion.now))
     }
 
     /// 输入框的边线上有光流过：正在做事，而且没有选择器盖住它。等着重试时不算。
     pub(crate) fn flowing(&self) -> bool {
+        let here = self.here();
         let working = matches!(
-            self.activity(),
+            here.activity(),
             Some(Activity::Working | Activity::Compacting(_))
         );
-        working && self.dialog.is_none() && !self.motion.reduced
+        working && here.dialog.is_none() && !self.motion.reduced
     }
 
     /// 一轮刚结束，结尾那一行上还有光在扫：扫了多久。
     pub(crate) fn settling(&self) -> Option<Duration> {
-        let elapsed = self.motion.now.saturating_sub(self.settled_at?);
+        let elapsed = self.here().since_settled(self.motion.now)?;
         (elapsed < light::ONCE && !self.motion.reduced).then_some(elapsed)
     }
 
     pub(crate) fn tick(&mut self) {
-        self.queued_messages = self.agent_queue.snapshot();
+        self.main.queued_messages = self.agent_queue.snapshot();
         self.motion.tick();
         if self
             .flash
@@ -485,7 +462,7 @@ impl App {
     /// 收取后台任务的结果：git 状态和文件清单。返回是否需要重画。
     pub(crate) async fn poll_background(&mut self) -> bool {
         let mut changed = self.git.poll().await;
-        if self.listing.poll().await && self.awaiting_files && self.dialog.is_none() {
+        if self.listing.poll().await && self.awaiting_files && self.here().dialog.is_none() {
             // 第一次输入 `@` 时清单还没好，到了再打开菜单。
             self.refresh_completion();
             changed = true;
@@ -513,7 +490,7 @@ impl App {
     }
 
     fn scroll(&mut self, rows: isize) {
-        self.transcript.scroll_by(rows);
+        self.here_mut().transcript.scroll_by(rows);
         self.scrolled_at = Some(self.motion.now);
     }
 
@@ -533,9 +510,10 @@ impl App {
         let result = task.await;
         self.drain_events();
         if let Err(error) = result {
-            let duration = self.elapsed();
+            let duration = self.main_elapsed();
             self.finish();
-            self.transcript
+            self.main
+                .transcript
                 .push(Item::error(format!("请求任务异常：{error}")));
             let entry = self.agent.lock().await.record_turn_status(
                 ahx_host::FAILED.into(),
@@ -545,7 +523,7 @@ impl App {
                 0,
             );
             self.apply_event(AgentEvent::EntryAppended { entry });
-        } else if self.busy {
+        } else if self.main.busy {
             self.finish();
             self.start_queued_turn();
         }

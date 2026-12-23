@@ -234,8 +234,10 @@ impl Painter<'_> {
     }
 
     /// 插件给的几行文字，在这里折行、对齐和上色。
-    pub(super) fn given(&self, block: &mut Block<'_>, rows: &[Row]) {
+    /// 返回点哪一行进到哪个子代理里。
+    pub(super) fn given(&self, block: &mut Block<'_>, rows: &[Row]) -> Option<(usize, String)> {
         let room = block.width();
+        let mut inside = None;
         let labels = rows.iter().map(|row| match &row.lead {
             Lead::Label(part) => line_width(&self.part(part).into()),
             _ => 0,
@@ -257,6 +259,9 @@ impl Painter<'_> {
             };
             indent = line_width(&lead);
 
+            if let Some(id) = &row.subagent {
+                inside = Some((block.len(), id.clone()));
+            }
             let text: Vec<_> = row.text.iter().map(|part| self.part(part)).collect();
             let lines = if row.wraps {
                 wrap_spans(&text, room.saturating_sub(indent).max(1))
@@ -270,6 +275,7 @@ impl Painter<'_> {
                 truncate(&line, room, "…")
             }));
         }
+        inside
     }
 }
 

@@ -1,29 +1,7 @@
-//! Agent 事件到界面状态的转换，以及一轮的开始和结束。
+//! 主会话一轮的开始和结束，以及 Agent 的事件。
 
 use super::*;
-use crate::transcript::{
-    ABORTED, ShellRun, ShellStatus, ToolCall, ToolOutput, ToolStatus, TurnSummary,
-};
-use ahx_core::EntryPayload;
-use ahx_host::{
-    AssistantMessage, CustomMessage, ReplyUsage, StopReason, local_timestamp, record_ending,
-    tool_view,
-};
-use serde_json::Value;
-
-/// 记下的结束时间在界面上怎么写：今天的只写 `18:10:38`，别的日子写 `12-21 18:10`。
-fn shown_time(ended_at: &str, today: &str) -> String {
-    let mut parts = ended_at.split(' ');
-    match (parts.next(), parts.next()) {
-        (Some(date), Some(time)) if date == today => time.to_owned(),
-        (Some(date), Some(time)) => {
-            let day = date.split_once('-').map_or(date, |(_, day)| day);
-            let minutes = time.rsplit_once(':').map_or(time, |(minutes, _)| minutes);
-            format!("{day} {minutes}")
-        }
-        _ => ended_at.to_owned(),
-    }
-}
+use ahx_host::{ReplyUsage, record_ending};
 
 /// 计一轮用了多久，等用户回答提问的时间不算。
 pub(super) struct Timer {
@@ -49,14 +27,14 @@ impl Timer {
 
 impl App {
     pub(crate) fn start_turn(&mut self, prompt: String, images: Vec<ImageContent>) {
-        if self.busy {
+        if self.main.busy {
             return;
         }
         self.quiet = false;
         let cancellation = self.begin_work();
         let agent = Arc::clone(&self.agent);
         let events = self.event_tx.clone();
-        let thinking_level = self.thinking_level;
+        let thinking_level = self.main.thinking_level;
         let timer = Timer::start(self.questions.clone());
         self.turn_task = Some(tokio::spawn(async move {
             let mut agent = agent.lock().await;
@@ -75,11 +53,8 @@ impl App {
     pub(super) fn begin_work(&mut self) -> CancellationToken {
         let cancellation = CancellationToken::new();
         self.cancel_token = Some(cancellation.clone());
-        self.busy = true;
-        self.turn_started = Some(self.motion.now);
         self.waited_before = self.questions.waited();
-        self.streamed = false;
-        self.transcript.begin_turn();
+        self.main.begin(self.motion.now);
         cancellation
     }
 
@@ -88,13 +63,8 @@ impl App {
             .turn_task
             .as_ref()
             .is_some_and(|task| !task.is_finished());
-        self.busy = task_running;
-        self.run_active = false;
-        self.turn_started = None;
-        self.compacting = None;
-        self.retrying = None;
-        self.streamed = false;
-        self.transcript.end_message();
+        self.main.finish();
+        self.main.busy = task_running;
         self.git.invalidate();
         if !task_running {
             self.cancel_token = None;
@@ -117,306 +87,23 @@ impl App {
     }
 
     pub(crate) fn apply_event(&mut self, event: AgentEvent) {
-        match event {
+        let mut rebuilds = false;
+        match &event {
             AgentEvent::QueueUpdated { .. } => {
-                self.queued_messages = self.agent_queue.snapshot();
+                self.main.queued_messages = self.agent_queue.snapshot();
             }
-            AgentEvent::RunStarted => {
-                self.run_active = true;
-                self.busy = true;
-            }
-            AgentEvent::RunFinished { .. } => self.run_active = false,
-            AgentEvent::EntryAppended { entry } => {
-                self.show_turn_status(&entry.payload);
-                self.settled_at = Some(self.motion.now);
-            }
-            AgentEvent::CompactionStarted { reason } => {
-                self.busy = true;
-                self.compacting = Some(compaction_label(reason).into());
-                if self.turn_started.is_none() {
-                    self.turn_started = Some(self.motion.now);
-                }
-            }
-            AgentEvent::CompactionFinished {
-                reason,
-                result,
-                aborted,
-                error_message,
-                entries,
-                will_retry,
-            } => {
-                self.compacting = None;
-                let manual = reason == ahx_core::CompactionReason::Manual;
-                if result.is_some() {
-                    self.rebuild_transcript(&entries);
-                } else if aborted && manual {
-                    self.transcript.push(Item::error("Compaction cancelled"));
-                } else if aborted {
-                    self.transcript.status("Auto-compaction cancelled");
-                } else if let Some(error) = error_message {
-                    self.transcript.push(Item::error(error));
-                }
-                if !self.run_active && !will_retry {
-                    self.finish();
-                }
-            }
-            AgentEvent::SummarizationRetryScheduled {
-                attempt,
-                max_attempts,
-                delay_ms,
-                error_message,
-            } => {
-                self.transcript.status(format!(
-                    "Summary failed, retrying ({attempt}/{max_attempts}) in {}s: {error_message}",
-                    delay_ms.div_ceil(1000)
-                ));
-            }
-            AgentEvent::SummarizationRetryStarted { .. }
-            | AgentEvent::SummarizationRetryFinished
-            | AgentEvent::AssistantStarted
-            | AgentEvent::ModelThinking { .. } => {}
-            AgentEvent::RetryStarted {
-                attempt,
-                max_attempts,
-                delay_ms,
-                ..
-            } => {
-                self.retrying = Some(Retry {
-                    attempt,
-                    max_attempts,
-                    until: Instant::now() + Duration::from_millis(delay_ms),
-                });
-            }
-            AgentEvent::RetryFinished { .. } => self.retrying = None,
-            AgentEvent::ThinkingDelta(text) => {
-                self.streamed = true;
-                self.transcript.think(&text, true);
-            }
-            AgentEvent::TextDelta(text) => {
-                self.streamed = true;
-                self.transcript.reply(&text);
-            }
-            AgentEvent::MessageAdded { message } => self.show_message(&message),
-            AgentEvent::ToolCallStarted {
-                call_id,
-                name,
-                arguments,
-            } => {
-                self.show_tool_call(call_id, name, arguments, Some(Instant::now()));
-            }
-            AgentEvent::ToolCallUpdated {
-                call_id,
-                partial_result,
-            } => self.transcript.update_tool(&call_id, |call| {
-                call.output = Some(ToolOutput {
-                    text: partial_result.content,
-                    details: partial_result.details.unwrap_or_default(),
-                });
-            }),
-            AgentEvent::ToolCallFinished {
-                call_id,
-                message,
-                duration_ms,
-                cancelled,
-            } => {
-                self.show_message(&message);
-                self.transcript.update_tool(&call_id, |call| {
-                    call.took = Some(Duration::from_millis(duration_ms as u64));
-                    if cancelled {
-                        call.status = ToolStatus::Failed;
-                    }
-                });
-                self.git.invalidate();
-            }
-            AgentEvent::ContextUsageChanged { context_usage } => {
-                self.context_usage = context_usage;
-            }
-            AgentEvent::TurnFinished { reason, .. } => {
-                self.streamed = false;
-                self.transcript.end_message();
-                match reason {
-                    TurnEndReason::ToolRoundLimit => self.transcript.push(Item::warning(
-                        "达到工具轮数上限，本轮未执行剩余工具，可以继续发消息",
-                    )),
-                    TurnEndReason::Interrupted => self.transcript.fail_running_tools(ABORTED),
-                    _ => {}
-                }
-            }
-        }
-    }
-}
-
-fn compaction_label(reason: ahx_core::CompactionReason) -> &'static str {
-    match reason {
-        ahx_core::CompactionReason::Manual => "Compacting",
-        ahx_core::CompactionReason::Threshold => "Auto-compacting",
-        ahx_core::CompactionReason::Overflow => "Context overflow, compacting",
-    }
-}
-
-// 消息到对话流；实时收到和从会话恢复走同一条路
-impl App {
-    pub(super) fn show_message(&mut self, message: &Message) {
-        match message {
-            Message::System(_) => {}
-            Message::User(user) => self.show_user(&user.content, &[]),
-            Message::UserWithImages { content, images } => self.show_user(content, images),
-            Message::Assistant(message) => self.show_assistant(message),
-            Message::ToolResult(result) => self.show_tool_result(result, &[]),
-            Message::ToolResultWithImages { result, images } => {
-                self.show_tool_result(result, images);
-            }
-            Message::BashExecution(bash) => self.transcript.push(Item::Shell(ShellRun {
-                output: bash.output.clone(),
-                status: if bash.cancelled {
-                    ShellStatus::Cancelled
-                } else {
-                    ShellStatus::Finished(bash.exit_code)
-                },
-                truncated: bash.truncated.then(|| {
-                    truncation_note(
-                        bash.full_output_path.as_deref(),
-                        bash.full_output_error.as_deref(),
-                    )
-                }),
-                ..ShellRun::new(bash.command.clone(), bash.exclude_from_context)
-            })),
-            // `display` 为 false 的只给模型看。
-            Message::Custom(custom) if custom.display => self.show_custom(custom),
-            Message::Custom(_) => {}
-            Message::CompactionSummary {
-                summary,
-                tokens_before,
-            } => self.transcript.push(Item::Compaction {
-                summary: summary.clone(),
-                tokens: *tokens_before,
-            }),
-        }
-    }
-
-    /// 插件的消息；它的工具有自己的写法时，当作一次晚到的结果来画。
-    fn show_custom(&mut self, message: &CustomMessage) {
-        let kind = message.custom_type.clone();
-        let text = message.content.clone();
-        self.transcript.push(if tool_view(&kind).is_some() {
-            Item::Tool(Box::new(ToolCall {
-                id: String::new(),
-                name: kind,
-                arguments: Value::Null,
-                status: ToolStatus::Done,
-                output: Some(ToolOutput {
-                    text,
-                    details: message.details.clone().unwrap_or_default(),
-                }),
-                started: None,
-                took: None,
-            }))
-        } else {
-            Item::Plugin { label: kind, text }
-        });
-    }
-
-    fn show_user(&mut self, content: &str, images: &[ImageContent]) {
-        let mut text = content.to_owned();
-        if !images.is_empty() {
-            if !text.is_empty() {
-                text.push_str("\n\n");
-            }
-            text.push_str(&image_labels(images));
-        }
-        self.transcript.push(Item::User(text));
-    }
-
-    fn show_assistant(&mut self, message: &AssistantMessage) {
-        self.add_usage(&message.into());
-        if !std::mem::take(&mut self.streamed) {
-            for block in &message.content {
-                match block {
-                    ahx_core::ContentBlock::Thinking { thinking, .. }
-                        if !thinking.trim().is_empty() =>
-                    {
-                        self.transcript.think(&format!("\n\n{thinking}"), false);
-                    }
-                    ahx_core::ContentBlock::Text { text, .. } if !text.trim().is_empty() => {
-                        self.transcript.reply(&format!("\n\n{text}"));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        self.transcript.end_message();
-        match message.stop_reason {
-            StopReason::Aborted => self.transcript.push(Item::error(ABORTED)),
-            StopReason::Error => {
-                let error = message.error_message.as_deref().unwrap_or("Unknown error");
-                self.transcript.fail(Item::error(error));
-            }
-            StopReason::Length => self
-                .transcript
-                .push(Item::error("Response was truncated before completion.")),
+            AgentEvent::MessageAdded {
+                message: Message::Assistant(message),
+            } => self.add_usage(&message.into()),
+            AgentEvent::ToolCallFinished { .. } => self.git.invalidate(),
+            AgentEvent::CompactionFinished { result, .. } => rebuilds = result.is_some(),
             _ => {}
         }
-    }
-
-    pub(super) fn show_tool_call(
-        &mut self,
-        id: String,
-        name: String,
-        arguments: Value,
-        started: Option<Instant>,
-    ) {
-        self.transcript.push(Item::Tool(Box::new(ToolCall {
-            id,
-            name,
-            arguments,
-            status: ToolStatus::Running,
-            output: None,
-            started,
-            took: None,
-        })));
-    }
-
-    fn show_tool_result(&mut self, result: &ahx_core::ToolResultMessage, images: &[ImageContent]) {
-        let mut text = result.content.clone();
-        if !images.is_empty() {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&image_labels(images));
+        if self.main.apply(event, Instant::now(), self.motion.now) {
+            self.finish();
         }
-        let output = ToolOutput {
-            text,
-            details: result.details.clone().unwrap_or_default(),
-        };
-        self.transcript.update_tool(&result.tool_call_id, |call| {
-            call.status = if result.is_error {
-                ToolStatus::Failed
-            } else {
-                ToolStatus::Done
-            };
-            call.output = Some(output);
-        });
-    }
-
-    pub(super) fn show_turn_status(&mut self, payload: &EntryPayload) {
-        if let EntryPayload::TurnStatus {
-            outcome,
-            ended_at,
-            duration_ms,
-            total_tokens,
-            rounds,
-        } = payload
-        {
-            let today = local_timestamp();
-            let today = today.split(' ').next().unwrap_or_default();
-            self.transcript.push(Item::Turn(TurnSummary {
-                outcome: outcome.clone(),
-                ended_at: shown_time(ended_at, today),
-                took: Some(Duration::from_millis(*duration_ms)),
-                total_tokens: *total_tokens,
-                rounds: *rounds,
-                ..TurnSummary::default()
-            }));
+        if rebuilds && self.visit.is_none() {
+            self.selection = None;
         }
     }
 
@@ -437,24 +124,5 @@ impl App {
         {
             self.spending.cost += price;
         }
-    }
-}
-
-/// 例如 `[Image: [image/png]]`。
-fn image_labels(images: &[ImageContent]) -> String {
-    let labels: Vec<String> = images
-        .iter()
-        .map(|image| format!("[Image: [{}]]", image.mime_type))
-        .collect();
-    labels.join("\n")
-}
-
-pub(super) fn truncation_note(path: Option<&str>, error: Option<&str>) -> String {
-    match (path, error) {
-        (Some(path), _) => format!("Output truncated. Full output: {path}"),
-        (None, Some(error)) => {
-            format!("Output truncated. Could not save the full output: {error}")
-        }
-        (None, None) => "Output truncated".into(),
     }
 }

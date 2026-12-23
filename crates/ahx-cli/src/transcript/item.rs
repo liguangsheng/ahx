@@ -24,6 +24,8 @@ use std::{
 pub(crate) enum Item {
     Header(Header),
     User(String),
+    /// 派活的一方对子代理说的，例如交代的任务。
+    Told(String),
     Thinking(Thought),
     Reply(String),
     Tool(Box<ToolCall>),
@@ -38,6 +40,8 @@ pub(crate) enum Item {
     /// 压缩后放在最前面，说明更早的消息去了哪里。
     Compacted {
         tokens: u64,
+        /// 能用 `/tree` 翻到它们。
+        browsable: bool,
     },
     /// 插件写进会话的消息。
     Plugin {
@@ -92,6 +96,8 @@ pub(super) struct Drawn {
     pub(super) handle: usize,
     /// 内容的第几行写着省略了多少，点它列出全部。
     pub(super) more: Option<usize>,
+    /// 点内容的第几行，进到哪个子代理里。
+    pub(super) inside: Option<(usize, String)>,
 }
 
 impl Item {
@@ -194,6 +200,7 @@ impl Item {
     pub(super) fn estimated_rows(&self, width: usize) -> usize {
         let text = match self {
             Self::User(text)
+            | Self::Told(text)
             | Self::Thinking(Thought { text, .. })
             | Self::Reply(text)
             | Self::Notice { text, .. }
@@ -258,13 +265,16 @@ impl Item {
                 handle: 1,
                 ..header.render(env).into()
             },
-            Self::User(text) => {
+            Self::User(text) | Self::Told(text) => {
+                let (words, bar) = match self {
+                    Self::User(_) => (Token::UserMessageText, theme.fg(Token::Accent)),
+                    _ => (Token::Muted, theme.rule()),
+                };
                 let format = Format {
-                    text: theme.fg(Token::UserMessageText),
+                    text: theme.fg(words),
                     ..Format::LITERAL
                 };
                 block.rows(markdown.render(&plain(text), width, format, theme));
-                let bar = theme.fg(Token::Accent);
                 block.band(Token::UserMessageBg, bar).into()
             }
             Self::Reply(text) => {
@@ -295,11 +305,11 @@ impl Item {
                     ..block.finish(&chevron(theme, env.open())).into()
                 }
             }
-            Self::Compacted { tokens } => {
-                let note = format!(
-                    " · {} tokens · /tree shows the full history",
-                    grouped(*tokens)
-                );
+            Self::Compacted { tokens, browsable } => {
+                let mut note = format!(" · {} tokens", grouped(*tokens));
+                if *browsable {
+                    note.push_str(" · /tree shows the full history");
+                }
                 block.line(vec![
                     Span::styled("Earlier messages compacted", theme.fg(Token::Muted)),
                     Span::styled(note, theme.fg(Token::Dim)),
@@ -382,6 +392,7 @@ impl Lit {
             nested_from: block.nested_from(),
             handle: block.nested_from().unwrap_or(block.len()),
             more: None,
+            inside: None,
             rows: block.finish(gutter),
             lit: self.0,
         }

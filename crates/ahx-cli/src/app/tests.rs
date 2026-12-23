@@ -126,7 +126,7 @@ async fn errors_and_interruptions_look_the_same_live_and_restored() {
             assert_eq!(outline(&live).last().unwrap(), notice);
 
             let mut restored = test_support::app();
-            restored.show_entries(&chain([message]));
+            restored.main.show_entries(&chain([message]));
             assert_eq!(outline(&restored), outline(&live), "{reason:?}");
         }
     }
@@ -147,16 +147,17 @@ fn repeated_failures_during_retries_are_shown_once() {
 #[test]
 fn the_retry_countdown_replaces_working_until_the_next_attempt() {
     let mut app = test_support::app();
-    assert_eq!(app.activity(), None);
-    app.busy = true;
-    app.apply_event(AgentEvent::RetryStarted {
+    assert_eq!(app.main.activity(), None);
+    app.main.busy = true;
+    let retry = || AgentEvent::RetryStarted {
         attempt: 1,
         max_attempts: 3,
         delay_ms: 1_500,
         error_message: "temporary".into(),
-    });
+    };
+    app.apply_event(retry());
     assert_eq!(
-        app.activity(),
+        app.main.activity(),
         Some(Activity::Retrying {
             attempt: 1,
             max_attempts: 3,
@@ -164,14 +165,16 @@ fn the_retry_countdown_replaces_working_until_the_next_attempt() {
         })
     );
     // 等待结束后正在重新请求，不再倒计时。
-    app.retrying.as_mut().unwrap().until = Instant::now();
-    assert_eq!(app.activity(), Some(Activity::Working));
+    let earlier = Instant::now() - Duration::from_secs(2);
+    app.main.apply(retry(), earlier, app.motion.now);
+    assert_eq!(app.main.activity(), Some(Activity::Working));
+    app.apply_event(retry());
     app.apply_event(AgentEvent::RetryFinished {
         success: true,
         attempt: 1,
         final_error: None,
     });
-    assert!(app.retrying.is_none());
+    assert_eq!(app.main.activity(), Some(Activity::Working));
 }
 
 #[test]
@@ -227,8 +230,8 @@ async fn paste_and_multiline_input_never_submit() {
         .await;
     chord(&mut app, KeyModifiers::SHIFT, KeyCode::Enter).await;
     ctrl(&mut app, 'j').await;
-    assert_eq!(app.editor.text(), "你好\n/quit\n\n");
-    assert!(!app.should_quit && !app.busy);
+    assert_eq!(app.main.editor.text(), "你好\n/quit\n\n");
+    assert!(!app.should_quit && !app.main.busy);
 }
 
 #[tokio::test]
@@ -236,11 +239,11 @@ async fn escape_cancels_but_keeps_the_draft_and_the_session_usable() {
     let mut app = test_support::app();
     for round in 1..=3 {
         submit(&mut app, "request").await;
-        assert!(app.busy);
+        assert!(app.main.busy);
         type_text(&mut app, "draft").await;
         press(&mut app, KeyCode::Esc).await;
-        assert!(!app.busy && !app.should_quit);
-        assert_eq!(app.editor.text(), "draft");
+        assert!(!app.main.busy && !app.should_quit);
+        assert_eq!(app.main.editor.text(), "draft");
         assert_eq!(
             outline(&app)[(round - 1) * 2..],
             ["user: request", "turn: Cancelled"]
@@ -257,7 +260,7 @@ async fn ctrl_c_clears_the_draft_first_and_quits_on_the_second_press() {
     ctrl(&mut app, 'd').await;
     assert!(!app.should_quit, "有草稿时 Ctrl-D 是向后删除");
     ctrl(&mut app, 'c').await;
-    assert!(app.editor.is_empty() && !app.should_quit);
+    assert!(app.main.editor.is_empty() && !app.should_quit);
     ctrl(&mut app, 'c').await;
     assert!(app.should_quit);
 
@@ -302,7 +305,7 @@ async fn there_is_nothing_to_copy_before_the_first_reply() {
     let mut app = test_support::app();
     submit(&mut app, "/copy").await;
     assert_eq!(last_notice(&app), "No agent messages to copy yet.");
-    app.transcript.push(Item::Reply("\n第一条".into()));
+    app.main.transcript.push(Item::Reply("\n第一条".into()));
     app.show_hotkeys();
     submit(&mut app, "/copy").await;
     assert_eq!(crate::clipboard::copied(), "第一条");
@@ -315,12 +318,12 @@ async fn ctrl_v_pastes_text_or_the_path_of_a_saved_image() {
 
     let mut app = test_support::app();
     ctrl(&mut app, 'v').await;
-    assert!(app.editor.is_empty());
+    assert!(app.main.editor.is_empty());
     hold(Content::Text("看图".into()));
     ctrl(&mut app, 'v').await;
     hold(Content::Image(b"PNG".to_vec(), "png"));
     ctrl(&mut app, 'v').await;
-    let text = app.editor.text();
+    let text = app.main.editor.text();
     let path = text.strip_prefix("看图 ").expect("路径和前面的字隔开");
     assert!(path.ends_with(".png"), "{path}");
     assert_eq!(std::fs::read(path).unwrap(), b"PNG");
@@ -330,11 +333,11 @@ async fn ctrl_v_pastes_text_or_the_path_of_a_saved_image() {
 #[tokio::test]
 async fn compaction_keeps_the_input_history() {
     let mut app = test_support::app();
-    app.show_entries(&chain([user("旧消息")]));
+    app.main.show_entries(&chain([user("旧消息")]));
     submit(&mut app, "/motion").await;
-    app.rebuild_transcript(&chain([user("压缩后")]));
+    app.main.rebuild(&chain([user("压缩后")]));
     press(&mut app, KeyCode::Up).await;
-    assert_eq!(app.editor.text(), "/motion");
+    assert_eq!(app.main.editor.text(), "/motion");
     press(&mut app, KeyCode::Up).await;
-    assert_eq!(app.editor.text(), "旧消息");
+    assert_eq!(app.main.editor.text(), "旧消息");
 }

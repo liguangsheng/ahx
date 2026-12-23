@@ -1,22 +1,24 @@
 //! `agent` 工具：把一件事交给子代理做。它有自己的上下文，只把报告交回来，做法照 Claude Code。
 //! `agent_send` 对派出过的一个说话，`agent_stop` 停下一个。
 //!
-//! 怎么造、怎么跑由 [`Crew`] 负责；这里管参数、角色、给模型的措辞，以及在界面里显示的内容。
+//! 怎么造、怎么跑由 [`Crew`] 负责；这里管参数、角色、给模型的措辞，以及在对话流里显示的内容。
 
 mod input;
 mod record;
 mod report;
 mod role;
 mod tool;
-mod view;
+mod words;
 
+pub use report::notice;
 pub use role::Role;
+pub use words::{from_user, said_by_user};
 
 use ahx_core::{
     Boundary, CustomMessage, Entry, EntryPayload, History, Message, Plugin, PluginManifest, Tool,
 };
 use ahx_crew::Crew;
-use ahx_view::{PluginView, ToolView};
+use ahx_view::ToolView;
 use report::state;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
@@ -96,11 +98,6 @@ impl AgentPlugin {
             background: options.background,
             unsettled: Mutex::default(),
         }))
-    }
-
-    /// 输入框上方：在后台跑的，和报告还没送到的，每个一行。
-    pub fn view(&self) -> PluginView {
-        view::panel(&self.0.crew)
     }
 }
 

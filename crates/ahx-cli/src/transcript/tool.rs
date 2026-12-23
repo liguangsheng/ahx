@@ -100,6 +100,19 @@ pub(super) struct Change {
 }
 
 impl ToolCall {
+    /// 还没有结果的一次调用。
+    pub(crate) fn new(name: String, arguments: Value) -> Self {
+        Self {
+            id: String::new(),
+            name,
+            arguments,
+            status: ToolStatus::Running,
+            output: None,
+            started: None,
+            took: None,
+        }
+    }
+
     pub(crate) fn fail(&mut self, reason: &str) {
         self.status = ToolStatus::Failed;
         self.output = Some(ToolOutput {
@@ -200,6 +213,11 @@ impl ToolCall {
         }
     }
 
+    /// 写成一行字，例如 `Read src/main.rs`、`$ cargo test`。
+    pub(crate) fn brief(&self, env: &Env<'_>) -> String {
+        Painter { call: self, env }.title(None).brief()
+    }
+
     pub(super) fn draw(&self, env: &Env<'_>, place: Place) -> Drawn {
         let theme = env.theme;
         let mut block = Block::new(theme, env.width);
@@ -230,13 +248,15 @@ impl ToolCall {
         block.rows([first]).rows(rows);
 
         let mut cut = false;
+        let mut inside = None;
         block.nested(|inner| match &record {
-            Some(record) => painter.given(inner, &record.rows[1..]),
+            Some(record) => inside = painter.given(inner, &record.rows[1..]),
             None if env.open() => painter.body(inner),
             None if painter.open() => cut = painter.glance(inner),
             None => {}
         });
         let more = cut.then(|| block.len() - 1);
+        let nested = block.nested_from().unwrap_or_default();
         // 晚到的结果本身不会失败，做没做成看插件怎么写。
         let result = record.as_ref().and_then(|record| record.result.as_ref());
         let failed = painter.failed() || result.is_some_and(|result| result.role == Role::Error);
@@ -247,6 +267,7 @@ impl ToolCall {
         };
         Drawn {
             more,
+            inside: inside.map(|(row, id)| (nested + row, id)),
             ..lit.over(block, &gutter)
         }
     }

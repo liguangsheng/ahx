@@ -1,6 +1,9 @@
 //! 输入框的补全菜单：`/命令`、命令的参数、`@文件` 和 Tab 补全路径。
 
-use super::{commands::COMMANDS, *};
+use super::{
+    commands::{COMMANDS, Needs},
+    *,
+};
 use crate::{listing, text::width};
 use ahx_host::fuzzy_scores;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -118,7 +121,7 @@ impl App {
         if self.completion.is_some() {
             return;
         }
-        let (_, before) = self.editor.before_cursor();
+        let (_, before) = self.here().editor.before_cursor();
         let typed = path_token(before);
         let found = listing::browse(&self.workspace, self.home.as_deref(), typed);
         let typed = typed.len();
@@ -140,14 +143,14 @@ impl App {
         let mut text = item.value.clone();
         if directory {
             // 进了目录还能接着选里面的文件，先留着 `@`。
-            let (_, before) = self.editor.before_cursor();
+            let (_, before) = self.here().editor.before_cursor();
             if before[before.len() - completion.typed..].starts_with('@') {
                 text.insert(0, '@');
             }
         } else if completion.kind != Kind::Argument {
             text.push(' ');
         }
-        self.editor.complete(completion.typed, &text);
+        self.here_mut().editor.complete(completion.typed, &text);
         if directory {
             self.refresh_completion();
         }
@@ -155,7 +158,7 @@ impl App {
     }
 
     fn suggest(&mut self) -> Option<Completion> {
-        let (line, before) = self.editor.before_cursor();
+        let (line, before) = self.here().editor.before_cursor();
         let before = before.to_owned();
         let command = before.trim_start();
         // 命令只能写在第一行。
@@ -163,7 +166,8 @@ impl App {
             && let Some(rest) = command.strip_prefix('/')
         {
             let Some((name, argument)) = rest.split_once(' ') else {
-                return menu(commands(rest), Kind::Command, command);
+                let inside = self.visit.is_some();
+                return menu(commands(rest, inside), Kind::Command, command);
             };
             let items = match name {
                 "model" => self.model_suggestions(argument),
@@ -291,23 +295,23 @@ fn path_token(before: &str) -> &str {
     &before[start..]
 }
 
-fn commands(prefix: &str) -> Vec<Suggestion> {
+/// 在子代理里只列出在那里用得上的。
+fn commands(prefix: &str, inside: bool) -> Vec<Suggestion> {
     let mut scored = fuzzy_scores(prefix, COMMANDS.iter().map(|command| command.name));
     scored.sort_by_key(|&(_, score)| Reverse(score));
     scored
         .into_iter()
-        .map(|(index, _)| {
-            let command = &COMMANDS[index];
-            Suggestion {
-                value: format!("/{}", command.name),
-                label: command.name.into(),
-                detail: if command.argument.is_empty() {
-                    command.detail.into()
-                } else {
-                    format!("{} — {}", command.argument, command.detail)
-                },
-                usable: true,
-            }
+        .map(|(index, _)| &COMMANDS[index])
+        .filter(|command| !inside || command.needs == Needs::Nothing)
+        .map(|command| Suggestion {
+            value: format!("/{}", command.name),
+            label: command.name.into(),
+            detail: if command.argument.is_empty() {
+                command.detail.into()
+            } else {
+                format!("{} — {}", command.argument, command.detail)
+            },
+            usable: true,
         })
         .collect()
 }

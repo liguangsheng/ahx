@@ -21,7 +21,7 @@ const TIP: usize = 7;
 /// `below` 是输入框下方没显示出来的行数，大于 0 时写在右端的数字前面。
 pub(super) fn line(app: &App, width: usize, below: usize) -> Line<'static> {
     let theme = &app.theme;
-    let usage = app.context_usage;
+    let usage = app.here().context_usage;
     let dim = theme.fg(Token::Dim);
     let total = format!(" {}", format_tokens(usage.context_window));
     let track = width.saturating_sub(text_width(&total));
@@ -35,7 +35,7 @@ pub(super) fn line(app: &App, width: usize, below: usize) -> Line<'static> {
             Token::Muted,
         )
     };
-    let alarm = alarm(app.meter.shown(app.motion.now));
+    let alarm = alarm(app.here().meter.shown(app.motion.now));
     let label = theme.fg(alarm.unwrap_or(calm));
     let filled = filled(app, track);
     // 快满时数字停在右端之前，粗线画到它左边为止。
@@ -61,7 +61,7 @@ pub(super) fn line(app: &App, width: usize, below: usize) -> Line<'static> {
 /// 占窗口的比例。
 #[allow(clippy::cast_precision_loss)]
 pub(super) fn share(app: &App) -> f64 {
-    let usage = app.context_usage;
+    let usage = app.here().context_usage;
     if usage.unknown {
         return 0.0;
     }
@@ -84,13 +84,13 @@ fn alarm(share: f64) -> Option<Token> {
     clippy::cast_sign_loss
 )]
 fn filled(app: &App, track: usize) -> usize {
-    let share = app.meter.shown(app.motion.now);
+    let share = app.here().meter.shown(app.motion.now);
     let columns = (share * track as f64).round() as usize;
     columns.max(usize::from(share > 0.0)).min(track)
 }
 
 fn thick(app: &App, columns: usize, color: Color) -> Vec<Span<'static>> {
-    let fresh = app.meter.fresh(app.motion.now);
+    let fresh = app.here().meter.fresh(app.motion.now);
     if fresh == 0.0 {
         return vec![Span::styled("━".repeat(columns), Style::new().fg(color))];
     }

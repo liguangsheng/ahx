@@ -33,6 +33,8 @@ pub(super) struct State {
     /// 接在文件后面、没有写进去的行。
     rest: Vec<u8>,
     ids: HashSet<String>,
+    /// 打开之后最后写入的条目。
+    last: Option<String>,
 }
 
 enum Stage {
@@ -67,6 +69,7 @@ impl SessionLog {
                 cut_short: false,
                 rest: Vec::new(),
                 ids: HashSet::new(),
+                last: None,
             }),
         }));
         log.append_line(line(header), false);
@@ -97,6 +100,7 @@ impl SessionLog {
                 cut_short: last != *b"\n",
                 rest: Vec::new(),
                 ids: HashSet::new(),
+                last: None,
             }),
         })))
     }
@@ -151,6 +155,11 @@ impl SessionLog {
         Ok(Directory::read(self)?.entry(id)?)
     }
 
+    /// 打开之后最后写入的条目的编号；还没有写过时为 None。
+    pub(crate) fn last(&self) -> Option<String> {
+        self.state().last.clone()
+    }
+
     pub(super) fn state(&self) -> MutexGuard<'_, State> {
         self.0.state.lock().expect("session log poisoned")
     }
@@ -193,6 +202,7 @@ impl EntryLog for SessionLog {
         );
         self.state().ids.insert(entry.id.clone());
         self.append_line(line(&entry_value(entry)), speaks);
+        self.state().last = Some(entry.id.clone());
     }
 
     fn contains(&self, id: &str) -> bool {

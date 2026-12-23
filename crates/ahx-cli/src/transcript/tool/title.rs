@@ -64,6 +64,16 @@ impl Title {
         }
     }
 
+    /// 只有工具名和做在什么上，不带样式。
+    pub(super) fn brief(self) -> String {
+        let target = one_row(self.target.into_spans());
+        let text = |spans: &[Span<'_>]| -> String {
+            spans.iter().map(|span| span.content.as_ref()).collect()
+        };
+        let text = format!("{} {}", text(&self.name), text(&target));
+        text.trim_end().to_owned()
+    }
+
     fn one_line(self, width: usize, theme: &Theme) -> Line<'static> {
         let fixed = spans_width(&self.name) + 1 + spans_width(&self.counts);
         let room = width.saturating_sub(fixed);

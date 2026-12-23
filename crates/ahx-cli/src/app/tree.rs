@@ -227,8 +227,8 @@ impl TreePicker {
 
 impl App {
     pub(crate) async fn open_tree(&mut self, mode: TreeMode) {
-        if self.busy {
-            self.transcript.status("请求进行中，结束后再打开");
+        if self.main.busy {
+            self.main.transcript.status("请求进行中，结束后再打开");
             return;
         }
         let mut rows = Rows::default();
@@ -239,7 +239,7 @@ impl App {
         let leaf = self.agent.lock().await.active_leaf_id().map(str::to_owned);
         let picker = TreePicker::new(rows, mode, leaf);
         if picker.visible().is_empty() {
-            self.transcript.status(match mode {
+            self.main.transcript.status(match mode {
                 TreeMode::Fork => "No messages to fork from",
                 TreeMode::Navigate => "No entries in session",
             });
@@ -249,7 +249,7 @@ impl App {
     }
 
     pub(super) async fn tree_picker_key(&mut self, key: KeyEvent) {
-        let Some(Dialog::Tree(picker)) = &mut self.dialog else {
+        let Some(Dialog::Tree(picker)) = &mut self.main.dialog else {
             return;
         };
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -260,7 +260,7 @@ impl App {
                 picker.search.clear();
                 picker.select_current();
             }
-            _ if cancels(key) => self.dialog = None,
+            _ if cancels(key) => self.main.dialog = None,
             KeyCode::Enter => self.select_tree_entry().await,
             KeyCode::Home => picker.selected = 0,
             KeyCode::End => picker.selected = total.saturating_sub(1),
@@ -300,7 +300,7 @@ impl App {
     }
 
     async fn select_tree_entry(&mut self) {
-        let Some(Dialog::Tree(picker)) = self.dialog.take() else {
+        let Some(Dialog::Tree(picker)) = self.main.dialog.take() else {
             return;
         };
         let visible = picker.visible();
@@ -312,13 +312,15 @@ impl App {
             TreeMode::Fork => (self.fork_from(target).await, "分叉会话"),
         };
         if let Err(error) = result {
-            self.transcript
+            self.main
+                .transcript
                 .push(Item::error(format!("无法{action}：{error:#}")));
         }
     }
 
     pub(super) fn unreadable(&mut self, error: &anyhow::Error) {
-        self.transcript
+        self.main
+            .transcript
             .push(Item::error(format!("无法读取会话：{error:#}")));
     }
 
@@ -341,7 +343,7 @@ impl App {
             Some(target.id.as_str())
         };
         if text.is_none() && self.agent.lock().await.active_leaf_id() == leaf {
-            self.transcript.status("Already at this point");
+            self.main.transcript.status("Already at this point");
             return Ok(());
         }
         let running = self.running_subagents();
@@ -351,15 +353,16 @@ impl App {
         {
             let mut agent = self.agent.lock().await;
             agent.open_branch(saved.entries);
-            self.context_usage = agent.context_usage();
-            self.thinking_level = agent.thinking_level();
+            self.main.context_usage = agent.context_usage();
+            self.main.thinking_level = agent.thinking_level();
         }
         self.show_session().await;
-        if let Some(text) = text.filter(|_| self.editor.is_empty()) {
-            self.editor.set_text(&text);
+        if let Some(text) = text.filter(|_| self.main.editor.is_empty()) {
+            self.main.editor.set_text(&text);
         }
         let stopped = self.stopped_subagents(running);
-        self.transcript
+        self.main
+            .transcript
             .status(format!("Navigated to selected point{stopped}"));
         Ok(())
     }
@@ -373,8 +376,9 @@ impl App {
         let saved = forked.branch(&self.plugin_tools().await)?;
         let _ = self.restore_model(saved.model).await;
         let stopped = self.enter_session(forked, saved.entries).await;
-        self.editor.set_text(&text);
-        self.transcript
+        self.main.editor.set_text(&text);
+        self.main
+            .transcript
             .status(format!("Forked to new session{stopped}"));
         Ok(())
     }

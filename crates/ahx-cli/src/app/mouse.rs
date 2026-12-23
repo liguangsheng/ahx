@@ -14,6 +14,15 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 /// 对话区下面的几行（输入框、菜单、状态栏等）在 [`Position`] 里用这个编号，行号从对话区下沿数起。
 const DOCK: usize = usize::MAX;
 
+/// 名单里点了有反应的地方。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Spot {
+    /// 进到这个编号的子代理里；None 是回到主会话。
+    Enter(Option<String>),
+    /// 停下这一个。
+    Stop(String),
+}
+
 pub(super) enum Drag {
     /// 选择文字，记下指针现在的位置。
     Select {
@@ -84,7 +93,7 @@ impl App {
     /// 返回是否需要重画；指针只是经过时不需要。
     pub(super) async fn handle_mouse(&mut self, mouse: MouseEvent) -> bool {
         let (column, row) = (mouse.column, mouse.row);
-        let before = self.hovered();
+        let before = self.pointed_at();
         self.pointer = Some((column, row));
         let fast = mouse.modifiers.contains(KeyModifiers::ALT);
         match mouse.kind {
@@ -99,20 +108,42 @@ impl App {
                 let chat = self.regions.chat;
                 let hovering = chat.contains((column, row).into()) && column + 1 == chat.right();
                 let scrollbar = std::mem::replace(&mut self.hovering, hovering) != hovering;
-                return scrollbar || self.hovered() != before;
+                return scrollbar || self.pointed_at() != before;
             }
             _ => return false,
         }
         true
     }
 
-    /// 指针下面点一下有反应的地方；正在拖选时不算。
+    /// 指针在哪里；正在拖选，或者在滚动条上时不算。只是按着还没有动，不算拖选。
+    pub(crate) fn pointer(&self) -> Option<ratatui::layout::Position> {
+        let clicking = self
+            .last_click
+            .as_ref()
+            .is_some_and(|click| click.count == 1);
+        let dragging = self.drag.is_some() && !clicking || self.scrollbar_active();
+        self.pointer.filter(|_| !dragging).map(Into::into)
+    }
+
+    /// 对话流里指针下面点一下有反应的地方。
     pub(crate) fn hovered(&self) -> Option<Target> {
-        if self.drag.is_some() || self.scrollbar_active() {
-            return None;
-        }
-        let (column, row) = self.pointer?;
-        self.target_at(column, row)
+        let at = self.pointer()?;
+        self.target_at(at.x, at.y)
+    }
+
+    /// 指着什么，变了就要重画：对话流里能点的地方，名单的哪一行、哪个能点的地方。
+    fn pointed_at(&self) -> (Option<Target>, Option<u16>, Option<Spot>) {
+        let roster = self
+            .pointer()
+            .filter(|at| self.regions.roster.contains(*at));
+        let spot = roster.and_then(|at| self.spot_at(at));
+        (self.hovered(), roster.map(|at| at.y), spot)
+    }
+
+    fn spot_at(&self, at: ratatui::layout::Position) -> Option<Spot> {
+        let mut spots = self.spots.iter();
+        let (_, spot) = spots.find(|(place, _)| place.contains(at))?;
+        Some(spot.clone())
     }
 
     /// 点对话流的这个位置会点到什么，与悬停时亮的范围一致。
@@ -122,7 +153,7 @@ impl App {
             return None;
         }
         let at = *self.visible.get(usize::from(row - chat.y))?;
-        let (target, columns) = self.transcript.target(at)?;
+        let (target, columns) = self.here().transcript.target(at)?;
         columns
             .contains(&usize::from(column - chat.x))
             .then_some(target)
@@ -130,8 +161,8 @@ impl App {
 
     fn turn_wheel(&mut self, column: u16, row: u16, direction: isize, fast: bool) {
         let rows = self.wheel.rows(direction, Instant::now());
-        let asking = matches!(self.dialog, Some(Dialog::Ask(_)));
-        if self.dialog.is_some() && !asking {
+        let asking = matches!(self.here().dialog, Some(Dialog::Ask(_)));
+        if self.here().dialog.is_some() && !asking {
             self.dialog_wheel(direction);
         } else if self.regions.menu.contains((column, row).into())
             && let Some(menu) = &mut self.completion
@@ -146,8 +177,10 @@ impl App {
         self.selection = None;
         self.drag = None;
         let point = (column, row).into();
+        // 按下时看得到的才算点到。
+        self.pressed = self.spot_at(point);
         if self.regions.jump.contains(point) {
-            self.transcript.scroll_to_end();
+            self.here_mut().transcript.scroll_to_end();
             return;
         }
         if self.regions.scrollbar.contains(point) {
@@ -160,6 +193,8 @@ impl App {
         }
         let count = self.count_click(column, row);
         let unit = match count {
+            // 在能点的地方连着点，例如 `×`，不算选字，免得把它复制出去。
+            _ if self.pressed.is_some() => Unit::Character,
             1 => Unit::Character,
             2 => Unit::Word,
             _ => Unit::Line,
@@ -269,10 +304,16 @@ impl App {
         if clicked {
             self.selection = None;
             if docked {
-                self.click_editor(column, row);
+                match self.pressed.take() {
+                    Some(Spot::Enter(Some(id))) => self.enter(&id),
+                    Some(Spot::Enter(None)) => self.close_visit(),
+                    Some(Spot::Stop(id)) => {
+                        self.stop_subagent(&id).await;
+                    }
+                    None => self.click_editor(column, row),
+                }
             } else if let Some(target) = self.target_at(column, row) {
-                self.transcript
-                    .click(target, self.expand_tools, self.hide_thinking);
+                self.click(target);
             }
             return;
         }
@@ -280,6 +321,18 @@ impl App {
         if !text.trim().is_empty() {
             self.copy(&text).await;
         }
+    }
+
+    fn click(&mut self, target: Target) {
+        if let Target::Inside(entry) = target {
+            let id = self.here().transcript.inside(entry).map(str::to_owned);
+            if let Some(id) = id {
+                self.enter(&id);
+            }
+            return;
+        }
+        let (expanded, hidden) = (self.expand_tools, self.hide_thinking);
+        self.here_mut().transcript.click(target, expanded, hidden);
     }
 
     /// 屏幕位置是哪一行的哪一列；指针离开起点所在的区域时取最近的一行。
@@ -304,7 +357,7 @@ impl App {
         if at.entry == DOCK {
             self.dock.get(at.row)
         } else {
-            self.transcript.line(at)
+            self.here().transcript.line(at)
         }
     }
 
@@ -325,7 +378,7 @@ impl App {
             let margin = if at.entry == DOCK {
                 dock_margin(line)
             } else {
-                self.transcript.text_start(at)
+                self.here().transcript.text_start(at)
             };
             columns.start = columns.start.max(margin).min(columns.end);
             slice(line, columns).trim_end().to_owned()
@@ -336,7 +389,8 @@ impl App {
                 .filter_map(|at| Some(copy(at, self.line_at(at)?)))
                 .collect()
         } else {
-            self.transcript
+            self.here()
+                .transcript
                 .lines_between(from.at, to.at)
                 .map(|(at, line)| copy(at, line))
                 .collect()
@@ -347,7 +401,7 @@ impl App {
     /// 按在滑块上时从原处拖动；按在别处时滑块中点先跳过去。
     fn grab_scrollbar(&mut self, row: u16) {
         let chat = self.regions.chat;
-        let Some(thumb) = self.transcript.thumb(usize::from(chat.width)) else {
+        let Some(thumb) = self.here().transcript.thumb(usize::from(chat.width)) else {
             return;
         };
         let pointer = usize::from(row - chat.y);
@@ -365,7 +419,9 @@ impl App {
     fn drag_scrollbar(&mut self, row: u16, grab: usize) {
         let chat = self.regions.chat;
         let top = usize::from(row.saturating_sub(chat.y)).saturating_sub(grab);
-        self.transcript.drag_thumb(top, usize::from(chat.width));
+        self.here_mut()
+            .transcript
+            .drag_thumb(top, usize::from(chat.width));
         self.scrolled_at = Some(self.motion.now);
     }
 
@@ -378,7 +434,8 @@ impl App {
         let row = usize::from(row - editor.y);
         // 第一行开头的 `!` 画在左边的提示符位置，正文少了这几个字。
         let hidden = if row == 0 { self.regions.sign } else { 0 };
-        self.editor
+        self.here_mut()
+            .editor
             .click(row, usize::from(column - editor.x) + hidden);
         if self.completion.is_some() {
             self.refresh_completion();

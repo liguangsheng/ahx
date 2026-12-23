@@ -25,9 +25,11 @@ impl App {
         if !self.can_think() {
             return;
         }
-        self.thinking_level = requested.clamp(&self.thinking_levels);
-        let level = self.thinking_level;
-        self.transcript.status(format!("Thinking level: {level}"));
+        self.main.thinking_level = requested.clamp(&self.thinking_levels);
+        let level = self.main.thinking_level;
+        self.main
+            .transcript
+            .status(format!("Thinking level: {level}"));
     }
 
     fn can_think(&mut self) -> bool {
@@ -36,7 +38,8 @@ impl App {
             .iter()
             .any(|level| *level != ThinkingLevel::Off);
         if !can {
-            self.transcript
+            self.main
+                .transcript
                 .status("Current model does not support thinking");
         }
         can
@@ -46,7 +49,7 @@ impl App {
         if !argument.is_empty() {
             match argument.parse::<ThinkingLevel>() {
                 Ok(level) => self.set_thinking_level(level),
-                Err(error) => self.transcript.push(Item::error(error)),
+                Err(error) => self.main.transcript.push(Item::error(error)),
             }
             return;
         }
@@ -61,7 +64,7 @@ impl App {
     fn thinking_position(&self) -> usize {
         self.thinking_levels
             .iter()
-            .position(|level| *level == self.thinking_level)
+            .position(|level| *level == self.main.thinking_level)
             .unwrap_or(0)
     }
 
@@ -74,7 +77,7 @@ impl App {
 
     pub(super) async fn model_command(&mut self, term: &str) {
         if self.catalog.entries().is_empty() {
-            self.transcript.status(NO_MODELS);
+            self.main.transcript.status(NO_MODELS);
         } else if let Some(index) = self.catalog.exact(term) {
             self.switch_model(index).await;
         } else {
@@ -94,15 +97,15 @@ impl App {
         if let Some(index) = self.catalog.cycle(self.current_model, forward) {
             self.switch_model(index).await;
         } else if self.catalog.entries().is_empty() {
-            self.transcript.status(NO_MODELS);
+            self.main.transcript.status(NO_MODELS);
         } else {
-            self.transcript.status("Only one model available");
+            self.main.transcript.status("Only one model available");
         }
     }
 
     /// 有查询时停在最佳匹配；清空查询后保持原位置。刚打开时第一行是当前模型。
     pub(super) fn filter_models(&mut self) {
-        let Some(Dialog::Model(picker)) = &mut self.dialog else {
+        let Some(Dialog::Model(picker)) = &mut self.main.dialog else {
             return;
         };
         let query = picker.search.text();
@@ -115,17 +118,17 @@ impl App {
     }
 
     pub(super) async fn model_picker_key(&mut self, key: KeyEvent) {
-        let Some(Dialog::Model(picker)) = &mut self.dialog else {
+        let Some(Dialog::Model(picker)) = &mut self.main.dialog else {
             return;
         };
         if cancels(key) {
-            self.dialog = None;
+            self.main.dialog = None;
         } else if key.code == KeyCode::Enter {
             // 切换失败（例如协议不支持）时保持打开，方便另选。
             if let Some(index) = picker.matches.get(picker.selected).copied()
                 && self.switch_model(index).await
             {
-                self.dialog = None;
+                self.main.dialog = None;
             }
         } else if let Some(selected) = moved(picker.selected, picker.matches.len(), key, PAGE) {
             picker.selected = selected;
@@ -136,8 +139,8 @@ impl App {
 
     /// 返回是否已切换。请求进行中不切换：新模型只在两轮之间接手。
     pub(super) async fn switch_model(&mut self, index: usize) -> bool {
-        if self.busy {
-            self.transcript.status(BUSY);
+        if self.main.busy {
+            self.main.transcript.status(BUSY);
             return false;
         }
         let entry = &self.catalog.entries()[index];
@@ -147,29 +150,31 @@ impl App {
             Ok(switch) => switch,
             Err(error) => {
                 // {:#} 带上完整原因链，否则只剩“初始化模型 … 失败”。
-                self.transcript
+                self.main
+                    .transcript
                     .push(Item::error(format!("无法切换到 {target}：{error:#}")));
                 return false;
             }
         };
         self.thinking_levels = switch.thinking.supported_levels();
-        self.thinking_level = self.thinking_level.clamp(&self.thinking_levels);
+        self.main.thinking_level = self.main.thinking_level.clamp(&self.thinking_levels);
         {
             let mut agent = self.agent.lock().await;
             agent.set_model(switch.model, switch.temperature, switch.max_tool_rounds);
             agent.record_model_change(&provider, &model_id);
-            self.context_usage.context_window = agent.context_usage().context_window;
+            self.main.context_usage.context_window = agent.context_usage().context_window;
         }
-        self.model = switch.name.clone();
+        self.main.model = switch.name.clone();
         self.current_model = Some(index);
-        let level = self.thinking_level;
-        self.transcript.status(if level == ThinkingLevel::Off {
+        let level = self.main.thinking_level;
+        self.main.transcript.status(if level == ThinkingLevel::Off {
             format!("Switched to {}", switch.name)
         } else {
             format!("Switched to {} (thinking: {level})", switch.name)
         });
         if let Some(name) = switch.missing_key {
-            self.transcript
+            self.main
+                .transcript
                 .push(Item::warning(format!("未设置环境变量 {name}")));
         }
         self.remember_model(index);
@@ -186,7 +191,7 @@ impl App {
         };
         if let Err(error) = last_model.save(&self.catalog.entries()[index]) {
             self.last_model = None;
-            self.transcript.push(Item::warning(format!(
+            self.main.transcript.push(Item::warning(format!(
                 "没能记住模型，下次启动不会沿用：{error:#}"
             )));
         }

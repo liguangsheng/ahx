@@ -74,15 +74,16 @@ fn size(spans: &[Span<'_>]) -> usize {
 /// `Opus 5.6  max`；不思考时只写模型。
 fn model(app: &App) -> Spans {
     let theme = &app.theme;
-    let name = app.model.strip_prefix("Claude ").unwrap_or(&app.model);
+    let here = app.here();
+    let name = here.model.strip_prefix("Claude ").unwrap_or(&here.model);
     let mut spans = vec![Span::styled(plain(name), theme.fg(Token::Muted))];
-    let level = match app.thinking_level {
+    let level = match here.thinking_level {
         ThinkingLevel::Off => return spans,
         ThinkingLevel::Minimal => "min".to_owned(),
         ThinkingLevel::Medium => "med".to_owned(),
         level => level.to_string(),
     };
-    let style = theme.fg(thinking_token(app.thinking_level));
+    let style = theme.fg(thinking_token(here.thinking_level));
     spans.push(Span::styled(format!("  {level}"), style));
     spans
 }
@@ -95,10 +96,9 @@ fn extras(app: &App) -> Spans {
         let cost = format!("${:.2}", app.spending.cost);
         spans.push(Span::styled(cost, theme.fg(Token::Dim)));
     }
-    let labels = app
-        .plugin_views
-        .iter()
-        .filter_map(|view| view.status.as_ref());
+    // 插件说的是主会话的事。
+    let views = app.plugin_views.iter().filter(|_| app.visit.is_none());
+    let labels = views.filter_map(|view| view.status.as_ref());
     spans.extend(labels.map(|label| Span::styled(plain(label), theme.fg(Token::Muted))));
     spans
 }

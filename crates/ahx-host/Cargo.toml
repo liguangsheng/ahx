@@ -27,7 +27,5 @@ serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml_ng = "0.10"
 tempfile.workspace = true
 time = { version = "0.3.55", features = ["formatting", "local-offset"] }
-uuid.workspace = true
-
-[dev-dependencies]
 tokio.workspace = true
+uuid.workspace = true

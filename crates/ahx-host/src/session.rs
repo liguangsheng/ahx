@@ -91,6 +91,11 @@ impl LoadedSession {
         self.directory.branch(self.directory.last(), plugin_tools)
     }
 
+    /// 最后写入的条目，续接时从这里往下。
+    pub(crate) fn last(&self) -> Option<&str> {
+        self.directory.last()
+    }
+
     /// 全部回复的用量，包括别的分支、已经压缩掉的，以及派出的子代理。
     pub fn replies(&self) -> Vec<ReplyUsage> {
         let own = self.directory.replies().cloned();
