@@ -375,12 +375,21 @@ impl Settings {
             .with_context(|| format!("解析设置文件 {} 失败", path.display()))
     }
 
-    /// 写了默认模型或 provider，包括旧键 model、provider。
+    /// 写了默认模型或 provider。
     pub(crate) fn has_default_model(&self) -> bool {
-        self.default_model.is_some()
-            || self.default_provider.is_some()
-            || self.model.is_some()
-            || self.provider.is_some()
+        self.names_model() || self.named_provider().is_some()
+    }
+
+    /// 写了默认模型，包括旧键 model。
+    pub(crate) fn names_model(&self) -> bool {
+        self.default_model.is_some() || self.model.is_some()
+    }
+
+    /// 写了默认 provider，包括旧键 provider。
+    pub(crate) fn named_provider(&self) -> Option<&str> {
+        self.provider
+            .as_deref()
+            .or(self.default_provider.as_deref())
     }
 
     pub(crate) fn has_model(&self, reference: &Reference) -> bool {
@@ -398,11 +407,7 @@ impl Settings {
             .or_else(|| self.model.clone())
             .or_else(|| self.default_model.clone())
             .unwrap_or_else(|| DEFAULT_MODEL.into());
-        let provider_hint = overrides
-            .provider
-            .as_deref()
-            .or(self.provider.as_deref())
-            .or(self.default_provider.as_deref());
+        let provider_hint = overrides.provider.as_deref().or(self.named_provider());
         let (reference, model_settings) = match self.find_model(&model_ref, provider_hint)? {
             Some((reference, settings)) => (Some(reference), settings.clone()),
             None => (None, ModelSettings::default()),
@@ -654,6 +659,12 @@ impl Config {
             bail!("{} 协议未支持", self.api);
         }
         Ok(())
+    }
+
+    /// 配置了 `apiKeyEnv` 却取不到密钥时，那个环境变量的名字。
+    pub(crate) fn missing_key(&self) -> Option<String> {
+        let name = self.api_key_env.clone();
+        name.filter(|_| self.resolve_api_key().is_none())
     }
 
     pub(crate) fn resolve_api_key(&self) -> Option<String> {

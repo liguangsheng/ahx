@@ -470,15 +470,9 @@ impl Catalog {
         if let Some(problem) = &entry.problem {
             bail!("{problem}");
         }
-        let config = self
-            .settings
-            .resolve(self.tuning.select(&entry.reference))?;
+        let config = self.config(index)?;
         let model = connect(&config)?;
-        // 与连接时同一套取值规则：配置了 api_key_env，却取不到 key。
-        let missing_key = config
-            .api_key_env
-            .clone()
-            .filter(|_| config.resolve_api_key().is_none());
+        let missing_key = config.missing_key();
         Ok(Switch {
             model,
             name: config.model_name,
@@ -487,6 +481,27 @@ impl Catalog {
             thinking: config.thinking,
             missing_key,
         })
+    }
+
+    fn config(&self, index: usize) -> Result<Config> {
+        let reference = &self.entries[index].reference;
+        self.settings.resolve(self.tuning.select(reference))
+    }
+
+    /// 没有指明模型时用的：`provider` 里第一个能用的，没有指明 provider 时不限。
+    /// 取不到密钥的往后放。
+    pub(crate) fn first_usable(&self, provider: Option<&str>) -> Option<usize> {
+        let usable: Vec<usize> = (0..self.entries.len())
+            .filter(|&index| {
+                let entry = &self.entries[index];
+                entry.problem.is_none() && provider.is_none_or(|name| entry.provider == name)
+            })
+            .collect();
+        let ready = usable.iter().copied().find(|&index| {
+            let config = self.config(index);
+            config.is_ok_and(|config| config.missing_key().is_none())
+        });
+        ready.or(usable.first().copied())
     }
 
     fn unique(&self, matches: impl Fn(&Entry) -> bool) -> Option<usize> {

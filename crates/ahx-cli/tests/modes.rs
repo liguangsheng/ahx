@@ -1788,13 +1788,17 @@ fn started_model(
     (server.requests()[before]["model"].clone(), stderr)
 }
 
-/// `coder` 是上次切换的模型；没有默认值时，内置的 gpt-4o-mini 发往顶层 baseUrl。
+/// `coder` 是上次切换的模型，`alpha` 排在最前；内置的 gpt-4o-mini 发往顶层 baseUrl。
 fn gateway_settings(server: &MockServer) -> Value {
     json!({
         "baseUrl": server.url,
         "providers": {"gateway": {
             "baseUrl": server.url,
-            "models": {"coder": {"model": "coder-id"}, "other": {"model": "other-id"}}
+            "models": {
+                "alpha": {"model": "alpha-id"},
+                "coder": {"model": "coder-id"},
+                "other": {"model": "other-id"}
+            }
         }}
     })
 }
@@ -1813,12 +1817,13 @@ fn the_last_switched_model_only_fills_in_for_missing_defaults() {
         (json!({}), vec![], "coder-id"),
         (json!({"defaultModel": "other"}), vec![], "other-id"),
         (json!({"model": "other"}), vec![], "other-id"),
-        (json!({"defaultProvider": "gateway"}), vec![], "gpt-4o-mini"),
+        (json!({"defaultProvider": "gateway"}), vec![], "alpha-id"),
         (json!({}), vec!["--model", "other"], "other-id"),
+        (json!({}), vec!["--provider", "gateway"], "alpha-id"),
         // 只指定地址或密钥时也不用，否则它们会落到别的 provider 上。
         (json!({}), vec!["--base-url", &server.url], "gpt-4o-mini"),
         (json!({}), vec!["--api-key", "secret"], "gpt-4o-mini"),
-        (json!({}), vec!["--config", config_path], "gpt-4o-mini"),
+        (json!({}), vec!["--config", config_path], "alpha-id"),
     ] {
         let mut settings = gateway_settings(&server);
         for (key, value) in extra.as_object().unwrap() {
@@ -1850,6 +1855,49 @@ fn the_last_switched_model_works_when_the_built_in_default_is_ambiguous() {
     );
 }
 
+/// 没有默认模型，也没有上次切换的模型。
+#[test]
+fn without_a_default_the_first_usable_model_is_used() {
+    let server = MockServer::start(Scenario::Success);
+    let (home, workspace) = layout();
+    let provider = |models: Value, extra: Value| {
+        let mut provider = json!({"baseUrl": server.url, "models": models});
+        for (key, value) in extra.as_object().unwrap() {
+            provider[key] = value.clone();
+        }
+        provider
+    };
+    let unsupported = provider(json!({"a": {}}), json!({"api": "unknown-api"}));
+    let keyless = provider(json!({"b": {}}), json!({"apiKeyEnv": "AHX_TEST_UNSET_KEY"}));
+    let ready = provider(json!({"c": {}, "d": {}}), json!({}));
+    for (providers, args, expected) in [
+        (
+            json!({"p1": unsupported, "p2": keyless, "p3": ready}),
+            vec![],
+            "c",
+        ),
+        // 都取不到密钥时照样用它，报错会说明缺什么。
+        (json!({"p1": unsupported, "p2": keyless}), vec![], "b"),
+        (
+            json!({"p2": keyless, "p3": ready}),
+            vec!["--provider", "p2"],
+            "b",
+        ),
+        // 一个能用的都没有，才用内置的。
+        (json!({"p1": unsupported}), vec![], "gpt-4o-mini"),
+        (json!({}), vec![], "gpt-4o-mini"),
+    ] {
+        let settings = json!({"baseUrl": server.url, "providers": providers});
+        fs::write(home.path().join("settings.json"), settings.to_string()).unwrap();
+        let (model, stderr) = started_model(&server, home.path(), workspace.path(), &args);
+        assert_eq!(
+            (model, stderr.as_str()),
+            (json!(expected), ""),
+            "{settings}"
+        );
+    }
+}
+
 #[test]
 fn an_unusable_last_model_is_reported_unless_the_session_has_its_own() {
     let server = MockServer::start(Scenario::Success);
@@ -1873,9 +1921,13 @@ fn an_unusable_last_model_is_reported_unless_the_session_has_its_own() {
             "{state}"
         );
         let (model, stderr) = start(&["--no-session"]);
-        assert_eq!(model, "gpt-4o-mini", "{state}");
+        assert_eq!(model, "alpha-id", "{state}");
         assert!(
             stderr.starts_with("Warning: 无法沿用上次的模型："),
+            "{stderr}"
+        );
+        assert!(
+            stderr.ends_with("；改用 gateway/alpha-id，可用 /model 重新选择\n"),
             "{stderr}"
         );
         assert!(stderr.contains(reason), "{stderr}");

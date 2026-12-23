@@ -96,6 +96,19 @@ impl StartupOptions {
             || self.api_key.is_some()
             || self.api_key_env.is_some()
     }
+
+    /// 哪里都没有指明模型时，用配置里第一个能用的；一个都没配时返回 None，用内置的默认模型。
+    fn fallback(&self, settings: &Settings) -> Option<Reference> {
+        // 命令行给的地址和密钥是给内置默认模型用的，不能落到配置里的某个模型上。
+        let bare = self.base_url.is_some() || self.api_key.is_some() || self.api_key_env.is_some();
+        if bare || self.model.is_some() || settings.names_model() {
+            return None;
+        }
+        let provider = self.provider.as_deref().or(settings.named_provider());
+        let catalog = Catalog::new(settings.clone(), Tuning::default());
+        let index = catalog.first_usable(provider)?;
+        Some(catalog.entries()[index].reference.clone())
+    }
 }
 
 pub struct TrustPrompt {
@@ -191,20 +204,19 @@ pub async fn prepare(
     // 只补 settings 的空缺。用 --config 另指文件时也不用：那份配置里未必有同一个模型。
     let last_model = (options.config_path.is_none() && !settings.has_default_model())
         .then(|| LastModel::new(&home));
-    let mut model_warnings = Vec::new();
+    let mut unusable = None;
     // 命令行或环境变量指定了模型、地址或密钥时，以它们为准。
     let remembered = last_model
         .as_ref()
         .filter(|_| !options.selects_endpoint())
         .and_then(|last_model| {
             last_model.load(&settings).unwrap_or_else(|error| {
-                model_warnings.push(format!(
-                    "无法沿用上次的模型：{error:#}；可用 /model 重新选择"
-                ));
+                unusable = Some(error);
                 None
             })
         });
-    let (provider, model) = match remembered {
+    let selected = remembered.or_else(|| options.fallback(&settings));
+    let (provider, model) = match selected {
         Some(Reference { provider, model }) => (provider, Some(model)),
         None => (options.provider.clone(), options.model.clone()),
     };
@@ -225,6 +237,13 @@ pub async fn prepare(
         no_motion: options.no_motion,
     })?;
     config.workspace = config.workspace.canonicalize()?;
+    let mut model_warnings = Vec::new();
+    if let Some(error) = unusable {
+        let (provider, model) = (&config.provider, &config.model);
+        model_warnings.push(format!(
+            "无法沿用上次的模型：{error:#}；改用 {provider}/{model}，可用 /model 重新选择"
+        ));
+    }
 
     let session_lookup = SessionStore::new(
         home.clone(),
