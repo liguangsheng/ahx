@@ -1,6 +1,6 @@
 use crate::{
-    Choice, SessionId, StartupOptions, TrustDecider, TrustDecision, TrustPrompt, config, prepare,
-    toolset,
+    Choice, SessionId, StartupOptions, ThinkingLevel, TrustDecider, TrustDecision, TrustPrompt,
+    config, prepare, toolset,
 };
 use serde_json::{Value, json};
 
@@ -319,6 +319,49 @@ impl TrustDecider for NoTrust {
     async fn decide(&mut self, _: TrustPrompt) -> anyhow::Result<TrustDecision> {
         panic!("没有要信任的项目文件")
     }
+}
+
+/// 换档位那一条也在文件里，否则再续接时从那里往前的历史都接不上。
+#[tokio::test]
+async fn resuming_with_another_thinking_level_is_recorded() {
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().canonicalize().unwrap();
+    let config = root.path().join("settings.json");
+    let settings = json!({
+        "defaultProvider":"p", "defaultModel":"m",
+        "providers":{"p":{
+            "api":"openai-completions", "baseUrl":"http://p.invalid", "apiKey":"x",
+            "models":{"m":{"model":"m", "reasoning":true}}
+        }}
+    });
+    std::fs::write(&config, settings.to_string()).unwrap();
+    let records = [
+        json!({"type":"session", "id":SessionId::now_v7().to_string(), "cwd":workspace}),
+        json!({
+            "type":"message", "id":"a", "parentId":null, "timestamp":"2026-12-23T00:00:00.000Z",
+            "message":{"role":"user", "content":"start"}
+        }),
+        json!({
+            "type":"thinking_level_change", "id":"b", "parentId":"a",
+            "timestamp":"2026-12-23T00:00:00.000Z", "thinkingLevel":"low"
+        }),
+    ];
+    let path = root.path().join("session.jsonl");
+    std::fs::write(&path, records.map(|record| format!("{record}\n")).concat()).unwrap();
+
+    let options = StartupOptions {
+        config_path: Some(config),
+        workspace: Some(workspace),
+        session: Some(path.display().to_string()),
+        thinking_level: Some(ThinkingLevel::High),
+        no_skills: true,
+        no_context_files: true,
+        ..StartupOptions::default()
+    };
+    let prepared = prepare(options, &mut NoTrust).await.unwrap().unwrap();
+    let leaf = prepared.agent.active_leaf_id().unwrap();
+    let saved = prepared.session_log.entry(leaf).unwrap().unwrap();
+    assert_eq!(saved.parent_id.as_deref(), Some("b"));
 }
 
 /// 任务计划在压缩掉的那部分里，续接后照样显示；用量也按整个会话算。

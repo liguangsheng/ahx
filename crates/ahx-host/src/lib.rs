@@ -466,10 +466,11 @@ pub async fn prepare(
                 agent_config,
                 saved.entries,
             );
+            // 先接上记录：换档位会记一条，之后的条目都接在它后面。
+            agent.set_log(loaded.log.clone());
             if let Some(level) = options.thinking_level {
                 agent.set_thinking_level(level);
             }
-            agent.set_log(loaded.log.clone());
             (agent, loaded.header, loaded.log)
         }
         None => {
