@@ -131,7 +131,8 @@ fn done(name: &str, arguments: serde_json::Value, output: &str) -> Item {
 
 /// 一轮里执行了两条命令，并成一行 `Ran 2 commands`；`command` 是第一条。
 fn finished_turn(command: &str, output: &str) -> [Item; 5] {
-    use crate::transcript::{DONE, TurnSummary};
+    use crate::transcript::TurnSummary;
+    use ahx_host::DONE;
 
     let run = |command: &str, output: &str| done("bash", json!({ "command": command }), output);
     [

@@ -38,12 +38,22 @@ dependencies = [
  "serde_json",
  "syntect",
  "tempfile",
- "time",
  "tokio",
  "two-face",
  "unicode-segmentation",
  "unicode-width",
  "uuid",
+]
+
+[[package]]
+name = "ahx-agent"
+version = "0.1.0"
+dependencies = [
+ "ahx-core",
+ "ahx-crew",
+ "ahx-view",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -88,6 +98,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahx-crew"
+version = "0.1.0"
+dependencies = [
+ "ahx-core",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ahx-diff"
 version = "0.1.0"
 dependencies = [
@@ -113,9 +132,11 @@ dependencies = [
 name = "ahx-host"
 version = "0.1.0"
 dependencies = [
+ "ahx-agent",
  "ahx-anthropic",
  "ahx-ask",
  "ahx-core",
+ "ahx-crew",
  "ahx-google",
  "ahx-openai",
  "ahx-question",
@@ -131,6 +152,7 @@ dependencies = [
  "serde_json",
  "serde_yaml_ng",
  "tempfile",
+ "time",
  "tokio",
  "uuid",
 ]

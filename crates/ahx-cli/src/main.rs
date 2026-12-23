@@ -332,6 +332,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
             .map(|source| prompt_source_label(source, &prepared.workspace))
             .collect(),
         skills: prepared.skills,
+        roles: prepared.roles,
         tools: prepared
             .agent
             .tools()
@@ -365,6 +366,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     app.header = header;
     app.questions = prepared.questions;
     app.set_live_views(prepared.live_views);
+    app.set_subagents(prepared.subagents);
     app.auto_compact = prepared.auto_compact;
     app.shell = prepared.shell;
     app.session_store = Some(prepared.session_store);
@@ -383,7 +385,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     if !prepared.skipped_prompt_files.is_empty() {
         warnings.push(skipped_prompt_message(&prepared.skipped_prompt_files));
     }
-    warnings.extend(prepared.skill_warnings);
+    warnings.extend(prepared.file_warnings);
     for warning in warnings {
         app.transcript.push(Item::warning(warning));
     }
@@ -416,7 +418,7 @@ async fn run_print(options: StartupOptions, messages: Vec<InitialPrompt>) -> Res
         return Ok(ExitCode::SUCCESS);
     };
     warn_skipped_prompts(&prepared.skipped_prompt_files);
-    for warning in &prepared.skill_warnings {
+    for warning in &prepared.file_warnings {
         eprintln!("Warning: {warning}");
     }
     for warning in prepared
@@ -485,7 +487,7 @@ async fn run_json(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resu
         return Ok(ExitCode::SUCCESS);
     };
     warn_skipped_prompts(&prepared.skipped_prompt_files);
-    for warning in &prepared.skill_warnings {
+    for warning in &prepared.file_warnings {
         eprintln!("Warning: {warning}");
     }
     for warning in prepared
@@ -652,6 +654,7 @@ async fn run_loop(
                 let was_animating = app.animating();
                 app.tick();
                 dirty |= app.poll_plugins();
+                dirty |= app.poll_subagents();
                 dirty |= app.poll_questions();
                 if std::mem::take(&mut app.bell) {
                     session.ring();

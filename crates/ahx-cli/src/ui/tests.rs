@@ -89,6 +89,7 @@ async fn the_header_lists_what_was_loaded_and_expands() {
     app.header = Header {
         context: vec!["~/.ahx/AGENTS.md".into(), "AGENTS.md".into()],
         skills: vec!["review".into()],
+        roles: Vec::new(),
         tools: vec!["read".into(), "bash".into(), "todo".into()],
         plugins: Vec::new(),
     };

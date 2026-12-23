@@ -140,19 +140,21 @@ impl App {
         let loaded = store.open(path)?;
         let saved = loaded.branch(&self.plugin_tools().await)?;
         let missing_model = self.restore_model(saved.model).await?;
-        self.enter_session(loaded, saved.entries).await;
+        let stopped = self.enter_session(loaded, saved.entries).await;
         if let Some(name) = self.session_name_override.take() {
             self.set_session_name(Some(name)).await;
         }
         if let Some(warning) = missing_model {
             self.transcript.push(Item::warning(warning));
         }
-        self.transcript.status("Resumed session");
+        self.transcript.status(format!("Resumed session{stopped}"));
         Ok(())
     }
 
     /// 换到打开的会话，从 `branch` 的末尾接着往下。
-    pub(super) async fn enter_session(&mut self, loaded: LoadedSession, branch: Branch) {
+    /// 返回接在操作结果后面的话，见 [`stopped_subagents`](Self::stopped_subagents)。
+    pub(super) async fn enter_session(&mut self, loaded: LoadedSession, branch: Branch) -> String {
+        let running = self.running_subagents();
         let agent = Arc::clone(&self.agent);
         let mut agent = agent.lock().await;
         let empty = branch.context.is_empty();
@@ -169,8 +171,10 @@ impl App {
         drop(agent);
         self.total_usage(&loaded.replies());
         self.log = loaded.log;
+        self.move_subagents();
         self.session_name = loaded.name;
         self.show_session().await;
+        self.stopped_subagents(running)
     }
 
     /// 换成会话里用的模型：provider 和模型 ID。配置里没有它时返回提醒。
@@ -203,6 +207,7 @@ impl App {
 
     pub(crate) async fn new_session(&mut self) -> Result<()> {
         let store = self.session_store.as_ref().context("会话存储不可用")?;
+        let running = self.running_subagents();
         let id = uuid::Uuid::now_v7();
         let (_, log) = store.create(id);
         let agent = Arc::clone(&self.agent);
@@ -213,10 +218,13 @@ impl App {
         self.context_usage = agent.context_usage();
         drop(agent);
         self.log = log;
+        self.move_subagents();
         self.session_name = None;
         self.spending = Spending::default();
         self.clear_transcript();
-        self.transcript.status("New session started");
+        let stopped = self.stopped_subagents(running);
+        self.transcript
+            .status(format!("New session started{stopped}"));
         Ok(())
     }
 

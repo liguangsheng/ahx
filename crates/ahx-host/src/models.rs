@@ -4,6 +4,7 @@ use crate::{
     config::{Config, Cost, Overrides, Settings},
     fuzzy,
 };
+use ahx_agent::ModelChoice;
 use ahx_anthropic::{Anthropic, AnthropicConfig};
 use ahx_core::{
     AssistantMessage, CompletionRequest, DeltaSink, Model, ModelError, TextSink, ThinkingLevel,
@@ -26,6 +27,7 @@ pub struct Entry {
     pub api: String,
     /// 不能切换的原因：协议没有 adapter，或配置无法解析。
     pub problem: Option<String>,
+    reads_images: bool,
     cost: Option<Cost>,
     search: String,
 }
@@ -306,6 +308,16 @@ impl Catalog {
         &self.entries
     }
 
+    /// 能用的模型，写法同 [`exact`](Self::exact) 认的别名。
+    pub(crate) fn choices(&self) -> Vec<ModelChoice> {
+        let usable = self.entries.iter().filter(|entry| entry.problem.is_none());
+        let choice = |entry: &Entry| ModelChoice {
+            name: entry.alias.clone(),
+            reads_images: entry.reads_images,
+        };
+        usable.map(choice).collect()
+    }
+
     pub fn is_default(&self, index: usize) -> bool {
         self.default == Some(index)
     }
@@ -451,6 +463,7 @@ fn entry(
             provider: config.provider,
             provider_name: config.provider_name,
             api: config.api,
+            reads_images: config.supports_images,
             cost: config.cost,
         },
         Err(error) => Entry {
@@ -463,6 +476,7 @@ fn entry(
             provider_name: String::new(),
             api: String::new(),
             problem: Some(format!("{error:#}")),
+            reads_images: false,
             cost: None,
             search: model_ref.to_owned(),
         },

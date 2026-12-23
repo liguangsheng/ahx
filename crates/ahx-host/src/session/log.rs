@@ -1,7 +1,7 @@
 //! 一个会话的全部条目：写进会话文件，要看旧内容时再读回来，不留在内存里。
 
 use super::{
-    directory::{Directory, SavedBranch},
+    directory::{Directory, SavedBranch, Settings},
     entry_value, parse_entry,
 };
 use ahx_core::{Entry, EntryLog, EntryPayload, Message};
@@ -114,6 +114,11 @@ impl SessionLog {
         plugin_tools: &[String],
     ) -> anyhow::Result<SavedBranch> {
         Directory::read(self)?.branch(leaf, plugin_tools)
+    }
+
+    /// 最后写入的条目那里用的模型和思考档位。
+    pub(crate) fn settings(&self) -> anyhow::Result<Settings> {
+        Directory::read(self)?.current_settings()
     }
 
     /// 按写入先后逐条读出，各条分支都有。读的时候不能再用这份记录。

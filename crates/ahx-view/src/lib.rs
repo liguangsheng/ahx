@@ -4,7 +4,7 @@
 //! 插件给出文字，说明每段文字的作用；折行、对齐和颜色由界面决定。两种内容都由宿主交给界面。
 
 use serde_json::Value;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 /// 读出插件现在要显示的内容。界面每次刷新都同步调用，只应读写内存。
 pub type LiveView = Arc<dyn Fn() -> PluginView + Send + Sync>;
@@ -18,6 +18,8 @@ pub struct PluginView {
 }
 
 /// 返回 None 时，这次调用不在对话流里显示。没有提供的工具，界面按通用写法列出名字、参数和输出。
+///
+/// 晚到的结果也用它画：插件写进会话的消息，来源标识和工具名相同时，当作一次没有参数、已经结束的调用。
 pub type ToolView = fn(&Call<'_>) -> Option<Record>;
 
 /// 一次调用在对话流里的记录。
@@ -26,6 +28,21 @@ pub struct Record {
     pub stage: Stage,
     /// 第一行是标题，它的第一段是名字，例如 "Ask"，其余接在名字后面；后面几行接在标题下面。
     pub rows: Vec<Row>,
+    /// 做得怎么样，写在标题后面，例如 "12 tools"。标题太长时给它留出位置。
+    pub result: Option<Part>,
+    /// 用了多久；没有给时，界面写这次调用本身的用时。
+    pub took: Option<Duration>,
+}
+
+impl Record {
+    pub fn new(stage: Stage, rows: Vec<Row>) -> Self {
+        Self {
+            stage,
+            rows,
+            result: None,
+            took: None,
+        }
+    }
 }
 
 /// 这条记录在一轮对话里算什么。
@@ -33,6 +50,8 @@ pub struct Record {
 pub enum Stage {
     /// 普通的一步，做完后和前后的步骤并成一行。
     Step,
+    /// 单独的一件事，做完了也一直显示，例如派出去的子代理。
+    Lasting,
     /// 停下来等用户，不算正在执行。提问和答复都一直显示。
     Waiting,
     /// 用户的答复。

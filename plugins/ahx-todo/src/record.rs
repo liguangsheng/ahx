@@ -36,10 +36,7 @@ pub fn record(call: &Call<'_>) -> Option<Record> {
         }
         rows
     };
-    Some(Record {
-        stage: Stage::Step,
-        rows,
-    })
+    Some(Record::new(Stage::Step, rows))
 }
 
 fn list(value: &Value) -> &[Value] {

@@ -25,13 +25,9 @@ use crate::{
     theme::{Theme, Token},
     ui::format_tokens,
 };
+use ahx_host::{CANCELLED, DONE, FAILED, STOPPED};
 use ratatui::text::{Line, Span};
 use std::time::Duration;
-
-/// 一轮的结局，记在会话里的写法。
-pub(crate) const DONE: &str = "Done";
-pub(crate) const CANCELLED: &str = "Cancelled";
-pub(crate) const FAILED: &str = "Failed";
 
 /// 回复说到一半被中断。
 pub(crate) const ABORTED: &str = "Operation aborted";
@@ -211,7 +207,7 @@ impl TurnSummary {
     pub(super) fn token(&self) -> Token {
         match self.outcome.as_str() {
             DONE => Token::Success,
-            CANCELLED => Token::Warning,
+            CANCELLED | STOPPED => Token::Warning,
             FAILED => Token::Error,
             _ => Token::Muted,
         }

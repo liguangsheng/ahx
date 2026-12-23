@@ -1,7 +1,11 @@
 mod directory;
+mod ending;
 mod log;
+mod subagent;
 
 pub use directory::{ReplyUsage, SavedBranch};
+pub use ending::{CANCELLED, DONE, FAILED, STOPPED, local_timestamp, record_ending};
+pub(crate) use ending::{ROUND_LIMIT, TRUNCATED, record};
 pub use log::SessionLog;
 
 use ahx_core::{Entry, EntryPayload, Message};
@@ -67,7 +71,7 @@ pub struct LoadedSession {
 }
 
 impl LoadedSession {
-    fn read(log: SessionLog) -> anyhow::Result<Self> {
+    pub(crate) fn read(log: SessionLog) -> anyhow::Result<Self> {
         let directory = Directory::read(&log)?;
         log.add_ids(directory.ids());
         let header = directory.header.clone();
@@ -87,9 +91,10 @@ impl LoadedSession {
         self.directory.branch(self.directory.last(), plugin_tools)
     }
 
-    /// 全部回复的用量，包括别的分支和已经压缩掉的。
+    /// 全部回复的用量，包括别的分支、已经压缩掉的，以及派出的子代理。
     pub fn replies(&self) -> Vec<ReplyUsage> {
-        self.directory.replies().cloned().collect()
+        let own = self.directory.replies().cloned();
+        own.chain(self.log.subagent_replies()).collect()
     }
 }
 
@@ -169,7 +174,9 @@ impl SessionStore {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.is_dir() {
-                    dirs.push(path);
+                    if !subagent::is_directory(&path) {
+                        dirs.push(path);
+                    }
                 } else if path
                     .extension()
                     .is_some_and(|extension| extension == "jsonl")

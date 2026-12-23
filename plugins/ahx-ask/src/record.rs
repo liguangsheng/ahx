@@ -34,7 +34,7 @@ pub fn record(call: &Call<'_>) -> Option<Record> {
         }
         None => Stage::Waiting,
     };
-    Some(Record { stage, rows })
+    Some(Record::new(stage, rows))
 }
 
 /// 用户回答了，而不是取消或者提问本身有误。

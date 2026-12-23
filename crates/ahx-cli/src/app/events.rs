@@ -2,32 +2,14 @@
 
 use super::*;
 use crate::transcript::{
-    ABORTED, CANCELLED, DONE, FAILED, ShellRun, ShellStatus, ToolCall, ToolOutput, ToolStatus,
-    TurnSummary,
+    ABORTED, ShellRun, ShellStatus, ToolCall, ToolOutput, ToolStatus, TurnSummary,
 };
 use ahx_core::EntryPayload;
-use ahx_host::{AssistantMessage, ReplyUsage, StopReason};
+use ahx_host::{
+    AssistantMessage, CustomMessage, ReplyUsage, StopReason, local_timestamp, record_ending,
+    tool_view,
+};
 use serde_json::Value;
-
-pub(super) fn local_timestamp() -> String {
-    let format = time::format_description::parse_borrowed::<3>(
-        "[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory]:[offset_minute]",
-    )
-    .expect("valid timestamp format");
-    let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
-    time::OffsetDateTime::now_utc()
-        .to_offset(offset)
-        .format(&format)
-        .unwrap_or_else(|_| "unknown time".to_owned())
-}
-
-pub(super) fn turn_outcome_label(reason: &TurnEndReason) -> &'static str {
-    match reason {
-        TurnEndReason::Completed | TurnEndReason::ToolRoundLimit | TurnEndReason::Length => DONE,
-        TurnEndReason::Interrupted => CANCELLED,
-        TurnEndReason::Error { .. } => FAILED,
-    }
-}
 
 /// 记下的结束时间在界面上怎么写：今天的只写 `18:10:38`，别的日子写 `12-21 18:10`。
 fn shown_time(ended_at: &str, today: &str) -> String {
@@ -59,9 +41,9 @@ impl Timer {
         }
     }
 
-    pub(super) fn millis(&self) -> u64 {
+    pub(super) fn elapsed(&self) -> Duration {
         let waited = self.questions.waited().saturating_sub(self.waited);
-        self.started.elapsed().saturating_sub(waited).as_millis() as u64
+        self.started.elapsed().saturating_sub(waited)
     }
 }
 
@@ -70,6 +52,7 @@ impl App {
         if self.busy {
             return;
         }
+        self.quiet = false;
         let cancellation = self.begin_work();
         let agent = Arc::clone(&self.agent);
         let events = self.event_tx.clone();
@@ -83,13 +66,7 @@ impl App {
                     let _ = events.send(event);
                 })
                 .await;
-            let entry = agent.record_turn_status(
-                turn_outcome_label(&result.end_reason).into(),
-                local_timestamp(),
-                timer.millis(),
-                result.usage.total_tokens,
-                result.rounds,
-            );
+            let entry = record_ending(&mut agent, &result, timer.elapsed());
             let _ = events.send(AgentEvent::EntryAppended { entry });
         }));
     }
@@ -305,10 +282,7 @@ impl App {
                 ..ShellRun::new(bash.command.clone(), bash.exclude_from_context)
             })),
             // `display` 为 false 的只给模型看。
-            Message::Custom(custom) if custom.display => self.transcript.push(Item::Plugin {
-                label: custom.custom_type.clone(),
-                text: custom.content.clone(),
-            }),
+            Message::Custom(custom) if custom.display => self.show_custom(custom),
             Message::Custom(_) => {}
             Message::CompactionSummary {
                 summary,
@@ -318,6 +292,28 @@ impl App {
                 tokens: *tokens_before,
             }),
         }
+    }
+
+    /// 插件的消息；它的工具有自己的写法时，当作一次晚到的结果来画。
+    fn show_custom(&mut self, message: &CustomMessage) {
+        let kind = message.custom_type.clone();
+        let text = message.content.clone();
+        self.transcript.push(if tool_view(&kind).is_some() {
+            Item::Tool(Box::new(ToolCall {
+                id: String::new(),
+                name: kind,
+                arguments: Value::Null,
+                status: ToolStatus::Done,
+                output: Some(ToolOutput {
+                    text,
+                    details: message.details.clone().unwrap_or_default(),
+                }),
+                started: None,
+                took: None,
+            }))
+        } else {
+            Item::Plugin { label: kind, text }
+        });
     }
 
     fn show_user(&mut self, content: &str, images: &[ImageContent]) {

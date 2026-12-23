@@ -17,7 +17,7 @@ cargo run --release -- \
 cargo run -- --base-url http://127.0.0.1:8000/v1 --model local-model
 ```
 
-内置工具有 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls`，插件提供 `todo`（见[任务计划](#任务计划)）和 `ask_user_question`（见[向用户提问](#向用户提问)）。默认工具与 Pi 相同：`read`、`bash`、`edit`、`write`。启用其余工具、或去掉默认工具时，用工具选择：
+内置工具有 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls`，插件提供 `todo`（见[任务计划](#任务计划)）、`ask_user_question`（见[向用户提问](#向用户提问)）和 `agent`（见[子代理](#子代理)）。默认工具与 Pi 相同：`read`、`bash`、`edit`、`write`。启用其余工具、或去掉默认工具时，用工具选择：
 
 ```sh
 ahx --tools '+grep,+find'  # 在默认选择上加入 grep 和 find
@@ -370,6 +370,7 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 | `/new`、`/resume`、`/name <名字>`、`/session` | 新建、续接、命名会话，查看会话信息 |
 | `/compact [指令]` | 压缩上下文 |
 | `/copy` | 复制最后一条回复 |
+| `/stop` | 停下全部子代理 |
 | `/hotkeys` | 列出全部快捷键，同 `F1` |
 | `/plugins`、`/motion`、`/quit` | 查看插件、开关动画、退出 |
 
@@ -472,6 +473,54 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 - 打印和 JSON 模式没有人能回答，不提供这个工具。
 - 对照样本由 `node scripts/pi_ask_fixtures.mjs <@juicesharp/rpiv-ask-user-question 目录> <Pi 的 node_modules 目录>` 生成。
 
+### 子代理
+
+`agent` 把一件事交给子代理做：它有自己的上下文，做完只把报告交回来。Pi 没有内置这项功能，做法照 Claude Code。默认不启用，在设置里加上：
+
+```json
+{
+  "defaultTools": ["+agent"]
+}
+```
+
+启用后模型还能用 `agent_send`（对派出过的一个说话）和 `agent_stop`（停下一个）。
+
+- 一条回复里可以派几个，同时跑。最多八个，多的排队。
+- 默认在后台跑，派出后对话照常继续，报告做完了自动送来；空闲时会为它起一轮。模型也可以选择等报告，等的时候你一说话，它就转到后台，先回应你。
+- 自带两个角色：`general` 什么都能做，`explore` 只读，用来搜索、阅读和检查。只读靠提示词约束，它仍然能用 `bash`。
+- 对话流里每个占一行，点开看任务和报告；后台的在输入框上方各有一行，写用时、用量和正在做什么。
+
+  ```text
+   │ Agent explore  Map the entry point  12 tools · 45k tokens          1m 20s
+
+   general  Fix the flaky retry · 48s · 8 tools · 31k tokens · $ cargo test
+  ```
+
+- `Esc` 只中断当前这一轮，和它正在等的子代理；后台的接着跑，报告等你说下一句话时一起送达。`/stop` 全部停下，模型会知道是你停的。
+- `/new`、`/resume`，以及用 `/tree`、`/fork` 去到派出它之前的位置，会停下它。退出时也停下，续接后告诉模型它没做完。
+- 子代理看不到这段对话。它的系统提示词和主会话同样来自 `SYSTEM.md`、`APPEND_SYSTEM.md` 和 `AGENTS.md`，加上角色的要求；没有技能清单，要用哪个技能由主会话把文件路径写进任务。工具同主会话，但不能再往下派，也不能向你提问。
+- 模型和 thinking 档位同派出它的那条回复，也可以另外指定。用量计入状态栏和 `/session` 的合计。
+- 打印和 JSON 模式没有后台，一律等报告。
+
+自己的角色写成 Markdown 文件，放在 `~/.ahx/agents/` 或者项目的 `.ahx/agents/`，格式同 Claude Code；项目里的要先信任。启动画面列出载入了哪些，有问题的文件会说明原因。
+
+```markdown
+---
+name: vision
+description: reads screenshots and other images
+tools: read, bash
+model: claude-opus-5-6
+thinking: low
+---
+Describe only what you can see. Quote text exactly.
+```
+
+只有 `description` 必须写，模型靠它决定什么时候用；其余没写时同主会话，`name` 取文件名。`tools` 只能从主会话启用的工具里选。和自带的角色同名时取代它，项目里的取代全局的。
+
+每个子代理的完整过程写在主会话文件旁边，例如 `<主会话文件名>.agents/3fa9c1d2.jsonl`，格式与普通会话相同，不出现在会话选择器里。
+
+与 Claude Code 有意不同的地方：`Esc` 之后报告不会自己起一轮；等报告时插话不用按别的键；子代理不能再往下派；同时最多八个而不是 64 个；没有独立工作区和带着整段对话的分身。
+
 ## 无界面运行
 
 无界面模式沿用同一套配置、工具和 Agent 组装，不进入终端会话，也不依赖 TUI。
@@ -506,6 +555,7 @@ ahx --mode json "检查工具调用" > events.jsonl
 - 首行 header 形如 `{"type":"session","version":3,"id":"…","timestamp":"…","cwd":"…"}`；之后每个条目一行，带 8 位十六进制 `id`、`parentId` 和 ISO 8601 `timestamp`，连成一条链。文件名由 header 时间戳（`:`、`.` 换成 `-`）和会话 id 组成。
 - 条目类型：`message`（user、assistant、toolResult、bashExecution，以及会话开始时记录系统提示词的 system 消息）、`model_change`、`thinking_level_change`、`compaction`、`context_edit`、`custom_message`（插件写入的消息，字段同 Pi；`display` 为 `false` 的只给模型看，界面不显示，压缩时也不进摘要）、`compaction_failure`（压缩失败的原因，不进入模型上下文）。
 - 每条写完立即刷盘；进程被 kill -9 后，已写出的行仍可逐行解析。
+- 派出子代理的会话旁边有一个同名的 `.agents` 目录，里面是各个子代理的会话，见[子代理](#子代理)。
 - 不认识的条目（例如由更新的版本写入）会跳过，其前后的历史照常接续。最后一行没写完（例如写到一半断电）时也跳过它，之后的条目另起一行。
 - 内存里只留上下文用得到的条目：最近一次压缩的摘要、它保留的部分和之后的。更早的历史和别的分支只在会话文件里，`/tree`、`/fork`、`/session` 用到时再读，所以会话跑多少天、压缩多少次，占用的内存都差不多。`--no-session` 没有文件可读，全部留在内存里；写文件失败后的条目也留在内存里。这里与 Pi 不同：Pi 把整个会话留在内存里。
 - 打印、JSON、全屏三种模式默认都落盘；`--no-session` 只留在内存，`--session-dir <DIR>` 改存放位置。运行 `ahx -c`（等同 `--continue`）继续当前工作目录最近的会话；全屏交互下 `ahx -r` 打开会话选择器，`--session <PATH|ID>` 指定会话。JSON 模式的首条 `session` 记录与文件 header 是同一个对象。
@@ -521,10 +571,12 @@ crates/ahx-diff       逐行和逐词比较，供 edit、write 工具和界面�
 crates/ahx-openai     OpenAI Chat Completions 兼容适配器，支持 JSON/SSE
 crates/ahx-tools      内置工具：read、bash、edit、write、grep、find、ls，以及输入框的 !命令
 crates/ahx-question   插件向用户提问的通道
+crates/ahx-crew       子代理的登记处：启动、排队、进度、说话、停下、交报告
 crates/ahx-view       插件给界面的内容：工具调用怎么显示，状态栏标签和面板
 crates/ahx-cli        命令行入口与 fullscreen ratatui 前端
 plugins/ahx-todo      todo 工具：分阶段的任务计划
 plugins/ahx-ask       ask_user_question 工具：把拿不准的地方列成选项问用户
+plugins/ahx-agent     agent 工具：把一件事交给子代理做
 ```
 
 `plugins/` 只放去掉后不影响基本使用的功能，`/plugins` 列出的也只有它们；读写文件和执行命令属于基本功能，放在 `crates/`。
@@ -577,9 +629,11 @@ registry.register_plugin(MyPlugin)?;
 
 这几个方法同步调用，只应读写内存；插件和它的工具通过 `Arc` 共用状态。插件消息对模型是一条 user 消息。
 
+后台的事有了结果时，用 `AgentQueue::post` 送进对话：Agent 正在跑时随下一次请求送达，排在用户的话之前；空闲时界面用 `Agent::run_queued` 为它起一轮。例子见 `crates/ahx-crew`。
+
 插件要向用户提问时，在构造时接收一个 `ahx_question::Questions`，工具执行时用它的 `ask` 提问并等待回答，本轮中断时停止等待；例子见 `plugins/ahx-ask`。这个通道由宿主创建，另一份交给界面取问题、交答案；没有界面时宿主不提供这样的工具。`ahx-core` 不经手提问。
 
-工具调用在对话流里默认一步一行，写名字、参数和输出的第一行，展开后列出全部。插件想换一种写法时，提供一个 `ahx_view::ToolView`：输入一次调用的参数和结果，返回一条 `Record`，里面是几行文字和每段文字的作用，返回 `None` 时不显示。`Record` 还要说明这条记录是普通的一步、正在等用户，还是用户的答复；普通的一步做完后和前后的步骤并成一行，后两种一直显示。宿主在 `tool_view` 里按工具名登记；折行、对齐和颜色由界面决定，界面不认识具体的插件。例子见 `plugins/ahx-todo/src/record.rs`。
+工具调用在对话流里默认一步一行，写名字、参数和输出的第一行，展开后列出全部。插件想换一种写法时，提供一个 `ahx_view::ToolView`：输入一次调用的参数和结果，返回一条 `Record`，里面是几行文字和每段文字的作用，返回 `None` 时不显示。`Record` 还要说明这条记录是普通的一步、单独的一件事、正在等用户，还是用户的答复；普通的一步做完后和前后的步骤并成一行，其余一直显示。晚到的结果也用它画：插件写进会话的消息，来源标识和工具名相同时，当作一次没有参数的调用。宿主在 `tool_view` 里按工具名登记；折行、对齐和颜色由界面决定，界面不认识具体的插件。例子见 `plugins/ahx-todo/src/record.rs`。
 
 状态栏标签和输入框上方的面板随时会变：插件提供一个返回 `ahx_view::PluginView` 的方法，宿主创建插件时把它作为 `LiveView` 交给界面，界面每次刷新时读取。`ahx-core` 不经手界面的内容；例子见 `TodoPlugin::view`。
 

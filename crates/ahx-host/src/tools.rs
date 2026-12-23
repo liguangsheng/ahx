@@ -22,6 +22,15 @@ pub(crate) struct Choice<'a> {
     pub(crate) no_tools: bool,
 }
 
+impl Choice<'_> {
+    /// 明确说了不要 `name`：剔除了它，或者写了 `-名字`。
+    pub(crate) fn excludes(&self, name: &str) -> bool {
+        let mut listed = self.default_tools.into_iter().chain(self.tools).flatten();
+        listed.any(|entry| entry.strip_prefix('-') == Some(name))
+            || self.exclude.iter().any(|pattern| matches(pattern, name))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum SelectError {
     /// `--tools` 把名字和 `+名字` / `-名字` 混在一起。

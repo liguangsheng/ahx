@@ -22,6 +22,9 @@ mod session_tests;
 mod sessions;
 mod shell;
 #[cfg(test)]
+mod subagent_tests;
+mod subagents;
+#[cfg(test)]
 mod tests;
 pub(crate) mod tree;
 #[cfg(test)]
@@ -47,7 +50,7 @@ use crate::{
 use ahx_host::{
     Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage,
     ImageContent, LastModel, Message, ModelCatalog, Questions, QueueSnapshot, SessionLog,
-    SessionStore, Shell, ThinkingLevel, TurnEndReason, Usage,
+    SessionStore, Shell, Subagents, ThinkingLevel, TurnEndReason, Usage,
     view::{LiveView, PluginView},
 };
 use ratatui::{layout::Rect, style::Color, text::Line};
@@ -209,6 +212,9 @@ pub(crate) struct App {
     pub(crate) queued_messages: QueueSnapshot,
     /// 插件向用户提的问题。
     pub(crate) questions: Questions,
+    subagents: Option<Subagents>,
+    /// 用户刚中断过，后台送来的结果先留着，等他说话时一起送达。
+    quiet: bool,
 
     pub(crate) shell: Shell,
     /// 正在执行的 `!` 命令。
@@ -244,6 +250,8 @@ impl App {
         Self {
             agent_queue: agent.queue_handle(),
             questions: Questions::default(),
+            subagents: None,
+            quiet: false,
             live_views: Vec::new(),
             plugin_views: Vec::new(),
             queued_messages: QueueSnapshot::default(),
@@ -530,8 +538,8 @@ impl App {
             self.transcript
                 .push(Item::error(format!("请求任务异常：{error}")));
             let entry = self.agent.lock().await.record_turn_status(
-                "Failed".into(),
-                events::local_timestamp(),
+                ahx_host::FAILED.into(),
+                ahx_host::local_timestamp(),
                 duration.as_millis() as u64,
                 0,
                 0,
@@ -552,6 +560,9 @@ impl App {
         self.cancel_shell();
         if let Some(task) = self.turn_task.take() {
             let _ = task.await;
+        }
+        if let Some(subagents) = &self.subagents {
+            subagents.shutdown().await;
         }
         if let Some(running) = self.shell_run.take() {
             running.finish().await;

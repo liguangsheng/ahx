@@ -41,6 +41,13 @@ pub struct SavedBranch {
     pub model: Option<(String, String)>,
 }
 
+/// 一条分支的末尾用的模型和思考档位；没有记录时为 None。
+pub(crate) struct Settings {
+    pub(crate) thinking_level: Option<ThinkingLevel>,
+    /// provider 和模型 ID。
+    pub(crate) model: Option<(String, String)>,
+}
+
 pub(super) struct Directory {
     log: SessionLog,
     pub(super) header: Value,
@@ -175,29 +182,23 @@ impl Directory {
             }
         }
 
-        let (mut thinking_level, mut provider, mut model) = (None, None, None);
-        for item in &path {
-            match &item.kind {
-                Kind::Thinking(level) => thinking_level = Some(*level),
-                Kind::Model { provider: name, id } => {
-                    provider = Some(name);
-                    model = Some(id);
-                }
-                Kind::Reply(reply) => {
-                    provider = reply.provider.as_ref().or(provider);
-                    model = reply.model.as_ref().or(model);
-                }
-                _ => {}
-            }
-        }
+        let Settings {
+            thinking_level,
+            model,
+        } = settings(&path);
         Ok(SavedBranch {
             entries: Branch {
                 context: entries,
                 earlier_results,
                 thinking_level,
             },
-            model: provider.cloned().zip(model.cloned()),
+            model,
         })
+    }
+
+    /// 最后写入的条目那里用的是什么模型、哪个思考档位。
+    pub(super) fn current_settings(&self) -> anyhow::Result<Settings> {
+        Ok(settings(&self.path(self.last())?))
     }
 
     /// 把到 `leaf` 为止的一条分支抄进 `target`，重新首尾相接。
@@ -244,6 +245,28 @@ impl Directory {
         let line = self.log.state().read(item.place)?;
         let raw = serde_json::from_slice::<Value>(&line).ok();
         Ok(raw.as_ref().and_then(parse_entry))
+    }
+}
+
+fn settings(path: &[&Item]) -> Settings {
+    let (mut thinking_level, mut provider, mut model) = (None, None, None);
+    for item in path {
+        match &item.kind {
+            Kind::Thinking(level) => thinking_level = Some(*level),
+            Kind::Model { provider: name, id } => {
+                provider = Some(name);
+                model = Some(id);
+            }
+            Kind::Reply(reply) => {
+                provider = reply.provider.as_ref().or(provider);
+                model = reply.model.as_ref().or(model);
+            }
+            _ => {}
+        }
+    }
+    Settings {
+        thinking_level,
+        model: provider.cloned().zip(model.cloned()),
     }
 }
 

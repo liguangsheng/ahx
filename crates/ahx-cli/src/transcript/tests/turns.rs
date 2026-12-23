@@ -1,6 +1,7 @@
 //! 零碎的步骤并成一行：哪些并，哪些一直显示，什么时候并。
 
 use super::*;
+use ahx_host::{CANCELLED, DONE, FAILED};
 
 /// 按发生的顺序搭一段对话。
 #[derive(Default)]

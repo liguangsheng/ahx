@@ -10,7 +10,9 @@ ahx-core.workspace = true
 ahx-openai.workspace = true
 ahx-anthropic.workspace = true
 ahx-google.workspace = true
+ahx-agent.workspace = true
 ahx-ask.workspace = true
+ahx-crew.workspace = true
 ahx-question.workspace = true
 ahx-todo.workspace = true
 ahx-tools.workspace = true
@@ -24,6 +26,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 serde_yaml_ng = "0.10"
 tempfile.workspace = true
+time = { version = "0.3.55", features = ["formatting", "local-offset"] }
 uuid.workspace = true
 
 [dev-dependencies]

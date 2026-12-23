@@ -30,6 +30,7 @@ pub enum Scenario {
     Hold,
     LongCommand,
     TodoPlan,
+    Delegate,
 }
 
 pub struct MockServer {
@@ -175,6 +176,23 @@ fn serve(
         Scenario::TodoPlan => vec![json!({
             "choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]
         })],
+        // 带着角色的请求来自子代理。
+        Scenario::Delegate => {
+            let system = request["messages"][0]["content"].as_str().unwrap();
+            let (delta, reason) = if system.contains("<role>") {
+                (json!({"content":"One entry point."}), "stop")
+            } else if request_index > 0 {
+                (json!({"content":"ok"}), "stop")
+            } else {
+                let input = json!({"description":"Map it", "prompt":"Map the crate."});
+                let call = json!({
+                    "index":0, "id":"call-agent", "type":"function",
+                    "function":{"name":"agent", "arguments":input.to_string()}
+                });
+                (json!({"tool_calls":[call]}), "tool_calls")
+            };
+            vec![json!({"choices":[{"index":0, "delta":delta, "finish_reason":reason}]})]
+        }
         Scenario::LongCommand => vec![json!({
             "choices":[{"index":0,"finish_reason":"tool_calls","delta":{"tool_calls":[{
                 "index":0, "id":"call-long", "type":"function",

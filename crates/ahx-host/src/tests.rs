@@ -1,6 +1,6 @@
 use crate::{
-    Choice, SessionId, StartupOptions, ThinkingLevel, TrustDecider, TrustDecision, TrustPrompt,
-    config, prepare, toolset,
+    Choice, SessionId, StartupOptions, ThinkingLevel, Toolset, TrustDecider, TrustDecision,
+    TrustPrompt, config, prepare, toolset,
 };
 use serde_json::{Value, json};
 
@@ -13,9 +13,20 @@ fn config(workspace: &std::path::Path) -> config::Config {
         .unwrap()
 }
 
+/// 选好工具，派活的插件也登记了；没有角色文件，也没有可以另选的模型。
+fn chosen(workspace: &std::path::Path, choice: &Choice<'_>, interactive: bool) -> Toolset {
+    let mut toolset = toolset(&config(workspace), choice, interactive).unwrap();
+    let options = ahx_agent::Options {
+        background: interactive,
+        ..ahx_agent::Options::default()
+    };
+    toolset.complete(options).unwrap();
+    toolset
+}
+
 fn declared(choice: &Choice<'_>) -> Vec<String> {
     let dir = tempfile::tempdir().unwrap();
-    let registry = toolset(&config(dir.path()), choice, true).unwrap().registry;
+    let registry = chosen(dir.path(), choice, true).registry;
     registry
         .definitions()
         .iter()
@@ -25,7 +36,7 @@ fn declared(choice: &Choice<'_>) -> Vec<String> {
 
 fn declared_json(choice: &Choice<'_>) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
-    let registry = toolset(&config(dir.path()), choice, true).unwrap().registry;
+    let registry = chosen(dir.path(), choice, true).registry;
     registry
         .definitions()
         .iter()
@@ -78,7 +89,10 @@ fn tool_selection_keeps_pi_order() {
             "find",
             "ls",
             "todo",
-            "ask_user_question"
+            "ask_user_question",
+            "agent",
+            "agent_send",
+            "agent_stop"
         ]
     );
 
@@ -102,11 +116,43 @@ fn tool_selection_keeps_pi_order() {
 }
 
 #[test]
+fn talking_to_subagents_comes_with_starting_them() {
+    let picked = |tools: &str, exclude: &str, interactive: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let (tools, exclude) = (crate::tools::split(tools), crate::tools::split(exclude));
+        let choice = Choice {
+            tools: Some(&tools),
+            exclude: &exclude,
+            ..Choice::default()
+        };
+        let toolset = chosen(dir.path(), &choice, interactive);
+        let definitions = toolset.registry.definitions().iter();
+        let names: Vec<_> = definitions.map(|tool| tool.name.clone()).collect();
+        (names, toolset.live_views.len())
+    };
+    let names = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    assert_eq!(
+        picked("read,agent", "", true),
+        (names(&["read", "agent", "agent_send", "agent_stop"]), 1)
+    );
+    // 单独写它们没有意义，明确排除时照办。
+    assert_eq!(picked("read,agent_stop", "", true), (names(&["read"]), 0));
+    assert_eq!(picked("agent", "agent_s*", true), (names(&["agent"]), 1));
+    let defaults = ["+agent", "-agent_stop"].map(String::from);
+    let choice = Choice {
+        default_tools: Some(&defaults),
+        ..Choice::default()
+    };
+    assert_eq!(declared(&choice)[4..], ["agent", "agent_send"]);
+    // 打印和 JSON 模式一律等结果，没有后台可停。
+    let (all, _) = picked("*", "", false);
+    assert_eq!(all.last().unwrap(), "agent_send");
+}
+
+#[test]
 fn unselected_tools_stay_registered_but_hidden() {
     let dir = tempfile::tempdir().unwrap();
-    let chosen = toolset(&config(dir.path()), &Choice::default(), true)
-        .unwrap()
-        .registry;
+    let chosen = chosen(dir.path(), &Choice::default(), true).registry;
     assert!(chosen.get("grep").is_none());
     assert!(chosen.get("find").is_none());
     assert_eq!(
@@ -120,13 +166,16 @@ fn unselected_tools_stay_registered_but_hidden() {
             "find",
             "bash",
             "todo",
-            "ask_user_question"
+            "ask_user_question",
+            "agent",
+            "agent_send",
+            "agent_stop"
         ]
     );
 
     // 读写文件和执行命令是基本功能，不算插件。
     let plugins: Vec<_> = chosen.manifests().iter().map(|item| &item.name).collect();
-    assert_eq!(plugins, ["todo", "ask"]);
+    assert_eq!(plugins, ["todo", "ask", "agent"]);
 
     let typo = vec!["nope".to_owned()];
     let error = toolset(
@@ -151,9 +200,7 @@ fn tools_that_wait_for_the_user_need_an_interface() {
         ..Choice::default()
     };
     let offered = |interactive| {
-        let registry = toolset(&config(dir.path()), &choice, interactive)
-            .unwrap()
-            .registry;
+        let registry = chosen(dir.path(), &choice, interactive).registry;
         let definitions = registry.definitions().iter();
         definitions
             .map(|definition| definition.name.clone())
@@ -206,7 +253,7 @@ fn render_prompt_case(
         tools: selected.as_deref(),
         ..Choice::default()
     };
-    let registry = toolset(&config(workspace), &choice, true).unwrap().registry;
+    let registry = chosen(workspace, &choice, true).registry;
     let sources = crate::prompt::Sources {
         system: system_prompt,
         append: &append,

@@ -17,6 +17,8 @@ const LABEL_GAP: usize = 3;
 pub(crate) struct Header {
     pub(crate) context: Vec<String>,
     pub(crate) skills: Vec<String>,
+    /// 从角色文件载入的子代理角色。
+    pub(crate) roles: Vec<String>,
     /// 模型能用的工具，和启用的插件，例如 "todo v0.1.0"。
     pub(crate) tools: Vec<String>,
     pub(crate) plugins: Vec<String>,
@@ -93,6 +95,7 @@ impl Header {
         let sections = [
             ("Context", &self.context),
             ("Skills", &self.skills),
+            ("Agents", &self.roles),
             ("Tools", &self.tools),
             ("Plugins", &self.plugins),
         ];

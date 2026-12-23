@@ -609,6 +609,50 @@ fn todo_is_opt_in_and_its_plan_is_saved_with_the_tool_result() {
     );
 }
 
+/// 打印和 JSON 模式没有后台：派出去就等结果，也没有“停下”这个工具。
+#[test]
+fn subagents_are_waited_for_without_an_interface() {
+    let (home, workspace) = layout();
+    fs::write(
+        home.path().join("settings.json"),
+        r#"{"defaultTools":["+agent"]}"#,
+    )
+    .unwrap();
+    for mode in ["text", "json"] {
+        let server = MockServer::start(Scenario::Delegate);
+        let args = ["--print", "--mode", mode, "map"];
+        let output = invoke(&server, home.path(), workspace.path(), &args, None);
+        assert_eq!(output.status.code(), Some(0));
+
+        let requests = server.requests();
+        assert_eq!(requests.len(), 3);
+        let tools = requests[0]["tools"].as_array().unwrap();
+        let names = tools.iter().map(|tool| &tool["function"]["name"]);
+        assert_eq!(names.skip(4).collect::<Vec<_>>(), ["agent", "agent_send"]);
+        let parameters = &tools[4]["function"]["parameters"]["properties"];
+        assert!(parameters["run_in_background"].is_null());
+        assert_eq!(requests[1]["messages"][1]["content"], "Map the crate.");
+        let result = requests[2]["messages"].as_array().unwrap().last().unwrap();
+        let report = result["content"].as_str().unwrap();
+        assert!(report.ends_with("\n\nOne entry point."), "{report}");
+
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        match mode {
+            "text" => assert_eq!(stdout, "ok\n"),
+            _ => {
+                let events = stdout
+                    .lines()
+                    .map(|line| serde_json::from_str(line).unwrap());
+                let events: Vec<Value> = events.collect();
+                let ends = |event: &&Value| event["type"] == "tool_execution_end";
+                let end = events.iter().find(ends).unwrap();
+                assert_eq!(end["toolName"], "agent");
+                assert_eq!(end["result"]["details"]["state"], "finished");
+            }
+        }
+    }
+}
+
 fn send_signal(signal: &str, pid: &str) -> bool {
     std::process::Command::new("kill")
         .args([signal, pid])

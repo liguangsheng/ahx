@@ -213,8 +213,12 @@ impl ToolCall {
         };
 
         // 等用户花的时间不算工具的。
-        let own = |record: &Record| record.stage == Stage::Step;
-        let time = self.time().filter(|_| record.as_ref().is_none_or(own));
+        let own = |record: &Record| matches!(record.stage, Stage::Step | Stage::Lasting);
+        let given = record.as_ref().and_then(|record| record.took);
+        let time = match given {
+            Some(took) => (took >= SLOW).then(|| duration(took)),
+            None => self.time().filter(|_| record.as_ref().is_none_or(own)),
+        };
         // 用时和前面的字至少隔两列。
         let reserved = time.as_ref().map_or(0, |time| width(time) + 2);
         let room = block.width().saturating_sub(reserved).max(1);
@@ -233,10 +237,13 @@ impl ToolCall {
             None => {}
         });
         let more = cut.then(|| block.len() - 1);
-        let gutter = match self.status {
+        // 晚到的结果本身不会失败，做没做成看插件怎么写。
+        let result = record.as_ref().and_then(|record| record.result.as_ref());
+        let failed = painter.failed() || result.is_some_and(|result| result.role == Role::Error);
+        let gutter = match failed {
             _ if !place.railed => Gutter::blank(),
-            ToolStatus::Failed => Gutter::rail(theme.fg(Token::Error)),
-            _ => Gutter::rail(theme.rule()),
+            true => Gutter::rail(theme.fg(Token::Error)),
+            false => Gutter::rail(theme.rule()),
         };
         Drawn {
             more,

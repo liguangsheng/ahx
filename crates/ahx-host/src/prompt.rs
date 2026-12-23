@@ -54,7 +54,7 @@ pub(crate) struct ContextFile {
     pub(crate) content: String,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Prompt {
     /// 自定义基础段；None 或空串时使用内置 preamble 与工具段。
     pub(crate) preamble: Option<String>,
@@ -196,7 +196,7 @@ impl Sources<'_> {
     }
 
     // 工作区就是 home 时，<workspace>/.ahx 与全局目录是同一个，按全局处理，无需信任。
-    fn project_is_global(&self) -> bool {
+    pub(crate) fn project_is_global(&self) -> bool {
         match (self.project.canonicalize(), self.global.canonicalize()) {
             (Ok(project), Ok(global)) => project == global,
             _ => self.project == self.global,
@@ -278,16 +278,41 @@ pub(crate) fn render(
     cwd: &Path,
     skills: &[crate::skills::Skill],
 ) -> Template {
-    let mut parts = Vec::new();
+    assemble(base(prompt, registry), prompt, registry, cwd, skills)
+}
+
+/// 子代理用的：基础段之后接角色的要求，不带技能清单。清单往往占提示词的大半，
+/// 用得到时派活的一方会把技能文件的路径写进任务。
+pub(crate) fn render_subagent(
+    prompt: &Prompt,
+    registry: &ToolRegistry,
+    cwd: &Path,
+    role: &str,
+) -> Template {
+    let mut parts = base(prompt, registry);
+    parts.push(wrap("role", role));
+    assemble(parts, prompt, registry, cwd, &[])
+}
+
+fn base(prompt: &Prompt, registry: &ToolRegistry) -> Vec<String> {
     match prompt.preamble.as_deref().filter(|text| !text.is_empty()) {
-        Some(custom) => parts.push(custom.to_owned()),
-        None => {
-            parts.push(DEFAULT_PREAMBLE.to_owned());
-            parts.push(wrap("tools", &tools_section(registry)));
-            parts.push(wrap("rules", &rules_section(registry)));
-            // Pi 的 <docs> 段指向安装包里的文档路径；ahx 没有等价文件，不输出。
-        }
+        Some(custom) => vec![custom.to_owned()],
+        // Pi 的 <docs> 段指向安装包里的文档路径；ahx 没有等价文件，不输出。
+        None => vec![
+            DEFAULT_PREAMBLE.to_owned(),
+            wrap("tools", &tools_section(registry)),
+            wrap("rules", &rules_section(registry)),
+        ],
     }
+}
+
+fn assemble(
+    mut parts: Vec<String>,
+    prompt: &Prompt,
+    registry: &ToolRegistry,
+    cwd: &Path,
+    skills: &[crate::skills::Skill],
+) -> Template {
     if let Some(append) = prompt.append.as_deref().filter(|text| !text.is_empty()) {
         parts.push(wrap("addendum", append));
     }

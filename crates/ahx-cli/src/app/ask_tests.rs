@@ -145,7 +145,7 @@ async fn waiting_for_the_user_is_not_working_time() {
     press(&mut app, KeyCode::Char('2')).await;
     task.await.unwrap();
     assert!(app.elapsed() < Duration::from_millis(30));
-    assert!(timer.millis() < 30);
+    assert!(timer.elapsed() < Duration::from_millis(30));
 }
 
 /// 等上几小时也不用一直重画；同时还有命令在跑时例外，那一步在转圈。

@@ -7,7 +7,7 @@ use crate::{
     test_support::{self, assistant, reply, thought, tool_result, user},
     transcript::{Item, Target},
 };
-use ahx_host::{AgentEvent, Message, Question, QuestionOption, StopReason};
+use ahx_host::{AgentEvent, CustomMessage, Message, Question, QuestionOption, StopReason};
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -207,7 +207,7 @@ fn paint(app: &mut App, width: u16, height: u16) {
 /// 收到模型或工具的下一段内容。
 fn arrive(random: &mut Random, app: &mut App, serial: usize) {
     let id = format!("call-{}", serial / 3);
-    let event = match random.below(10) {
+    let event = match random.below(11) {
         0 => AgentEvent::TextDelta(text(random, 6)),
         1 => AgentEvent::ThinkingDelta(text(random, 6)),
         2 => added(user(&text(random, 20))),
@@ -219,7 +219,10 @@ fn arrive(random: &mut Random, app: &mut App, serial: usize) {
             if let Message::ToolResult(result) = &mut message
                 && random.below(2) == 0
             {
-                result.details = Some(json!({ "diff": diff(random) }));
+                result.details = Some(match random.below(2) {
+                    0 => json!({ "diff": diff(random) }),
+                    _ => delegated(random),
+                });
             }
             AgentEvent::ToolCallFinished {
                 message,
@@ -239,6 +242,12 @@ fn arrive(random: &mut Random, app: &mut App, serial: usize) {
         8 => AgentEvent::EntryAppended {
             entry: test_support::entry("end", None, turn_end(random)),
         },
+        9 => added(Message::Custom(CustomMessage {
+            custom_type: random.pick(&["agent", "job"]).into(),
+            content: text(random, 30),
+            display: random.below(4) > 0,
+            details: (random.below(5) > 0).then(|| delegated(random)),
+        })),
         _ => {
             if app.dialog.is_none() {
                 let asked = questions(random);
@@ -248,6 +257,31 @@ fn arrive(random: &mut Random, app: &mut App, serial: usize) {
         }
     };
     app.apply_event(event);
+}
+
+/// 子代理的情况。
+fn delegated(random: &mut Random) -> serde_json::Value {
+    let states = [
+        "queued",
+        "running",
+        "background",
+        "finished",
+        "partial",
+        "failed",
+        "stopped",
+        "?",
+    ];
+    json!({
+        "agent": "3fa9c1d2",
+        "role": text(random, 1),
+        "label": text(random, 5),
+        "model": random.pick(&[None, Some("opus")]),
+        "state": random.pick(&states),
+        "tools": random.below(30),
+        "tokens": random.below(300_000),
+        "tookMs": random.below(200_000),
+        "doing": text(random, 5),
+    })
 }
 
 /// 改动的内容；有时不成样子。
@@ -306,6 +340,9 @@ fn call(random: &mut Random, call_id: String) -> AgentEvent {
         "grep",
         "todo",
         "ask_user_question",
+        "agent",
+        "agent_send",
+        "agent_stop",
         "other",
     ];
     AgentEvent::ToolCallStarted {
@@ -318,6 +355,10 @@ fn call(random: &mut Random, call_id: String) -> AgentEvent {
             "pattern": text(random, 2),
             "edits": [{"oldText": text(random, 4), "newText": text(random, 4)}],
             "action": "set",
+            "description": text(random, 5),
+            "prompt": text(random, 12),
+            "message": text(random, 9),
+            "agent": "3fa9c1d2",
             "questions": [{"header": text(random, 2), "question": text(random, 9)}, text(random, 2)],
         }),
     }

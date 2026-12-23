@@ -116,6 +116,7 @@ impl App {
     async fn escape(&mut self, kind: KeyEventKind) {
         let last = self.last_escape.take();
         if self.busy {
+            self.quiet = true;
             self.cancel_turn().await;
         } else if self.shell_running() {
             self.cancel_shell();

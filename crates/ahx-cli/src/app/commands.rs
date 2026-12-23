@@ -28,7 +28,7 @@ const fn command(
 }
 
 /// 顺序即空查询时的菜单顺序。
-pub(super) const COMMANDS: [Command; 14] = [
+pub(super) const COMMANDS: [Command; 15] = [
     command("model", "<provider/model>", "Select model", true),
     command("tree", "", "Navigate session tree (switch branches)", true),
     command("thinking", "<level>", "Set thinking level", false),
@@ -50,6 +50,7 @@ pub(super) const COMMANDS: [Command; 14] = [
         false,
     ),
     command("resume", "", "Resume another session", true),
+    command("stop", "", "Stop all running subagents", false),
     command("plugins", "", "查看已加载的插件", false),
     command("motion", "", "开关动画", false),
     command("quit", "", "Quit ahx", false),
@@ -128,6 +129,7 @@ impl App {
                 self.start_compaction(instructions).await;
             }
             "resume" => self.open_resume_picker(),
+            "stop" => self.stop_subagents(),
             "plugins" => {
                 let text = if self.plugins.is_empty() {
                     "没有加载插件".into()

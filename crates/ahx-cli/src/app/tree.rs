@@ -344,6 +344,7 @@ impl App {
             self.transcript.status("Already at this point");
             return Ok(());
         }
+        let running = self.running_subagents();
         let saved = self.log.branch(leaf, &self.plugin_tools().await)?;
         // 换不回当时的模型就用现在的。
         let _ = self.restore_model(saved.model).await;
@@ -357,7 +358,9 @@ impl App {
         if let Some(text) = text.filter(|_| self.editor.is_empty()) {
             self.editor.set_text(&text);
         }
-        self.transcript.status("Navigated to selected point");
+        let stopped = self.stopped_subagents(running);
+        self.transcript
+            .status(format!("Navigated to selected point{stopped}"));
         Ok(())
     }
 
@@ -369,9 +372,10 @@ impl App {
         let forked = store.fork_branch(&self.log, target.parent.as_deref())?;
         let saved = forked.branch(&self.plugin_tools().await)?;
         let _ = self.restore_model(saved.model).await;
-        self.enter_session(forked, saved.entries).await;
+        let stopped = self.enter_session(forked, saved.entries).await;
         self.editor.set_text(&text);
-        self.transcript.status("Forked to new session");
+        self.transcript
+            .status(format!("Forked to new session{stopped}"));
         Ok(())
     }
 }

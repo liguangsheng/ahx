@@ -1,0 +1,538 @@
+//! 登记处：并行、排队、说话、停下、报告送给谁。
+
+use ahx_core::{
+    Agent, AgentConfig, AssistantMessage, CancellationToken, CompletionRequest, ContentBlock,
+    CustomMessage, Message, Model, ModelError, StopReason, TextSink, Tool, ToolCall, ToolContext,
+    ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnResult, Usage, async_trait,
+};
+use ahx_crew::{Crew, Ending, Hired, Order, Recruiter, Report, Sent, Step, Stopper, Ticket, Tools};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::Semaphore;
+
+/// 按任务的内容表现不同的模型：
+/// `hold` 等到放行才回答，`tool` 先用一次工具、放行后再回答，`fail` 用过工具后出错，
+/// `panic` 崩溃，其余直接回答。之后又听到别的话时回答 `heard <话>`。
+struct Scripted {
+    task: String,
+    gate: Arc<Semaphore>,
+}
+
+#[async_trait]
+impl Model for Scripted {
+    fn name(&self) -> &str {
+        "scripted"
+    }
+
+    async fn complete(
+        &self,
+        request: CompletionRequest<'_>,
+        _: &mut TextSink<'_>,
+    ) -> Result<AssistantMessage, ModelError> {
+        let first = request.messages.len() == 1;
+        let text = |text: String| ContentBlock::Text {
+            text,
+            text_signature: None,
+        };
+        let mut users = request.messages.iter().filter_map(|message| match message {
+            Message::User(user) => Some(user.content.as_str()),
+            _ => None,
+        });
+        let last = users.next_back().unwrap_or_default();
+        let content = match self.task.as_str() {
+            task if last != task => vec![text(format!("heard {last}"))],
+            "hold" => {
+                self.gate.acquire().await.unwrap().forget();
+                vec![text("released".into())]
+            }
+            "tool" | "fail" if first => vec![
+                text("looking".into()),
+                ContentBlock::ToolCall(ToolCall {
+                    id: "c".into(),
+                    name: "look".into(),
+                    arguments: json!({"at": "src"}),
+                    thought_signature: None,
+                }),
+            ],
+            "tool" => {
+                self.gate.acquire().await.unwrap().forget();
+                vec![text("did tool".into())]
+            }
+            "fail" => return Err(ModelError::Response("bad request".into())),
+            "panic" => panic!("模型适配器崩溃"),
+            task => vec![text(format!("did {task}"))],
+        };
+        let calls = content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolCall(_)));
+        Ok(AssistantMessage {
+            api: None,
+            provider: Some("mock".into()),
+            model: Some("scripted".into()),
+            content,
+            usage: Usage {
+                output: 7,
+                ..Usage::default()
+            },
+            stop_reason: if calls {
+                StopReason::ToolUse
+            } else {
+                StopReason::Stop
+            },
+            error_message: None,
+        })
+    }
+}
+
+struct Look;
+
+#[async_trait]
+impl Tool for Look {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "look".into(),
+            description: "Look.".into(),
+            parameters: json!({"type":"object"}),
+        }
+    }
+
+    async fn execute(&self, _: Value, _: ToolContext) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput {
+            content: "seen".into(),
+            images: vec![],
+            details: None,
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+struct Office {
+    gate: Option<Arc<Semaphore>>,
+    /// 各次运行的结局。
+    closed: Arc<Mutex<Vec<String>>>,
+    /// 派出过的编号和任务。
+    known: Arc<Mutex<Vec<(String, Order)>>>,
+}
+
+impl Office {
+    fn known(&self, id: &str) -> Option<Order> {
+        let known = self.known.lock().unwrap();
+        let order = known.iter().find(|(known, _)| known == id);
+        order.map(|(_, order)| order.clone())
+    }
+}
+
+impl Recruiter for Office {
+    fn hire(&self, id: &str, order: &Order) -> Result<Hired, String> {
+        if order.role == "nobody" {
+            return Err("no such role".into());
+        }
+        self.known.lock().unwrap().push((id.into(), order.clone()));
+        let mut tools = ToolRegistry::new();
+        tools.register_tools(vec![Box::new(Look)]).unwrap();
+        let model = Scripted {
+            task: order.task.clone(),
+            gate: self.gate.clone().unwrap(),
+        };
+        Ok(Hired {
+            agent: Agent::new(model, tools, AgentConfig::default()),
+            model: None,
+            transcript: Some("/sessions/x.jsonl".into()),
+        })
+    }
+
+    fn closed(&self, _: &mut Agent, result: &TurnResult, _: &Ending, _: Duration) {
+        let reason = format!("{:?}", result.end_reason);
+        self.closed.lock().unwrap().push(reason);
+    }
+
+    fn recall(&self, id: &str) -> Result<Hired, String> {
+        let order = self.known(id).unwrap();
+        self.hire(id, &order)
+    }
+
+    fn past(&self, id: &str) -> Option<Report> {
+        let order = self.known(id)?;
+        Some(Report {
+            id: id.into(),
+            role: order.role,
+            label: order.label,
+            model: None,
+            ending: Ending::Completed,
+            text: String::new(),
+            tools: 0,
+            tokens: 0,
+            took: Duration::ZERO,
+            transcript: None,
+        })
+    }
+}
+
+/// 派活的一方，记下送到它那里的消息。
+struct Reader(Arc<Mutex<Vec<String>>>);
+
+#[async_trait]
+impl Model for Reader {
+    fn name(&self) -> &str {
+        "reader"
+    }
+
+    async fn complete(
+        &self,
+        request: CompletionRequest<'_>,
+        _: &mut TextSink<'_>,
+    ) -> Result<AssistantMessage, ModelError> {
+        let texts = request.messages.iter().map(|message| match message {
+            Message::User(user) => user.content.clone(),
+            other => format!("{other:?}"),
+        });
+        self.0.lock().unwrap().extend(texts);
+        Err(ModelError::Response("enough".into()))
+    }
+}
+
+struct Rig {
+    crew: Crew,
+    parent: Agent,
+    read: Arc<Mutex<Vec<String>>>,
+    gate: Arc<Semaphore>,
+    office: Office,
+}
+
+fn rig() -> Rig {
+    let gate = Arc::new(Semaphore::new(0));
+    let office = Office {
+        gate: Some(Arc::clone(&gate)),
+        ..Office::default()
+    };
+    let read = Arc::new(Mutex::new(Vec::new()));
+    let model = Reader(Arc::clone(&read));
+    let parent = Agent::new(model, ToolRegistry::new(), AgentConfig::default());
+    let crew = Crew::default();
+    crew.set_recruiter(Arc::new(office.clone()));
+    crew.report_to(parent.queue_handle());
+    Rig {
+        crew,
+        parent,
+        read,
+        gate,
+        office,
+    }
+}
+
+impl Rig {
+    fn start(&self, task: &str) -> Ticket {
+        self.crew.start(order(task)).unwrap()
+    }
+
+    fn running(&self) -> usize {
+        let list = self.crew.list();
+        list.iter()
+            .filter(|member| member.started.is_some())
+            .count()
+    }
+
+    async fn started(&self, count: usize) {
+        while self.running() < count {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    async fn settled(&self, left: usize) {
+        while self.crew.list().len() > left {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
+    /// 送到派活的一方的通知。
+    async fn delivered(&mut self) -> Vec<String> {
+        let cancellation = CancellationToken::new();
+        self.parent.run_queued(cancellation, |_| {}).await;
+        self.read.lock().unwrap().clone()
+    }
+}
+
+fn order(task: &str) -> Order {
+    Order {
+        label: format!("Do {task}"),
+        role: "general".into(),
+        instructions: String::new(),
+        tools: Tools::All,
+        model: None,
+        thinking: None,
+        task: task.into(),
+    }
+}
+
+fn notice(report: &Report) -> CustomMessage {
+    CustomMessage {
+        custom_type: "agent".into(),
+        content: format!("{}: {:?} {}", report.label, report.ending, report.text),
+        display: true,
+        details: None,
+    }
+}
+
+#[tokio::test]
+async fn reports_back_with_progress_on_the_way() {
+    let rig = rig();
+    let mut ticket = rig.start("tool");
+    let progress = loop {
+        match ticket.next().await {
+            Step::Progress(progress) if progress.doing.is_some() => break progress,
+            Step::Progress(_) => {}
+            Step::Done(report) => panic!("{report:?}"),
+        }
+    };
+    let doing = progress.doing.unwrap();
+    assert_eq!(
+        (&*doing.name, &doing.arguments),
+        ("look", &json!({"at": "src"}))
+    );
+    assert_eq!((progress.tools, progress.background), (1, false));
+
+    rig.gate.add_permits(1);
+    let report = ticket.report().await;
+    assert_eq!(report.ending, Ending::Completed);
+    assert_eq!((report.text.as_str(), report.tools), ("did tool", 1));
+    assert_eq!(report.label, "Do tool");
+    assert_eq!(
+        report.transcript.as_deref(),
+        Some("/sessions/x.jsonl".as_ref())
+    );
+
+    // 用量按回复分别记下，取走一次。
+    let replies = rig.crew.take_replies();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0].provider.as_deref(), Some("mock"));
+    assert_eq!(replies[0].usage.output, 7);
+    assert!(rig.crew.take_replies().is_empty());
+    assert!(rig.crew.list().is_empty());
+    assert_eq!(*rig.office.closed.lock().unwrap(), ["Completed"]);
+}
+
+#[tokio::test]
+async fn failures_keep_the_last_words_and_a_crash_still_reports() {
+    let rig = rig();
+    let report = rig.start("fail").report().await;
+    assert!(matches!(&report.ending, Ending::Failed(why) if why.contains("bad request")));
+    assert_eq!(report.text, "looking");
+
+    let report = rig.start("panic").report().await;
+    assert_eq!(report.ending, Ending::Failed("the subagent crashed".into()));
+    // 名额还回来了，别的照常。
+    assert_eq!(rig.start("on").report().await.ending, Ending::Completed);
+
+    let mut nobody = order("x");
+    nobody.role = "nobody".into();
+    assert_eq!(
+        rig.crew.start(nobody).err().as_deref(),
+        Some("no such role")
+    );
+    assert!(rig.crew.list().is_empty());
+}
+
+/// 最多八个同时跑，其余按派出的先后等着。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_eight_run_at_once_and_the_rest_wait_in_order() {
+    let rig = rig();
+    let tickets: Vec<_> = (0..11).map(|_| rig.start("hold")).collect();
+    let waiting = |rig: &Rig| {
+        let crew = rig.crew.list().into_iter();
+        let waiting = crew.filter(|member| member.started.is_none());
+        waiting.map(|member| member.id).collect::<Vec<_>>()
+    };
+    let ids: Vec<_> = tickets.iter().map(|t| t.id().to_owned()).collect();
+    rig.started(8).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert_eq!(waiting(&rig), ids[8..]);
+
+    // 空出一个，轮到最早派出的那个。
+    rig.gate.add_permits(1);
+    rig.settled(10).await;
+    rig.started(8).await;
+    assert_eq!(waiting(&rig), ids[9..]);
+
+    // 还在排队的也停得掉，不占名额。
+    assert!(rig.crew.stop(&ids[10], Stopper::User));
+    rig.settled(9).await;
+    assert_eq!(waiting(&rig), ids[9..10]);
+
+    rig.gate.add_permits(9);
+    let mut endings = Vec::new();
+    for ticket in tickets {
+        endings.push(ticket.report().await.ending.clone());
+    }
+    let done = |ending: &&Ending| **ending == Ending::Completed;
+    assert_eq!(endings.iter().filter(done).count(), 10);
+    assert_eq!(endings[10], Ending::Stopped(Stopper::User));
+}
+
+#[tokio::test]
+async fn background_reports_reach_the_parent_once() {
+    let mut rig = rig();
+    // 先交代、后结束，和先结束、后交代，都只送一次。
+    let early = rig.start("hold");
+    early.deliver(notice);
+    assert!(rig.crew.list()[0].background);
+    rig.gate.add_permits(1);
+    rig.settled(0).await;
+
+    let late = rig.start("late");
+    rig.settled(0).await;
+    late.deliver(notice);
+
+    // 没有交代就丢掉凭据的，报告没人要。
+    drop(rig.start("dropped"));
+    rig.settled(0).await;
+
+    assert_eq!(
+        rig.delivered().await,
+        ["Do hold: Completed released", "Do late: Completed did late"]
+    );
+}
+
+#[tokio::test]
+async fn claiming_and_stopping_hand_the_report_to_the_caller() {
+    let rig = rig();
+    let ticket = rig.start("hold");
+    let id = ticket.id().to_owned();
+    ticket.deliver(notice);
+
+    let claimed = rig.crew.claim(&id).unwrap();
+    assert!(rig.crew.stop(&id, Stopper::Parent));
+    // 先按下的算数。
+    rig.crew.stop(&id, Stopper::User);
+    let report = claimed.report().await;
+    assert_eq!(report.ending, Ending::Stopped(Stopper::Parent));
+    assert!(!rig.parent.queue_handle().has_notices());
+
+    assert!(!rig.crew.stop(&id, Stopper::User));
+    assert!(rig.crew.claim(&id).is_none());
+}
+
+#[tokio::test]
+async fn leaving_the_branch_stops_what_was_started_on_it() {
+    let rig = rig();
+    let (kept, gone) = (rig.start("hold"), rig.start("hold"));
+    rig.started(2).await;
+    let id = kept.id().to_owned();
+    kept.deliver(notice);
+    gone.deliver(notice);
+
+    // 结束了、报告还没送到的：收回，由派活的一方看历史补。
+    let ended = rig.start("quick");
+    let ended_id = ended.id().to_owned();
+    ended.deliver(notice);
+    rig.settled(2).await;
+    assert!(rig.parent.queue_handle().has_notices());
+
+    let ids = HashSet::from([id.clone(), ended_id]);
+    let running = rig.crew.keep(&ids, "agent");
+    assert_eq!(running, HashSet::from([id.clone()]));
+    assert!(!rig.parent.queue_handle().has_notices());
+    let stopping: Vec<_> = rig.crew.list().iter().map(|m| m.stopping).collect();
+    assert_eq!(stopping, [false, true]);
+    rig.settled(1).await;
+    assert_eq!(rig.crew.list()[0].id, id);
+
+    rig.crew.shutdown().await;
+    assert!(rig.crew.list().is_empty());
+    assert!(!rig.parent.queue_handle().has_notices());
+    assert_eq!(
+        *rig.office.closed.lock().unwrap(),
+        ["Completed", "Interrupted", "Interrupted"]
+    );
+}
+
+#[tokio::test]
+async fn waiting_can_be_cut_short_by_the_user() {
+    let rig = rig();
+    let mut speaking = std::pin::pin!(rig.crew.interrupted());
+    let waited = tokio::time::timeout(Duration::from_millis(10), &mut speaking);
+    assert!(waited.await.is_err());
+    rig.parent.queue_handle().steer("wait, look at this first");
+    speaking.await;
+}
+
+async fn heard_in(sent: Sent, ticket: Ticket) -> String {
+    let ticket = match sent {
+        Sent::Heard(_) => ticket,
+        Sent::Resumed(ticket) => ticket,
+    };
+    let report = ticket.report().await;
+    report.text.clone()
+}
+
+#[tokio::test]
+async fn a_running_one_hears_what_it_is_told() {
+    let rig = rig();
+    let ticket = rig.start("tool");
+    while ticket.progress().tools == 0 {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    let sent = rig.crew.send(ticket.id(), "look left").await.unwrap();
+    assert!(matches!(&sent, Sent::Heard(progress) if progress.label == "Do tool"));
+    rig.gate.add_permits(1);
+    assert_eq!(heard_in(sent, ticket).await, "heard look left");
+    // 只算一次运行。
+    assert_eq!(*rig.office.closed.lock().unwrap(), ["Completed"]);
+}
+
+#[tokio::test]
+async fn a_finished_one_continues_under_the_same_name() {
+    let rig = rig();
+    let ticket = rig.start("a");
+    let id = ticket.id().to_owned();
+    ticket.report().await;
+    let Ok(Sent::Resumed(again)) = rig.crew.send(&id, "and b?").await else {
+        panic!("应当接着跑");
+    };
+    assert_eq!(again.id(), id);
+    let report = again.report().await;
+    assert_eq!(
+        (report.label.as_str(), report.text.as_str()),
+        ("Do a", "heard and b?")
+    );
+
+    let error = rig.crew.send("nope", "hello").await.err().unwrap();
+    assert_eq!(error, "There is no subagent \"nope\" in this session.");
+}
+
+/// 刚让停下的，等它停好再接着用；同时说两句只会有一个在跑。
+#[tokio::test]
+async fn it_never_runs_twice_at_once() {
+    let rig = rig();
+    let ticket = rig.start("hold");
+    let id = ticket.id().to_owned();
+    rig.started(1).await;
+    rig.crew.stop(&id, Stopper::User);
+    let (one, two) = tokio::join!(rig.crew.send(&id, "one"), rig.crew.send(&id, "two"));
+    let sent = [one.unwrap(), two.unwrap()];
+    let resumed = sent.iter().filter(|sent| matches!(sent, Sent::Resumed(_)));
+    assert_eq!(resumed.count(), 1);
+    let stopped = ticket.report().await;
+    assert_eq!(stopped.ending, Ending::Stopped(Stopper::User));
+}
+
+/// 话送到时它可能刚好做完：不论早一点晚一点，都有一份报告回应它。
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn words_sent_at_the_last_moment_are_not_lost() {
+    let rig = rig();
+    let mut resumed = 0;
+    for round in 0..400 {
+        let ticket = rig.start("quick");
+        let id = ticket.id().to_owned();
+        for _ in 0..round % 40 {
+            tokio::task::yield_now().await;
+        }
+        let sent = rig.crew.send(&id, "wait").await.unwrap();
+        resumed += usize::from(matches!(sent, Sent::Resumed(_)));
+        assert_eq!(heard_in(sent, ticket).await, "heard wait", "round {round}");
+    }
+    assert!((1..400).contains(&resumed), "两种情况都要碰到：{resumed}");
+}

@@ -7,21 +7,31 @@ mod json_file;
 mod last_model;
 mod models;
 mod prompt;
+mod roles;
 mod session;
 mod skills;
+mod subagents;
 pub use session::{
-    LoadedSession, ReplyUsage, SavedBranch, SessionLog, SessionStore, SessionSummary,
+    CANCELLED, DONE, FAILED, LoadedSession, ReplyUsage, STOPPED, SavedBranch, SessionLog,
+    SessionStore, SessionSummary, local_timestamp, record_ending,
 };
 mod tools;
 mod trust;
 
+use ahx_agent::AgentPlugin;
 use ahx_core::{AgentConfig, ToolRegistry};
+use ahx_crew::Crew;
+use ahx_tools::FileTools;
 use anyhow::{Context, Result, bail};
 use config::{Overrides, Settings};
 use models::{Catalog, Tuning};
 use prompt::Sources;
 use serde_json::Value;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use subagents::Office;
 use tools::Choice;
 use trust::{Decision, TrustStore};
 
@@ -38,6 +48,7 @@ pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_
 pub use last_model::LastModel;
 pub use models::{ConnectedModel, Entry as ModelEntry, Switch as ModelSwitch};
 pub use prompt::PromptSource;
+pub use subagents::Subagents;
 pub use trust::TrustChoice;
 
 #[derive(Clone, Debug, Default)]
@@ -126,6 +137,7 @@ pub struct PreparedHost {
     pub questions: Questions,
     /// 启用的插件一直显示的内容。
     pub live_views: Vec<view::LiveView>,
+    pub subagents: Subagents,
     pub workspace: PathBuf,
     pub catalog: ModelCatalog,
     pub current_model: Option<usize>,
@@ -136,7 +148,10 @@ pub struct PreparedHost {
     pub thinking_warning: Option<String>,
     /// 载入的技能名。
     pub skills: Vec<String>,
-    pub skill_warnings: Vec<String>,
+    /// 从角色文件载入的角色。
+    pub roles: Vec<String>,
+    /// 技能和角色文件里的问题。
+    pub file_warnings: Vec<String>,
     pub no_motion: bool,
     /// 上下文快满时会自动压缩。
     pub auto_compact: bool,
@@ -159,7 +174,7 @@ pub struct PreparedHost {
     pub replies: Vec<ReplyUsage>,
 }
 
-pub type ModelCatalog = Catalog;
+pub type ModelCatalog = Arc<Catalog>;
 
 /// 解析设置、信任提示词、注册工具与插件并建立 Agent；仅在需要交互信任决定时调用 decider。
 pub async fn prepare(
@@ -318,7 +333,7 @@ pub async fn prepare(
         temperature: options.temperature,
         thinking_level: options.thinking_level.unwrap_or(config.thinking_level),
     };
-    let catalog = Catalog::new(settings, tuning);
+    let catalog = Arc::new(Catalog::new(settings, tuning));
     let mut current_model = match &remembered {
         Some(last) => catalog.entries().iter().position(|entry| last.is(entry)),
         None => catalog.position(&config.provider, &config.model),
@@ -339,17 +354,13 @@ pub async fn prepare(
         exclude: &excluded_tools,
         no_tools: options.no_tools,
     };
-    let Toolset {
-        registry,
-        workspace,
-        questions,
-        live_views,
-    } = toolset(&config, &choice, options.interactive)?;
+    let mut toolset = toolset(&config, &choice, options.interactive)?;
+    let workspace = toolset.files.root().to_path_buf();
     let shell = shell(&config);
 
     let saved_branch = loaded_session
         .as_ref()
-        .map(|loaded| loaded.branch(&registry.plugin_tools()))
+        .map(|loaded| loaded.branch(&toolset.plugin_tools()))
         .transpose()?;
     let model = if let Some(saved) = &saved_branch {
         let saved_position = (options.model.is_none() && options.provider.is_none())
@@ -402,9 +413,16 @@ pub async fn prepare(
         &options.skills,
         options.no_skills,
     );
+    let project = (!sources.project_is_global()).then_some(project.as_path());
+    let role_sources = toolset
+        .delegates()
+        .then(|| roles::Sources::new(&home, project));
     let store = TrustStore::new(&home);
     let mut project_files = sources.project_files();
     project_files.extend(skill_sources.project_files());
+    let role_files = role_sources.iter().flat_map(roles::Sources::project_files);
+    let role_files: Vec<_> = role_files.collect();
+    project_files.extend(role_files.iter().cloned());
     let trusted = if project_files.is_empty() {
         false
     } else {
@@ -438,7 +456,33 @@ pub async fn prepare(
     let prompt = sources.assemble(trusted)?;
     let mut skipped_prompt_files = prompt.skipped.clone();
     skipped_prompt_files.extend(skill_sources.skipped(trusted));
+    skipped_prompt_files.extend(role_files.into_iter().filter(|_| !trusted));
     let loaded_skills = skill_sources.load(trusted);
+    let mut file_warnings = loaded_skills.warnings;
+
+    let subagent_tools = toolset.for_subagents();
+    let offer = roles::Offer {
+        tools: &subagent_tools,
+        catalog: &catalog,
+    };
+    let loaded_roles = role_sources.map(|sources| sources.load(trusted, &offer));
+    let loaded_roles = loaded_roles.unwrap_or_default();
+    file_warnings.extend(loaded_roles.warnings);
+    let roles = loaded_roles.roles.iter().map(|role| role.name.clone());
+    let roles = roles.collect();
+    toolset.complete(ahx_agent::Options {
+        background: options.interactive,
+        roles: loaded_roles.roles,
+        models: catalog.choices(),
+    })?;
+    let Toolset {
+        registry,
+        files,
+        questions,
+        live_views,
+        crew,
+        ..
+    } = toolset;
     let prompt_template = prompt::render(&prompt, &registry, &workspace, &loaded_skills.skills);
     let system_prompt = prompt_template.render(Some(&model));
     let requested_thinking_level = runtime_thinking;
@@ -449,7 +493,7 @@ pub async fn prepare(
         max_tool_rounds: runtime_max_tool_rounds,
         temperature: runtime_temperature,
         thinking_level: runtime_thinking,
-        retry: config.retry,
+        retry: config.retry.clone(),
         compaction: config.compaction,
     };
     let mut resumed_name = None;
@@ -489,6 +533,25 @@ pub async fn prepare(
         }
     };
     agent.set_system_prompt_renderer(move |model| prompt_template.render(Some(model)));
+
+    if options.interactive {
+        crew.report_to(agent.queue_handle());
+    }
+    let config = Arc::new(config);
+    let subagents = Subagents::new(
+        crew,
+        Office {
+            config: Arc::clone(&config),
+            catalog: Arc::clone(&catalog),
+            prompt: prompt.clone(),
+            workspace: workspace.clone(),
+            files,
+            shell: shell.clone(),
+            tools: subagent_tools,
+            log: Mutex::new(session_log.clone()),
+            unsaved: Mutex::default(),
+        },
+    );
     if let Some(name) = &options.session_name {
         resumed_name = agent.record_session_name(Some(name.clone()));
     }
@@ -505,6 +568,7 @@ pub async fn prepare(
         agent,
         questions,
         live_views,
+        subagents,
         workspace,
         catalog,
         current_model,
@@ -516,10 +580,11 @@ pub async fn prepare(
             .iter()
             .map(|skill| skill.name.clone())
             .collect(),
-        skill_warnings: loaded_skills.warnings,
+        roles,
+        file_warnings,
         no_motion: config.no_motion,
         auto_compact: config.compaction.enabled,
-        interface: config.interface,
+        interface: config.interface.clone(),
         themes_dir: home.join("themes"),
         prompt_sources: prompt.sources,
         skipped_prompt_files,
@@ -541,21 +606,25 @@ pub fn tool_view(name: &str) -> Option<view::ToolView> {
     match name {
         ahx_todo::TOOL_NAME => Some(ahx_todo::record),
         ahx_ask::TOOL_NAME => Some(ahx_ask::record),
-        _ => None,
+        name => ahx_agent::tool_view(name),
     }
 }
 
 /// 选好的工具，以及插件和界面之间的连线。
 struct Toolset {
     registry: ToolRegistry,
-    workspace: PathBuf,
+    /// 要启用的，按给模型看的顺序。
+    selected: Vec<String>,
+    files: FileTools,
     questions: Questions,
     live_views: Vec<view::LiveView>,
+    crew: Crew,
 }
 
+/// 登记并选好工具。派活的插件还没登记：有哪些角色要等决定信不信任项目之后才知道，
+/// 之后由 [`Toolset::complete`] 补上。
 fn toolset(config: &config::Config, choice: &Choice<'_>, interactive: bool) -> Result<Toolset> {
-    let files = ahx_tools::FileTools::new(&config.workspace)?;
-    let workspace = files.root().to_path_buf();
+    let files = FileTools::new(&config.workspace)?;
     let questions = Questions::default();
     let todo = ahx_todo::TodoPlugin::default();
     let mut registry = ToolRegistry::new();
@@ -563,23 +632,70 @@ fn toolset(config: &config::Config, choice: &Choice<'_>, interactive: bool) -> R
     registry.register_tools(shell(config).tools())?;
     registry.register_plugin(todo.clone())?;
     registry.register_plugin(ahx_ask::AskPlugin::new(questions.clone()))?;
-    let mut selected = tools::select(registry.names(), &tools::DEFAULT_TOOLS, choice)?;
+
+    let mut names = registry.names().to_vec();
+    names.extend(ahx_agent::TOOLS.map(String::from));
+    let mut selected = tools::select(&names, &tools::DEFAULT_TOOLS, choice)?;
     if !interactive {
         // 没有界面就没有人回答。工具照常登记，设置里写了它不会被当成未知工具。
         selected.retain(|name| name != ahx_ask::TOOL_NAME);
     }
-    registry.retain_ordered(&selected);
+    // 派活插件的另外几个工具只在派过之后有用，选了 `agent` 就带上，单独写了不算。
+    selected.retain(|name| !ahx_agent::TOOLS[1..].contains(&name.as_str()));
+    if selected.iter().any(|name| name == ahx_agent::TOOL_NAME) {
+        let companions = ahx_agent::companions(interactive).iter();
+        let companions = companions.filter(|name| !choice.excludes(name));
+        selected.extend(companions.map(|name| (*name).to_owned()));
+    }
 
     let mut live_views: Vec<view::LiveView> = Vec::new();
-    if registry.get(ahx_todo::TOOL_NAME).is_some() {
+    if selected.iter().any(|name| name == ahx_todo::TOOL_NAME) {
         live_views.push(Arc::new(move || todo.view()));
     }
     Ok(Toolset {
         registry,
-        workspace,
+        selected,
+        files,
         questions,
         live_views,
+        crew: Crew::default(),
     })
+}
+
+impl Toolset {
+    /// 能派子代理。
+    fn delegates(&self) -> bool {
+        let mut selected = self.selected.iter();
+        selected.any(|name| name == ahx_agent::TOOL_NAME)
+    }
+
+    /// 属于插件的工具，见 [`ToolRegistry::plugin_tools`]。
+    fn plugin_tools(&self) -> Vec<String> {
+        let mut tools = self.registry.plugin_tools();
+        tools.extend(ahx_agent::TOOLS.map(String::from));
+        tools
+    }
+
+    /// 选中的工具里，子代理也能用的：它不再往下派，不能问用户，也没有自己的计划面板。
+    fn for_subagents(&self) -> Vec<String> {
+        let own = [ahx_ask::TOOL_NAME, ahx_todo::TOOL_NAME];
+        let own = |name: &&String| {
+            own.contains(&name.as_str()) || ahx_agent::TOOLS.contains(&name.as_str())
+        };
+        let names = self.selected.iter().filter(|name| !own(name));
+        names.cloned().collect()
+    }
+
+    /// 登记派活的插件，只留下选中的工具。
+    fn complete(&mut self, options: ahx_agent::Options) -> Result<()> {
+        let agent = AgentPlugin::new(self.crew.clone(), options);
+        self.registry.register_plugin(agent.clone())?;
+        self.registry.retain_ordered(&self.selected);
+        if self.delegates() {
+            self.live_views.push(Arc::new(move || agent.view()));
+        }
+        Ok(())
+    }
 }
 
 fn shell(config: &config::Config) -> Shell {

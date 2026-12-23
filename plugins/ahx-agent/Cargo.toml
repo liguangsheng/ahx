@@ -1,0 +1,13 @@
+[package]
+name = "ahx-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ahx-core.workspace = true
+ahx-crew.workspace = true
+ahx-view.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

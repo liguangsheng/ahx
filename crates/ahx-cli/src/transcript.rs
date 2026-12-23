@@ -17,7 +17,7 @@ pub(crate) use header::Header;
 pub(crate) use item::{Fact, Item, NoticeKind, Thought, grouped};
 pub(crate) use shell::{ShellRun, ShellStatus};
 pub(crate) use tool::{ToolCall, ToolOutput, ToolStatus};
-pub(crate) use turn::{ABORTED, CANCELLED, DONE, FAILED, TurnSummary};
+pub(crate) use turn::{ABORTED, TurnSummary};
 
 use crate::{
     text::{Markdown, width},

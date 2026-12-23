@@ -394,6 +394,7 @@ impl Painter<'_> {
         Title {
             name: parts.next().into_iter().collect(),
             target: Target::Text(parts.collect()),
+            result: record.result.as_ref().map(|part| self.part(part)),
             ..Title::default()
         }
     }

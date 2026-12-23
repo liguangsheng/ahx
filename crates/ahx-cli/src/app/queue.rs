@@ -34,10 +34,15 @@ impl App {
         count
     }
 
+    /// 空闲时为排队的消息，或者后台送来的结果起一轮。
     pub(crate) fn start_queued_turn(&mut self) -> bool {
-        if self.busy || self.turn_task.is_some() || !self.agent_queue.has_items() {
+        // 选着会话或分支时先不动：对话马上可能换掉。
+        let notices = self.agent_queue.has_notices() && !self.quiet && self.dialog.is_none();
+        let waiting = self.agent_queue.has_items() || notices;
+        if self.busy || self.turn_task.is_some() || !waiting {
             return false;
         }
+        self.quiet = false;
         let cancellation = self.begin_work();
         let agent = Arc::clone(&self.agent);
         let events = self.event_tx.clone();
@@ -52,13 +57,7 @@ impl App {
                 })
                 .await
             {
-                let entry = agent.record_turn_status(
-                    events::turn_outcome_label(&result.end_reason).into(),
-                    events::local_timestamp(),
-                    timer.millis(),
-                    result.usage.total_tokens,
-                    result.rounds,
-                );
+                let entry = ahx_host::record_ending(&mut agent, &result, timer.elapsed());
                 let _ = events.send(AgentEvent::EntryAppended { entry });
             }
         }));
