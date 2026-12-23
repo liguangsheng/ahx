@@ -26,6 +26,7 @@ use crate::{
 use item::{Drawn, Key};
 use ratatui::text::Line;
 use std::{
+    cmp::Ordering,
     ops::Range,
     path::{Path, PathBuf},
     time::Instant,
@@ -205,6 +206,20 @@ pub(crate) enum Light {
     Finished(Range<usize>),
 }
 
+/// 视口停在哪里；位置是最上面的一行。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum View {
+    /// 贴着末尾，跟着新内容走。
+    #[default]
+    End,
+    /// 停在中间，末尾还在下面。
+    At(Position),
+    /// 刚点过一处，画面不能动；展开或收起了多少行，下次排版才知道。
+    Clicked(Position),
+    /// 点过之后剩下的不满一屏，末尾先空着，标题才停在原处；新内容写满后再贴着末尾走。
+    Loose(Position),
+}
+
 /// 还没画到屏幕上的滚动请求；下次排版时才知道每项多高，到时再落实。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Scroll {
@@ -227,8 +242,7 @@ pub(crate) struct Transcript {
     /// 全局的展开开关和隐藏思考的开关，取自上次排版。
     expanded: bool,
     hide_thinking: bool,
-    /// 视口顶端固定在哪一行；None 表示跟着末尾走。
-    anchor: Option<Position>,
+    view: View,
     scroll: Scroll,
     /// 上次排版的结果。
     top: Position,
@@ -437,7 +451,7 @@ impl Transcript {
             Target::Title(index) => self.toggle(index, expanded, hide_thinking),
             Target::More(index) => self.entries[index].fold = Fold::Open,
         }
-        self.anchor = Some(self.top);
+        self.view = View::Clicked(self.top);
     }
 
     /// 单独展开或收起一项；变回平时的样子就算没有点过。
@@ -579,42 +593,61 @@ impl Transcript {
         self.scroll = Scroll::Start;
     }
 
+    /// 贴到末尾，空着的地方也不留。
     pub(crate) fn scroll_to_end(&mut self) {
         self.scroll = Scroll::End;
     }
 
-    /// 视口是否停在末尾，跟着新内容走。
-    pub(crate) fn following(&self) -> bool {
-        self.anchor.is_none()
+    /// 要看到最新的内容，例如发了消息；末尾已经看得到时画面不动。
+    pub(crate) fn follow(&mut self) {
+        self.scroll = if self.following() {
+            Scroll::Stay
+        } else {
+            Scroll::End
+        };
     }
 
-    /// 落实滚动并排好视口里的行，从上到下返回它们的位置；内容不满一屏时少于 `height`。
+    /// 看得到末尾，跟着新内容走。
+    pub(crate) fn following(&self) -> bool {
+        matches!(self.view, View::End | View::Loose(_))
+    }
+
+    /// 落实滚动并排好视口里的行，从上到下返回它们的位置；内容不满一屏或者末尾空着时少于 `height`。
     pub(crate) fn lay_out(&mut self, env: &Env<'_>, height: usize) -> Vec<Position> {
         self.height = height;
         self.expanded = env.open();
         self.hide_thinking = env.hide_thinking;
-        let start = match self.anchor {
-            Some(anchor) => self.clamp(anchor, env),
-            None => self.top_of_end(env, height),
+        let end = self.top_of_end(env, height);
+        // 现在停在哪一行，以及最多能往下滚到哪一行。
+        let (from, last) = match self.view {
+            View::End => (end, end),
+            View::At(top) => (self.clamp(top, env), end),
+            View::Clicked(top) => {
+                let top = self.clamp(top, env);
+                (top, top.max(end))
+            }
+            View::Loose(top) => {
+                let top = self.clamp(top, env).max(end);
+                (top, top)
+            }
         };
-        let scroll = std::mem::take(&mut self.scroll);
         // 翻一页留两行重叠，方便接着读。
         let page = height.saturating_sub(2).max(1).cast_signed();
-        let start = match scroll {
-            Scroll::Stay => start,
-            Scroll::By(rows) => self.moved(start, rows, env),
-            Scroll::Page(pages) => self.moved(start, pages * page, env),
-            Scroll::Prompt(step) => self.prompt_near(start, step),
+        let start = match std::mem::take(&mut self.scroll) {
+            Scroll::Stay => from,
+            Scroll::By(rows) => self.moved(from, rows, env),
+            Scroll::Page(pages) => self.moved(from, pages * page, env),
+            Scroll::Prompt(step) => self.prompt_near(from, step),
             Scroll::Row(row) => self.position_of(row, env.width),
             Scroll::Start => Position::default(),
-            Scroll::End => self.top_of_end(env, height),
+            Scroll::End => end,
         };
-
-        // 往下不足一屏时贴住末尾；停在末尾就继续跟着走。
-        let end = self.top_of_end(env, height);
-        let start = self.skip_hidden(start, env).min(end);
-        let was_following = self.anchor.is_none() && scroll == Scroll::Stay;
-        self.anchor = (start < end && !was_following).then_some(start);
+        let start = self.skip_hidden(start, env).min(last);
+        self.view = match start.cmp(&end) {
+            Ordering::Less => View::At(start),
+            Ordering::Equal => View::End,
+            Ordering::Greater => View::Loose(start),
+        };
         self.top = start;
         self.rows_from(start, height, env)
     }
@@ -649,7 +682,7 @@ impl Transcript {
         let (hidden, above) = self.overflow(width)?;
         let height = self.height;
         let size = rounded(height * height, hidden + height).clamp(height.min(2), height);
-        let top = rounded(above.min(hidden) * (height - size), hidden);
+        let top = rounded(above * (height - size), hidden);
         Some(top..top + size)
     }
 
@@ -665,9 +698,10 @@ impl Transcript {
     /// 视口外共有多少行，其中多少行在上方；没排过的项按字数估计。
     fn overflow(&self, width: usize) -> Option<(usize, usize)> {
         let sizes = (0..self.entries.len()).map(|index| self.size(index, width));
-        let above: usize = sizes.clone().take(self.top.entry).sum();
-        let hidden = sizes.sum::<usize>().checked_sub(self.height)?;
-        (hidden > 0).then_some((hidden, above + self.top.row))
+        let above = sizes.clone().take(self.top.entry).sum::<usize>() + self.top.row;
+        // 末尾空着时，空着的也算在内，视口就在最下面。
+        let hidden = sizes.sum::<usize>().saturating_sub(self.height).max(above);
+        (hidden > 0).then_some((hidden, above))
     }
 
     fn position_of(&self, mut row: usize, width: usize) -> Position {

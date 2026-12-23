@@ -5,7 +5,7 @@ use super::draw;
 use crate::{
     app::{App, AskDialog, Dialog},
     test_support::{self, assistant, reply, thought, tool_result, user},
-    transcript::Item,
+    transcript::{Item, Target},
 };
 use ahx_host::{AgentEvent, Message, Question, QuestionOption, StopReason};
 use crossterm::event::{
@@ -149,13 +149,25 @@ fn mouse(random: &mut Random, width: u16, height: u16) -> Event {
     })
 }
 
-/// 在同一处按下再松开，展开或收起点到的那一项；点之前没有亮着的，点了行数不能变。
+/// 在同一处按下再松开，展开或收起点到的那一项，画面停在原处；点之前没有亮着的，点了行数不能变。
 async fn click(random: &mut Random, app: &mut App, width: u16, height: u16) {
-    let (column, row) = (random.below(width.into()), random.below(height.into()));
     // 上次画完之后可能按过 Esc。
     paint(app, width, height);
+    // 随便点很难点中标题，一半的时候直接挑一处能点的。
+    let places = app.visible.iter().enumerate().filter_map(|(row, at)| {
+        let (_, mut columns) = app.transcript.target(*at)?;
+        Some((columns.next()?, row))
+    });
+    let places: Vec<(usize, usize)> = places.collect();
+    let (column, row) = if places.is_empty() || random.below(2) == 0 {
+        (random.below(width.into()), random.below(height.into()))
+    } else {
+        let (column, row) = random.pick(&places);
+        let chat = app.regions.chat;
+        (column + usize::from(chat.x), row + usize::from(chat.y))
+    };
     let before = app.visible.clone();
-    let mut lit = false;
+    let mut lit = None;
     for kind in [
         MouseEventKind::Moved,
         MouseEventKind::Down(MouseButton::Left),
@@ -168,14 +180,22 @@ async fn click(random: &mut Random, app: &mut App, width: u16, height: u16) {
             modifiers: KeyModifiers::NONE,
         }))
         .await;
-        lit |= kind == MouseEventKind::Moved && app.hovered().is_some();
+        if kind == MouseEventKind::Moved {
+            lit = app.hovered();
+        }
     }
     let point = (column as u16, row as u16).into();
     let regions = &app.regions;
     let elsewhere = [regions.jump, regions.scrollbar, regions.menu];
-    if !lit && regions.chat.contains(point) && !elsewhere.iter().any(|area| area.contains(point)) {
-        paint(app, width, height);
-        assert_eq!(app.visible, before, "没亮的地方点了有反应：{point}");
+    if !regions.chat.contains(point) || elsewhere.iter().any(|area| area.contains(point)) {
+        return;
+    }
+    paint(app, width, height);
+    match lit {
+        None => assert_eq!(app.visible, before, "没亮的地方点了有反应：{point}"),
+        // 最上面一行就在点的那一项里时，它自己可能变短。
+        Some(Target::Title(entry) | Target::More(entry)) if before[0].entry == entry => {}
+        Some(target) => assert_eq!(app.visible[0], before[0], "点了 {target:?} 之后画面动了"),
     }
 }
 

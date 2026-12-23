@@ -618,6 +618,116 @@ fn unfolding_keeps_the_clicked_line_in_place() {
     assert!(talk.0.following(), "收起后又回到末尾");
 }
 
+/// 末尾有一处很长的改动，一屏放不下；视口 12 行，标题在第 2 行。
+fn long_change_at_the_end(env: &Env<'_>) -> (Talk, usize) {
+    let talk = (0..10).fold(Talk::default(), |talk, index| {
+        talk.user(&format!("更早 {index}")).says(&["好。"]).done()
+    });
+    let diff: Vec<String> = (1..=30).map(|n| format!("+{n:>2} 新的")).collect();
+    let mut talk = talk.user("改").edits("a.rs", &diff.join("\n"));
+    talk = talk.says(&["改好了。"]).done();
+    let edit = find(&mut talk, "Edit a.rs");
+    drawn(&mut talk.0, env, 12);
+    talk.0.scroll_by(-25);
+    assert_eq!(drawn(&mut talk.0, env, 12)[2], " │ Edit a.rs  +30");
+    (talk, edit)
+}
+
+/// 收起后下面不满一屏时先空着，标题停在原处；再点一下和原来一样。
+#[test]
+fn folding_near_the_end_keeps_the_title_in_place() {
+    let theme = Theme::markers();
+    let env = env(&theme, 80);
+    let (mut talk, edit) = long_change_at_the_end(&env);
+    let open = drawn(&mut talk.0, &env, 12);
+    talk.click(edit);
+    let folded = drawn(&mut talk.0, &env, 12);
+    let end = " ● Completed in 2m 13s · 1 file +30 · 18:10:38 · 42k tokens · 4 rounds";
+    assert_eq!(folded[..3], open[..3]);
+    assert_eq!(folded[3..], ["", "   改好了。", "", end]);
+    assert!(talk.0.following(), "末尾看得到");
+    assert_eq!(drawn(&mut talk.0, &env, 12), folded, "重画时也不动");
+    talk.click(edit);
+    assert_eq!(drawn(&mut talk.0, &env, 12), open);
+
+    // 停在末尾时点也一样：展开后标题还在，收起后也是。
+    let mut talk = Talk::default().user("做事");
+    talk = (0..30).fold(talk, |talk, index| talk.runs(&format!("step {index}")));
+    talk = talk.says(&["好了。"]).done();
+    let closed = drawn(&mut talk.0, &env, 6);
+    let line = find(&mut talk, "Ran 30 commands");
+    drawn(&mut talk.0, &env, 6);
+    talk.click(line);
+    let open = drawn(&mut talk.0, &env, 6);
+    talk.click(line);
+    assert_eq!(drawn(&mut talk.0, &env, 6), closed);
+    talk.click(line);
+    assert_eq!(drawn(&mut talk.0, &env, 6), open);
+}
+
+/// 末尾空着时，新内容先写在空着的地方，画面不动；写满了再跟着末尾走。
+#[test]
+fn new_content_fills_the_blank_left_by_folding() {
+    let theme = Theme::markers();
+    let env = env(&theme, 80);
+    let (mut talk, edit) = long_change_at_the_end(&env);
+    talk.click(edit);
+    let folded = drawn(&mut talk.0, &env, 12);
+    // 发消息时末尾已经看得到，不用滚。
+    talk = talk.user("再来");
+    talk.0.follow();
+    let rows = drawn(&mut talk.0, &env, 12);
+    assert_eq!(rows[..folded.len()], folded);
+    assert_eq!(rows[folded.len()..], ["", "▌  再来"]);
+    talk = talk.says(&["一。"]);
+    let rows = drawn(&mut talk.0, &env, 12);
+    assert_eq!((rows.len(), rows[10].as_str()), (11, "   一。"));
+    talk = talk.says(&["二。"]).says(&["三。"]);
+    let rows = drawn(&mut talk.0, &env, 12);
+    assert_eq!((rows.len(), rows[11].as_str()), (12, "   三。"));
+    assert!(talk.0.following());
+}
+
+/// 末尾空着时往上滚，空着的跟着变少；往下滚不会再空出来，`Ctrl-End` 贴回末尾。
+#[test]
+fn scrolling_takes_up_the_blank_left_by_folding() {
+    let theme = Theme::markers();
+    let env = env(&theme, 80);
+    let (mut talk, edit) = long_change_at_the_end(&env);
+    let settled = {
+        let mut other = long_change_at_the_end(&env).0;
+        other.0.scroll_to_end();
+        other.click(edit);
+        other.0.scroll_to_end();
+        drawn(&mut other.0, &env, 12)
+    };
+    talk.click(edit);
+    let folded = drawn(&mut talk.0, &env, 12);
+    let mut scrolled = |rows: isize| {
+        talk.0.scroll_by(rows);
+        drawn(&mut talk.0, &env, 12)
+    };
+    assert_eq!(scrolled(5), folded, "已经到底");
+    let up = scrolled(-2);
+    assert_eq!((up.len(), &up[2..]), (folded.len() + 2, &folded[..]));
+    assert_eq!(scrolled(2), up);
+    assert_eq!(scrolled(-3), settled);
+    assert_eq!(scrolled(1), settled);
+    scrolled(-1);
+    assert!(!talk.0.following());
+
+    let (mut talk, edit) = long_change_at_the_end(&env);
+    talk.click(edit);
+    drawn(&mut talk.0, &env, 12);
+    // 滑块在最下面，拖上去也对得上。
+    let thumb = talk.0.thumb(80).unwrap();
+    assert_eq!(thumb.end, 12);
+    talk.0.drag_thumb(0, 80);
+    assert_eq!(drawn(&mut talk.0, &env, 12)[1], "▌  更早 0");
+    talk.0.scroll_to_end();
+    assert_eq!(drawn(&mut talk.0, &env, 12), settled);
+}
+
 /// 步骤、改动和并成的一行连成一串，说的话前后空一行；改动也和前后隔开，但竖线不断。
 #[test]
 fn steps_are_joined_and_replies_get_air() {

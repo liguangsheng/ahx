@@ -12,7 +12,7 @@ impl App {
         self.editor.remember(&prompt);
         self.completion = None;
         self.queued_messages = self.agent_queue.follow_up(prompt);
-        self.transcript.scroll_to_end();
+        self.transcript.follow();
     }
 
     /// 把排队的消息放回输入框，返回条数。

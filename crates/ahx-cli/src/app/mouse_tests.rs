@@ -277,6 +277,37 @@ async fn a_long_new_file_can_be_folded_or_read_in_full() {
     assert_eq!(draw(&mut app).find(more), screen.find(more));
 }
 
+/// 收起末尾一处很长的改动，标题停在指针下面，原地再点一下就恢复；发消息也不让画面跳走。
+#[tokio::test]
+async fn a_long_change_at_the_end_folds_in_place() {
+    let content: String = (1..=60).map(|line| format!("line {line}\n")).collect();
+    let new_file = done("write", json!({"path": "a", "content": content}), "ok");
+    let mut app = app_with([long_reply(30), new_file, Item::Reply("写好了".into())]);
+    let more = draw(&mut app).find("… 50 more lines");
+    click(&mut app, more).await;
+    let open = draw(&mut app);
+    let title = open.find("Write a");
+    click(&mut app, title).await;
+    let folded = draw(&mut app);
+    assert_eq!(folded.find("Write a"), title);
+    assert!(folded.contains("写好了") && !folded.contains("Jump to latest"));
+    assert_eq!(
+        folded.rows()[..usize::from(title.1)],
+        open.rows()[..usize::from(title.1)]
+    );
+
+    let answer = folded.find("写好了");
+    test_support::submit(&mut app, "/motion").await;
+    let screen = draw(&mut app);
+    assert_eq!(
+        (screen.find("Write a"), screen.find("写好了")),
+        (title, answer)
+    );
+    app.last_click = None;
+    click(&mut app, title).await;
+    assert_eq!(draw(&mut app).find("Write a"), title);
+}
+
 /// 点开并成的一行，再点开其中一步，复制出来的只有内容。
 #[tokio::test]
 async fn copying_leaves_out_the_marks_and_the_indentation() {
