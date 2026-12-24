@@ -3,8 +3,8 @@ mod reply;
 mod request;
 
 use ahx_core::{
-    AssistantMessage, CompletionRequest, Message, Model, ModelError, TextSink, ThinkingSettings,
-    async_trait,
+    AssistantMessage, CompletionRequest, ContentBlock, Message, Model, ModelError, TextSink,
+    ThinkingSettings, async_trait,
 };
 use ahx_search::{Domains, Found, Search};
 use ahx_sse::{EventStreamError, Stray};
@@ -13,7 +13,7 @@ use replay::Refused;
 use reply::Reply;
 use reqwest::header::{self, HeaderName, HeaderValue};
 use reqwest::{Client, Url, redirect};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{
     CONNECT_TIMEOUT, OpenAiConfig, content_type, error_code, provider_error, quota_error,
@@ -269,8 +269,16 @@ impl Search for OpenAiResponses {
     ) -> Result<Found, ModelError> {
         let mut body = self.body(&request)?;
         body["tools"] = request::web_search(domains);
+        // 不写的话只有引用过的一两页，看过的都不说。
+        body["include"] = json!(["web_search_call.action.sources"]);
         let session_id = request.session_id.as_deref();
-        self.send(&body, session_id, on_delta).await
+        let mut found = self.send(&body, session_id, on_delta).await?;
+        for block in &mut found.reply.content {
+            if let ContentBlock::Text { text, .. } = block {
+                *text = reply::untracked(text);
+            }
+        }
+        Ok(found)
     }
 }
 

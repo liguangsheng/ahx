@@ -29,6 +29,8 @@ pub(super) struct Reply {
     slots: HashMap<usize, Slot>,
     reasoning_by_id: HashMap<String, usize>,
     hits: Hits,
+    /// 搜索时看过的网页，只有网址。
+    consulted: Vec<String>,
     finished: bool,
 }
 
@@ -47,6 +49,7 @@ impl Reply {
             slots: HashMap::new(),
             reasoning_by_id: HashMap::new(),
             hits: Hits::default(),
+            consulted: Vec::new(),
             finished: false,
         }
     }
@@ -225,9 +228,14 @@ impl Reply {
                 "OpenAI Responses stream completed with an unfinished tool call: {name} ({id})"
             )));
         }
+        // 引用过的有标题，也更切题，排在前面。
+        let mut hits = self.hits;
+        for url in &self.consulted {
+            hits.add(None, url);
+        }
         Ok(Found {
             reply: self.message,
-            hits: self.hits.into_vec(),
+            hits: hits.into_vec(),
         })
     }
 
@@ -291,6 +299,12 @@ impl Reply {
     }
 
     fn finish_item(&mut self, index: usize, item: Item, raw_item: &str) -> Result<(), ModelError> {
+        if item.kind == "web_search_call" {
+            let sources = item.action["sources"].as_array().into_iter().flatten();
+            let urls = sources.filter_map(|source| source["url"].as_str());
+            self.consulted.extend(urls.map(untracked));
+            return Ok(());
+        }
         self.create_slot(index, &item);
         let Some(slot) = self.slots.remove(&index) else {
             return Ok(());
@@ -330,7 +344,7 @@ impl Reply {
                 let cited = item.content.iter().map(|part| &part.annotations);
                 for page in cited.filter_map(Value::as_array).flatten() {
                     let url = page["url"].as_str().unwrap_or_default();
-                    self.hits.add(page["title"].as_str(), url);
+                    self.hits.add(page["title"].as_str(), &untracked(url));
                 }
                 let text = item
                     .content
@@ -471,6 +485,13 @@ impl Reply {
             }
         }
     }
+}
+
+/// 引用的网址后面都带着 `utm_source=openai`，去掉。
+pub(super) fn untracked(text: &str) -> String {
+    text.replace("?utm_source=openai&", "?")
+        .replace("?utm_source=openai", "")
+        .replace("&utm_source=openai", "")
 }
 
 fn required_index(index: Option<usize>) -> Result<usize, ModelError> {

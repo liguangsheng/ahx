@@ -58,6 +58,7 @@ async fn the_answer_comes_back_with_the_pages_it_rests_on() {
     let hits = vec![
         hit("Rust 1.95", "https://blog.example/195"),
         hit("[RFC]\n Never  type", "https://rfcs.example/never"),
+        hit("https://b.example/", "https://b.example/"),
     ];
     let input = json!({"query": " rust 1.95 "});
     let (output, searcher) = search(Some(Ok(("It is out.\n", hits))), input).await;
@@ -67,7 +68,8 @@ async fn the_answer_comes_back_with_the_pages_it_rests_on() {
         output.content,
         "Search results for \"rust 1.95\"\n\nIt is out.\n\nPages:\n\
          - [Rust 1.95](https://blog.example/195)\n\
-         - [(RFC) Never type](https://rfcs.example/never)"
+         - [(RFC) Never type](https://rfcs.example/never)\n\
+         - https://b.example/"
     );
     assert_eq!(
         output.details.unwrap()["hits"][0],
@@ -76,6 +78,16 @@ async fn the_answer_comes_back_with_the_pages_it_rests_on() {
     let asked = searcher.asked.lock().unwrap();
     assert_eq!(asked[0].0, "Search the web for: rust 1.95");
     assert!(asked[0].1.allowed.is_empty() && asked[0].1.blocked.is_empty());
+}
+
+#[tokio::test]
+async fn only_the_first_pages_are_listed() {
+    let hits = (0..50).map(|n| hit("A", &format!("https://a.example/{n}")));
+    let (output, _) = search(Some(Ok(("Found.", hits.collect()))), json!({"query": "x"})).await;
+    let output = output.unwrap();
+    assert!(output.content.ends_with("\n- [A](https://a.example/19)"));
+    let listed = &output.details.unwrap()["hits"];
+    assert_eq!(listed.as_array().unwrap().len(), 20);
 }
 
 /// 有的接口不能按网站过滤，所以话里也说一遍。

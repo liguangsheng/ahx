@@ -6,6 +6,9 @@ use ahx_search::{Domains, Hit};
 use serde_json::{Value, json};
 use std::{fmt::Write, sync::Arc};
 
+/// 最多列这么多个网页。切题的在前面，后面的只是占上下文。
+const LISTED: usize = 20;
+
 /// 没搜成时，写在原因前面。
 pub(crate) const FAILED: &str = "Search failed: ";
 
@@ -91,16 +94,17 @@ Search the web. Returns a short answer, and the titles and URLs of the pages fou
         };
         let answer = answer.map_err(|error| ToolError::Direct(format!("{FAILED}{error}")))?;
         let said = answer.text.trim();
-        if said.is_empty() && answer.hits.is_empty() {
+        let hits = &answer.hits[..answer.hits.len().min(LISTED)];
+        if said.is_empty() && hits.is_empty() {
             return Err(direct(
                 "The search gave no answer. Try again with other words",
             ));
         }
         Ok(ToolOutput {
-            content: report(query, said, &answer.hits),
+            content: report(query, said, hits),
             images: Vec::new(),
             details: Some(json!({
-                "hits": answer.hits.iter().map(|hit| json!({"title": hit.title, "url": hit.url})).collect::<Vec<_>>(),
+                "hits": hits.iter().map(|hit| json!({"title": hit.title, "url": hit.url})).collect::<Vec<_>>(),
             })),
         })
     }
@@ -130,6 +134,11 @@ fn report(query: &str, said: &str, hits: &[Hit]) -> String {
         false => "\n\nPages:",
     });
     for hit in hits {
+        // 接口没有给标题的，不用把网址写两遍。
+        if hit.title == hit.url {
+            let _ = write!(report, "\n- {}", hit.url);
+            continue;
+        }
         // 标题里的方括号和换行会弄坏链接。
         let title = hit.title.split_whitespace().collect::<Vec<_>>().join(" ");
         let title = title.replace('[', "(").replace(']', ")");

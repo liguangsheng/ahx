@@ -607,7 +607,7 @@ Describe only what you can see. Quote text exactly.
 - 搜索另发一次请求，让会话的模型去查，交回几句话和搜到的网页。Claude、GPT（`openai-responses`）和 Gemini 的接口自带搜索，`openai-completions` 没有。
 - 网页由 ahx 自己去取，转成 Markdown。不超过 1 万字的把原文给模型；更长的另发一次请求，让模型照它的问题读完再答，一次读 10 万字，可以接着往下读。
 - 另发的请求 thinking 开到最低，没连上、限流和服务端出错时再试两次。花费记在那次调用上，计入状态栏、`/session` 和目标的合计；搜索按次另收的钱不在里面。
-- `webModel` 指定专门来搜、来读长页的模型，写法同 `/model`，例如 `"webModel": "gateway/gpt-6.2-luna"`。会话的模型不能搜，或者想换个便宜的时用。
+- `webModel` 指定专门来搜、来读长页的模型，写法同 `/model`，例如 `"webModel": "gateway/claude-haiku-5-5"`。会话的模型不能搜，或者想省一些时用：一个长页有四五万个 token，读它不需要多强的模型。
 - 先要 Markdown，没有才转网页。不执行 JavaScript，靠它才画得出来的页面读到的多半是空的，这时会告诉模型。
 - `http` 升成 `https`，写了端口的除外。要跳到别的网站时只告诉模型去了哪里。本机、局域网和要登录的读不了，让模型用 `curl`、`gh`。代理照环境变量 `https_proxy`、`http_proxy` 和 `no_proxy`。
 - PDF、图片等存到临时目录，告诉模型在哪里。最多等 60 秒、取 10 MB；同一个网址 15 分钟内不重新取。

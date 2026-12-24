@@ -30,6 +30,9 @@ pub(super) struct Item {
     pub(super) content: Vec<Content>,
     #[serde(default)]
     pub(super) summary: Vec<Content>,
+    /// 联网搜索时做了什么，里面有看过的网页。
+    #[serde(default)]
+    pub(super) action: Value,
 }
 
 #[derive(Deserialize)]
