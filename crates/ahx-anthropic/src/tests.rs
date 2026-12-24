@@ -631,25 +631,36 @@ async fn a_whole_reply_reads_the_same_as_a_streamed_one() {
 
 #[tokio::test]
 async fn a_whole_reply_reports_length_and_refusals() {
-    let body = |reason: &str| {
+    let body = |reason: &str, details: Value| {
         json!({
             "type":"message", "content":[{"type":"text", "text":"half"}],
-            "stop_reason":reason, "stop_details":{"explanation":"not allowed"},
+            "stop_reason":reason, "stop_details":details,
             "usage":{"input_tokens":1, "output_tokens":2}
         })
         .to_string()
         .into_bytes()
     };
-    let reply = answered(false, "application/json", body("max_tokens")).await;
+    let reply = answered(false, "application/json", body("max_tokens", Value::Null)).await;
     let reply = reply.reply.unwrap();
     assert_eq!(reply.stop_reason, StopReason::Length);
     assert_eq!(reply.usage.total_tokens, 3);
 
     // 拒绝回答的也计费。
-    let refused = answered(false, "application/json", body("refusal")).await;
-    let error = refused.reply.unwrap_err();
-    assert!(matches!(&error, ModelError::Api(message) if message == "not allowed"));
-    assert_eq!(refused.used.unwrap().total_tokens, 3);
+    for (details, expected) in [
+        (
+            json!({"category":"cyber", "explanation":"not allowed"}),
+            "refusal (cyber): not allowed",
+        ),
+        (
+            json!({"category":null, "explanation":null}),
+            "refusal: The model refused to complete the request",
+        ),
+    ] {
+        let refused = answered(false, "application/json", body("refusal", details)).await;
+        let error = refused.reply.unwrap_err();
+        assert!(matches!(&error, ModelError::Api(message) if message == expected));
+        assert_eq!(refused.used.unwrap().total_tokens, 3);
+    }
 }
 
 /// 断在半路的回复同样计费，用了多少在流里报过。
@@ -676,6 +687,11 @@ async fn unusable_whole_replies_say_what_came_back() {
             r#"{"error":{"type":"invalid_request_error","message":"bad tools"}}"#,
             false,
             "bad tools",
+        ),
+        (
+            r#"{"error":{"code":"content_blocked","message":"请换个说法"}}"#,
+            false,
+            "content_blocked: 请换个说法",
         ),
         (r#"{"type":"message","content":["#, true, "cut off"),
         ("", true, "cut off"),

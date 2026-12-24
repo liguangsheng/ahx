@@ -1061,14 +1061,14 @@ impl Agent {
                     usage += &failed.usage;
                     self.append_message(Message::Assistant(failed), &mut emit);
 
-                    if let Some(delay_ms) = retries.next_delay_ms(&failure) {
+                    if let Some(next) = retries.next(&failure) {
                         emit(AgentEvent::RetryStarted {
-                            attempt: retries.attempt(),
-                            max_attempts: retries.max_attempts(),
-                            delay_ms,
+                            attempt: next.attempt,
+                            max_attempts: next.max_attempts,
+                            delay_ms: next.delay_ms,
                             error_message: failure.message().to_owned(),
                         });
-                        if retry::wait(delay_ms, &cancellation).await {
+                        if retry::wait(next.delay_ms, &cancellation).await {
                             continue;
                         }
                         self.append_message(

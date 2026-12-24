@@ -2308,6 +2308,69 @@ async fn retry_strategy_all_retries_non_transient_model_errors() {
     assert_eq!(script.lock().unwrap().requests.len(), 2);
 }
 
+/// 拒绝回答的最多重发十次，设置里写得再多也一样；换一句话重新数。写摘要时也是。
+#[tokio::test]
+async fn refusals_stop_being_retried_after_ten_times() {
+    let refused = || ModelError::Api("refusal (cyber): not allowed".into());
+    let mut replies: Vec<_> = (0..11).map(|_| Err(refused())).collect();
+    replies.extend([Err(refused()), Ok(response("fine", vec![]))]);
+    replies.extend((0..12).map(|_| Err(refused())));
+    let script = scripted(replies);
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&script),
+        },
+        ToolRegistry::new(),
+        AgentConfig {
+            retry: RetryConfig {
+                strategy: RetryStrategy::All,
+                max_retries: 100,
+                base_delay_ms: 0,
+                max_delay_ms: 0,
+                exponential_backoff: false,
+            },
+            compaction: CompactionSettings {
+                keep_recent_tokens: 0,
+                ..CompactionSettings::default()
+            },
+            ..AgentConfig::default()
+        },
+    );
+    let mut shown = Vec::new();
+    let mut watch = |event: AgentEvent| match event {
+        AgentEvent::RetryStarted {
+            attempt,
+            max_attempts,
+            ..
+        } => shown.push((attempt, max_attempts)),
+        AgentEvent::SummarizationRetryScheduled {
+            attempt,
+            max_attempts,
+            ..
+        } => shown.push((attempt, max_attempts)),
+        _ => {}
+    };
+    let sent = || script.lock().unwrap().requests.len();
+    let ten: Vec<_> = (1..=10).map(|attempt| (attempt, 10)).collect();
+
+    let first = agent
+        .run_turn("one", CancellationToken::new(), &mut watch)
+        .await;
+    assert!(matches!(first.end_reason, TurnEndReason::Error { .. }));
+    assert_eq!(sent(), 11);
+    let second = agent
+        .run_turn("two", CancellationToken::new(), &mut watch)
+        .await;
+    assert_eq!(second.end_reason, TurnEndReason::Completed);
+    assert_eq!(sent(), 13);
+    let summary = agent
+        .compact(None, CancellationToken::new(), &mut watch)
+        .await;
+    assert!(summary.is_err());
+    assert_eq!(sent(), 24);
+    assert_eq!(shown, [&ten[..], &[(1, 10)], &ten[..]].concat());
+}
+
 #[tokio::test]
 async fn retry_wait_can_be_cancelled_without_an_extra_request() {
     let script = scripted(vec![Err(ModelError::RetryableRequest {

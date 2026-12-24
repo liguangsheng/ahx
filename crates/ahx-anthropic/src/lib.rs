@@ -158,12 +158,10 @@ impl Anthropic {
             .as_str()
             .or_else(|| parsed["message"].as_str())
             .unwrap_or(&body);
-        // 有的网关说明只有中文，靠错误码才看得出是哪种错。
-        let code = match parsed["error"]["code"].as_str() {
-            Some(code) if !code.is_empty() && !detail.contains(code) => format!(" {code}"),
-            _ => String::new(),
+        let message = match error_code(&parsed["error"], detail) {
+            Some(code) => format!("HTTP {status} {code}: {detail}"),
+            None => format!("HTTP {status}: {detail}"),
         };
-        let message = format!("HTTP {status}{code}: {detail}");
         let overflow = ahx_core::is_context_overflow(
             &AssistantMessage {
                 api: Some("anthropic-messages".into()),
@@ -189,6 +187,12 @@ impl Anthropic {
             ModelError::Api(message)
         }
     }
+}
+
+/// 说明里没有写的错误码。有的网关说明只有中文，靠它才看得出是哪种错。
+fn error_code<'a>(error: &'a Value, detail: &str) -> Option<&'a str> {
+    let code = error["code"].as_str()?;
+    (!code.is_empty() && !detail.contains(code)).then_some(code)
 }
 
 #[async_trait]

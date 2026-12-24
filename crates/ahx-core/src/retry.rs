@@ -4,7 +4,29 @@ use crate::{
     AssistantMessage, CancellationToken, ModelError, RetryConfig, RetryStrategy, StopReason,
     compaction::is_overflow_error, model::is_transient_error,
 };
-use std::time::Duration;
+use regex::Regex;
+use std::{sync::LazyLock, time::Duration};
+
+/// 模型拒绝回答时最多重发这么多次，不管设置里写多少：拒绝多半也计费。
+/// 真实记录里，重发后肯回答的 232 段中有 229 段在 10 次以内；一直不肯的，有一段重发了三千多次。
+const MAX_REFUSALS: usize = 10;
+
+/// 拒绝回答的错误文本。各家的说明措辞不定，主要认错误码和停下的原因。
+static REFUSAL: LazyLock<Regex> = LazyLock::new(|| {
+    let patterns = [
+        // Anthropic 的 stop_reason，适配器写在说明前面。
+        r"\brefusal\b",
+        // OpenAI 和各种网关，例如 content_filter、content-blocked、content_policy_violation。
+        r"content[_-](?:filter|blocked|policy)",
+        r"censorship_blocked",
+        r"cyber_policy",
+        // 网关把错误码丢了时，例如 your prompt was flagged as potentially violating our usage policy。
+        r"\bwas flagged (?:as|for)\b",
+        // Google 的 finishReason 和 blockReason。
+        r"(?:stopped with|prompt blocked): (?:IMAGE_)?(?:SAFETY|BLOCKLIST|PROHIBITED_CONTENT|SPII|RECITATION|MODEL_ARMOR)",
+    ];
+    Regex::new(&format!("(?i){}", patterns.join("|"))).expect("refusal pattern")
+});
 
 /// 一次失败的模型调用。重试判断只接受它，成功的回复因此不会被重发。
 pub(crate) struct CallFailure {
@@ -61,6 +83,11 @@ impl CallFailure {
         matches!(self.kind, FailureKind::Overflow)
     }
 
+    /// 模型或者它前面的审核拒绝回答。
+    fn is_refusal(&self) -> bool {
+        REFUSAL.is_match(&self.message)
+    }
+
     fn classify(message: String, transient: Option<FailureKind>) -> Self {
         let kind = if is_overflow_error(&message) {
             FailureKind::Overflow
@@ -75,6 +102,17 @@ impl CallFailure {
 pub(crate) struct RetrySchedule {
     config: RetryConfig,
     attempt: usize,
+    /// 其中因为拒绝回答而重发的。
+    refusals: usize,
+}
+
+/// 安排好的下一次重试。
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) struct Retry {
+    /// 第几次，最多几次；拒绝回答的另外数。
+    pub(crate) attempt: usize,
+    pub(crate) max_attempts: usize,
+    pub(crate) delay_ms: u64,
 }
 
 impl RetrySchedule {
@@ -82,6 +120,7 @@ impl RetrySchedule {
         Self {
             config: config.clone(),
             attempt: 0,
+            refusals: 0,
         }
     }
 
@@ -90,13 +129,11 @@ impl RetrySchedule {
         self.attempt
     }
 
-    pub(crate) fn max_attempts(&self) -> usize {
-        self.config.max_retries
-    }
-
-    /// 安排下一次重试并返回等待的毫秒数；`None` 表示不再重试。
-    pub(crate) fn next_delay_ms(&mut self, failure: &CallFailure) -> Option<u64> {
-        if self.attempt >= self.config.max_retries {
+    /// 安排下一次重试；`None` 表示不再重试。
+    pub(crate) fn next(&mut self, failure: &CallFailure) -> Option<Retry> {
+        let max_retries = self.config.max_retries;
+        let refused = failure.is_refusal();
+        if self.attempt >= max_retries || refused && self.refusals >= MAX_REFUSALS {
             return None;
         }
         let retry_after_ms = match (self.config.strategy, &failure.kind) {
@@ -106,7 +143,17 @@ impl RetrySchedule {
             (RetryStrategy::Partial, FailureKind::Permanent) => return None,
         };
         self.attempt += 1;
-        Some(self.config.delay_ms(self.attempt, retry_after_ms))
+        self.refusals += usize::from(refused);
+        let (attempt, max_attempts) = if refused {
+            (self.refusals, MAX_REFUSALS.min(max_retries))
+        } else {
+            (self.attempt, max_retries)
+        };
+        Some(Retry {
+            attempt,
+            max_attempts,
+            delay_ms: self.config.delay_ms(self.attempt, retry_after_ms),
+        })
     }
 }
 
@@ -131,7 +178,7 @@ mod tests {
             max_delay_ms: 1_000,
             exponential_backoff: false,
         });
-        std::iter::from_fn(|| schedule.next_delay_ms(failure)).collect()
+        std::iter::from_fn(|| Some(schedule.next(failure)?.delay_ms)).collect()
     }
 
     fn transient() -> CallFailure {
@@ -178,5 +225,72 @@ mod tests {
 
         reply.stop_reason = StopReason::Stop;
         assert!(CallFailure::from_reply(&reply).is_none());
+    }
+
+    /// 各家的原文，来自真实记录和适配器写下的文本。
+    #[test]
+    fn refusals_are_told_apart_from_other_failures() {
+        let refused =
+            |text: &str| CallFailure::from_error(&ModelError::Api(text.into())).is_refusal();
+        for text in [
+            "refusal: The model refused to complete the request",
+            "refusal (cyber): This request triggered restrictions on violative cyber content.",
+            "HTTP 400 content_blocked: 请不要尝试破甲/越狱",
+            "HTTP 400: content-blocked (request id: 1)",
+            "censorship_blocked: The content you provided or machine outputted is blocked.",
+            "cyber_policy: 站点出错了，请稍后重试",
+            "Invalid prompt: your prompt was flagged as potentially violating our usage policy.",
+            "HTTP 502: all 3 attempt(s) failed: This content was flagged for possible cybersecurity risk.",
+            "incomplete reply: content_filter",
+            "Response incomplete: content_filter",
+            "HTTP 400 content_policy_violation: Your request was rejected",
+            "Provider stopped with: SAFETY",
+            "Provider stopped with: IMAGE_PROHIBITED_CONTENT",
+            "Google prompt blocked: PROHIBITED_CONTENT",
+        ] {
+            assert!(refused(text), "{text}");
+        }
+        for text in [
+            "Connection error.: AggregateError (ECONNREFUSED)",
+            "HTTP 521: the connection was refused",
+            "Provider stopped with: MALFORMED_RESPONSE",
+            "Stream ended without finish_reason",
+            "HTTP 401: Invalid API key",
+            "Unhandled stop reason: model_context_window_exceeded",
+        ] {
+            assert!(!refused(text), "{text}");
+        }
+    }
+
+    /// 拒绝的另外数，和别的失败混在一起也不多给；别的失败照设置的次数。
+    #[test]
+    fn refusals_are_retried_ten_times_at_most() {
+        let schedule = |max_retries: usize| {
+            RetrySchedule::new(&RetryConfig {
+                strategy: RetryStrategy::All,
+                max_retries,
+                base_delay_ms: 0,
+                ..RetryConfig::default()
+            })
+        };
+        let refusal = CallFailure::from_error(&ModelError::Api("refusal: no".into()));
+        let counted = |retry: Option<Retry>| retry.map(|retry| (retry.attempt, retry.max_attempts));
+
+        let mut retries = schedule(100);
+        for attempt in 1..=10 {
+            assert_eq!(
+                counted(retries.next(&transient())),
+                Some((attempt * 2 - 1, 100))
+            );
+            assert_eq!(counted(retries.next(&refusal)), Some((attempt, 10)));
+        }
+        assert_eq!(retries.next(&refusal), None);
+        assert_eq!(counted(retries.next(&transient())), Some((21, 100)));
+
+        let mut retries = schedule(3);
+        assert_eq!(counted(retries.next(&refusal)), Some((1, 3)));
+        assert_eq!(counted(retries.next(&transient())), Some((2, 3)));
+        assert_eq!(counted(retries.next(&refusal)), Some((2, 3)));
+        assert_eq!(retries.next(&refusal), None);
     }
 }

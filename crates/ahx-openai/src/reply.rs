@@ -14,10 +14,11 @@ struct Chunk {
 }
 
 fn classify_api_error(error: &Value) -> ModelError {
-    let message = error["message"]
-        .as_str()
-        .unwrap_or("unknown error")
-        .to_owned();
+    let detail = error["message"].as_str().unwrap_or("unknown error");
+    let message = match crate::error_code(error, detail).trim() {
+        "" => detail.to_owned(),
+        code => format!("{code}: {detail}"),
+    };
     let text = format!("{message} {error}").to_ascii_lowercase();
     let quota = [
         "insufficient_quota",
@@ -455,7 +456,12 @@ mod tests {
         let quota = classify_api_error(&json!({"code":"insufficient_quota","message":"quota"}));
         assert!(matches!(quota, ModelError::Api(_)));
         let invalid = classify_api_error(&json!({"message":"invalid parameter"}));
-        assert!(matches!(invalid, ModelError::Api(_)));
+        assert!(matches!(invalid, ModelError::Api(message) if message == "invalid parameter"));
+        // 说明只有中文时，靠错误码才看得出是哪种错。
+        let blocked = classify_api_error(&json!({"code":"content_blocked","message":"请换个说法"}));
+        assert!(
+            matches!(blocked, ModelError::Api(message) if message == "content_blocked: 请换个说法")
+        );
     }
     #[test]
     fn streams_reasoning_aliases_before_text_and_keeps_ordered_blocks() {

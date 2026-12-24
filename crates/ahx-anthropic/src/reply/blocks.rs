@@ -164,12 +164,14 @@ impl Reply {
             Some("max_tokens") => Some(StopReason::Length),
             Some("tool_use") => Some(StopReason::ToolUse),
             Some("refusal" | "sensitive") => {
-                self.error_message = Some(
-                    delta["stop_details"]["explanation"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| "The model refused to complete the request".into()),
-                );
+                // 说明的措辞不固定，写上服务端的说法，重试时才认得出是拒绝回答。
+                let details = &delta["stop_details"];
+                let category = details["category"].as_str();
+                let category = category.map_or(String::new(), |name| format!(" ({name})"));
+                let explanation = details["explanation"].as_str();
+                let explanation =
+                    explanation.unwrap_or("The model refused to complete the request");
+                self.error_message = Some(format!("refusal{category}: {explanation}"));
                 Some(StopReason::Error)
             }
             Some(reason) => {

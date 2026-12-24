@@ -168,7 +168,13 @@ impl Google {
             .as_str()
             .or_else(|| value["message"].as_str())
             .unwrap_or(body);
-        let message = format!("HTTP {status}: {detail}");
+        // Google 的错误码就是状态码；网关写的是名字，说明只有中文时靠它才看得出是哪种错。
+        let message = match value["error"]["code"].as_str() {
+            Some(code) if !code.is_empty() && !detail.contains(code) => {
+                format!("HTTP {status} {code}: {detail}")
+            }
+            _ => format!("HTTP {status}: {detail}"),
+        };
         if ahx_core::is_context_overflow(
             &AssistantMessage {
                 api: Some("google-generative-ai".into()),

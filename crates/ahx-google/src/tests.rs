@@ -400,6 +400,13 @@ async fn unusable_whole_replies_say_what_came_back() {
         (
             false,
             "application/json",
+            r#"{"error":{"code":"content_blocked","message":"请换个说法"}}"#,
+            false,
+            "HTTP 200 content_blocked: 请换个说法",
+        ),
+        (
+            false,
+            "application/json",
             r#"{"promptFeedback":{"blockReason":"SAFETY"}}"#,
             false,
             "Google prompt blocked: SAFETY",

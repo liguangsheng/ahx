@@ -96,18 +96,18 @@ impl<'a> Stop<'a> {
 
             let message = failure.message().to_owned();
             let costly = billed * 2 > retries.attempt() + 1;
-            let Some(delay_ms) = retries.next_delay_ms(&failure) else {
+            let Some(next) = retries.next(&failure) else {
                 self.asked.lock().expect("stop poisoned").overflowed |= failure.is_overflow();
                 self.retried(&retries, Some(&message));
                 return Err(Unanswered { message, costly });
             };
             self.emit(AgentEvent::RetryStarted {
-                attempt: retries.attempt(),
-                max_attempts: retries.max_attempts(),
-                delay_ms,
+                attempt: next.attempt,
+                max_attempts: next.max_attempts,
+                delay_ms: next.delay_ms,
                 error_message: message.clone(),
             });
-            if !retry::wait(delay_ms, self.cancellation).await {
+            if !retry::wait(next.delay_ms, self.cancellation).await {
                 return Err(Unanswered { message, costly });
             }
         }

@@ -59,15 +59,15 @@ pub(crate) async fn summarize(
             Err(error) => Some(CallFailure::from_error(error)),
         };
         if let Some(failure) = &failure
-            && let Some(delay_ms) = retries.next_delay_ms(failure)
+            && let Some(next) = retries.next(failure)
         {
             emit(AgentEvent::SummarizationRetryScheduled {
-                attempt: retries.attempt(),
-                max_attempts: retries.max_attempts(),
-                delay_ms,
+                attempt: next.attempt,
+                max_attempts: next.max_attempts,
+                delay_ms: next.delay_ms,
                 error_message: failure.message().to_owned(),
             });
-            if !retry::wait(delay_ms, cancellation).await {
+            if !retry::wait(next.delay_ms, cancellation).await {
                 emit(AgentEvent::SummarizationRetryFinished);
                 return Err(CompactionError::Cancelled);
             }
