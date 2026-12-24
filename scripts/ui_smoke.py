@@ -354,6 +354,14 @@ class Model(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         messages = body["messages"]
         user = next(m["content"] for m in reversed(messages) if m["role"] == "user")
+        if messages[0]["content"].startswith("You name a coding session"):
+            # 起名的请求。看不出要做什么的不起。
+            name = "-" if "carry on" in user and "tidy" not in user else "Tidy the logs"
+            event = json.dumps({"choices": [{"index": 0, "delta": {"content": name}, "finish_reason": "stop"}]})
+            self.wfile.write(f"data: {event}\n\ndata: [DONE]\n\n".encode())
+            return
+        if str(user).startswith("slow: "):
+            time.sleep(0.6)
         if user == "after switch":
             assert any(
                 m["role"] == "user" and m["content"] in ("cancel slow request", "cancel partial request")
@@ -711,6 +719,46 @@ def goal_runs_until_it_is_met(command, env):
         os.close(master)
 
 
+def a_new_session_gets_a_name(command, env):
+    settings = Path(env["AHX_HOME"], "settings.json")
+    original = settings.read_text()
+    settings.write_text(json.dumps({**json.loads(original), "autoName": True}))
+    process, master = open_terminal(command, env)
+    screen, output, wait = watch(process, master)
+    done = lambda count: lambda text: text.count("● Completed in") == count
+    try:
+        wait("启动", lambda text: "128k" in text)
+        os.write(master, b"slow: carry on\r")
+        wait("忙", lambda text: re.search(r"\ds ─", text))
+        time.sleep(0.2)
+        assert "Tidy the logs" not in screen.text, "看不出要做什么时不起名"
+        # 忙时插的话也算；回复还没有来，名字先有了。
+        os.write(master, b"tidy the logs\r")
+        wait("名字", lambda text: "Tidy the logs" in text and done(0)(text))
+        wait("第一轮", done(1))
+        assert b"ahx - Tidy the logs - " in output, "终端标题也要写"
+
+        os.write(master, b"/name My own\r")
+        wait("自己起的", lambda text: "Session name set: My own" in text and "Tidy the logs" not in text)
+        os.write(master, b"/new\r")
+        wait("新会话", lambda text: "New session started" in text and "My own" not in text)
+        os.write(master, b"/goal both halves\r")
+        wait("照目标起名", lambda text: "Tidy the logs" in text)
+        wait("目标达成", lambda text: "● Goal met" in text and done(1)(text))
+        os.write(master, b"/new\r")
+        wait("又一个新会话", lambda text: "New session started" in text and "Tidy the logs" not in text)
+        os.write(master, b"tidy again\r")
+        wait("照第一句话起名", lambda text: "Tidy the logs" in text)
+        os.write(master, b"\x04")
+        assert process.wait(timeout=5) == 0
+    finally:
+        settings.write_text(original)
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        os.close(master)
+
+
 def switched_model_survives_restart(command, restart, env, server):
     # 第二次启动不带模型和地址，用请求里的 model 字段确认沿用了上次切换的模型。
     settings = Path(env["AHX_HOME"], "settings.json")
@@ -916,6 +964,8 @@ def main():
                 },
                 "compaction": {"enabled": True, "reserveTokens": 0, "keepRecentTokens": 1},
                 "externalEditor": f"{ahx_home}/editor --wait",
+                # 多出来的请求会打乱下面对请求次序的检查，单独测。
+                "autoName": False,
             }, ensure_ascii=False))
             editor = Path(ahx_home, "editor")
             editor.write_text("#!/bin/sh\nprintf 'EDITED %s' \"$(cat \"$2\")\" > \"$2\"\n")
@@ -1255,6 +1305,7 @@ def main():
             todo_panel_follows_the_session(launch + ["--no-session"], env)
             questions_wait_for_the_user(launch + ["--no-session"], env)
             goal_runs_until_it_is_met(launch + ["--no-session"], env)
+            a_new_session_gets_a_name(launch + ["--no-session"], env)
             switched_model_survives_restart(
                 launch + ["--no-session"],
                 [str(binary), "--workspace", workspace, "--no-motion", "--no-session"],
@@ -1262,7 +1313,7 @@ def main():
             )
             closing_terminal_ends_commands(launch + ["--no-session"], env, workspace)
             closing_terminal_ends_an_idle_session(launch + ["--no-session"], env)
-            print("PASS: 信任对话框、步骤归并与点击展开、改动直接列出、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、/goal 跑到达成、重启后沿用切换的模型、关闭终端时正常退出并结束命令")
+            print("PASS: 信任对话框、步骤归并与点击展开、改动直接列出、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、/goal 跑到达成、新会话自动起名、重启后沿用切换的模型、关闭终端时正常退出并结束命令")
     finally:
         if process and process.poll() is None:
             process.kill()

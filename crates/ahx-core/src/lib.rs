@@ -19,12 +19,12 @@ pub use context::{
     estimate_context_tokens, estimate_entries_tokens, project_context, project_entries,
     transform_messages,
 };
-pub use model::{AdapterIdentity, DeltaSink, Model, ModelError, RetryInfo, TextSink};
+pub use model::{AdapterIdentity, DeltaSink, Model, ModelError, RetryInfo, TextSink, ask_aside};
 pub use plugin::{
     Boundary, History, Plugin, PluginManifest, Plugins, RegistryError, Stopping, Tool, ToolError,
     ToolOutput, ToolPrompt, ToolRegistry,
 };
-pub use queue::{AgentQueue, QueueSnapshot, Receipt};
+pub use queue::{AgentQueue, Naming, QueueSnapshot, Receipt};
 pub use tokio_util::sync::CancellationToken;
 pub use types::{
     AgentConfig, AgentEvent, AssistantMessage, BashExecutionMessage, CompletionRequest,

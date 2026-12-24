@@ -136,6 +136,7 @@ impl App {
         if self.visit.is_some() {
             self.tell(text);
         } else if self.main.busy {
+            self.name_after(&text);
             self.main.queued_messages = self.agent_queue.steer(text);
         } else {
             self.start_turn(text, Vec::new());

@@ -145,7 +145,10 @@ impl Random {
             14 => EntryPayload::ContextOmission {
                 target_id: id(some(self)),
             },
-            _ => EntryPayload::SessionInfo { name: None },
+            _ => EntryPayload::SessionInfo {
+                name: None,
+                asked: Vec::new(),
+            },
         }
     }
 }

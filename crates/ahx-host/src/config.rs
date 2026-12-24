@@ -69,6 +69,8 @@ pub(crate) struct Settings {
     pub(crate) skills: Vec<PathBuf>,
     /// 持久记忆放在哪个目录，写了就是打开；相对路径基于配置目录。
     pub(crate) memory: Option<PathBuf>,
+    /// 新会话自动起名，没写时打开。
+    pub(crate) auto_name: Option<bool>,
     pub(crate) retry: RetrySettings,
     pub(crate) compaction: CompactionSettingsConfig,
 }
@@ -337,6 +339,7 @@ pub(crate) struct Config {
     pub(crate) interface: InterfaceSettings,
     pub(crate) skills: Vec<PathBuf>,
     pub(crate) memory: Option<PathBuf>,
+    pub(crate) auto_name: bool,
     pub(crate) retry: RetryConfig,
     pub(crate) compaction: ahx_core::CompactionSettings,
 }
@@ -589,6 +592,7 @@ impl Settings {
             interface: self.interface.clone(),
             skills: self.skills.clone(),
             memory: self.memory.clone().map(expand_tilde),
+            auto_name: self.auto_name.unwrap_or(true),
             retry,
             compaction: self.compaction.clone().into(),
         })

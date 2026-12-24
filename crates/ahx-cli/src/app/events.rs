@@ -1,6 +1,7 @@
 //! 主会话一轮的开始和结束，以及 Agent 的事件。
 
 use super::*;
+use ahx_core::EntryPayload;
 use ahx_host::{ReplyUsage, asked, record_ending};
 
 /// 计一轮用了多久，等用户回答提问的时间不算。
@@ -31,6 +32,7 @@ impl App {
             return;
         }
         self.quiet = false;
+        self.name_after(&prompt);
         let cancellation = self.begin_work();
         let agent = Arc::clone(&self.agent);
         let events = self.event_tx.clone();
@@ -101,6 +103,13 @@ impl App {
             } => {
                 for reply in asked(message) {
                     self.add_usage(&reply);
+                }
+            }
+            AgentEvent::EntryAppended { entry } => {
+                if let EntryPayload::SessionInfo { name, .. } = &entry.payload
+                    && name.is_some()
+                {
+                    self.session_name.clone_from(name);
                 }
             }
             AgentEvent::ToolCallFinished { .. } => self.git.invalidate(),

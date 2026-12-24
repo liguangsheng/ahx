@@ -5,9 +5,9 @@ mod common;
 use ahx_core::{
     Agent, AgentConfig, AgentEvent, AgentQueue, AssistantMessage, Boundary, Branch,
     CancellationToken, CompactionSettings, CompletionRequest, ContentBlock, CustomMessage,
-    EntryPayload, History, Message, Model, ModelError, Plugin, PluginManifest, SessionId,
-    StopReason, TextSink, Tool, ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput,
-    ToolRegistry, TurnEndReason, Usage, async_trait,
+    EntryPayload, History, Message, Model, ModelError, Naming, Plugin, PluginManifest, ReplyUsage,
+    SessionId, StopReason, TextSink, Tool, ToolCall, ToolContext, ToolDefinition, ToolError,
+    ToolOutput, ToolRegistry, TurnEndReason, Usage, async_trait,
 };
 use common::Log;
 use serde_json::{Value, json};
@@ -559,4 +559,60 @@ async fn notices_do_not_reach_another_session() {
     rig.then(say("ok"));
     rig.turn("fresh").await;
     assert_eq!(rig.requests(), [["user:fresh"]]);
+}
+
+/// 自动起的会话名：一轮当中也按次序记下，模型看不到；空闲时马上记；用户先起了的以用户的为准。
+#[tokio::test]
+async fn a_given_name_is_recorded_in_order_with_what_it_cost() {
+    let asked = vec![ReplyUsage {
+        usage: Usage {
+            total_tokens: 9,
+            ..Usage::default()
+        },
+        ..ReplyUsage::default()
+    }];
+    let naming = |name: &str| Naming {
+        name: Some(name.into()),
+        asked: asked.clone(),
+    };
+    let recorded = |name: &str| EntryPayload::SessionInfo {
+        name: Some(name.into()),
+        asked: asked.clone(),
+    };
+    let mut rig = rig(true);
+    let queue = rig.agent.queue_handle();
+    let given = naming("起好的\n名字");
+    let handle = queue.clone();
+    let give: Hook = Box::new(move || handle.name(given.clone()));
+    rig.then_with(save_plan("x"), give).then(say("ok"));
+    rig.turn("one").await;
+    let entries = rig.log.entries();
+    let at = |wanted: &EntryPayload| entries.iter().position(|entry| entry.payload == *wanted);
+    let at = at(&recorded("起好的 名字")).unwrap();
+    assert!(matches!(
+        entries[at - 1].payload,
+        EntryPayload::Message(Message::ToolResult(_))
+    ));
+    for pair in entries.windows(2) {
+        assert_eq!(pair[1].parent_id.as_ref(), Some(&pair[0].id));
+    }
+    assert!(!rig.requests()[1].join("\n").contains("名字"));
+
+    queue.name(naming("空闲时"));
+    let mut events = Vec::new();
+    rig.agent.settle_notices(|event| events.push(event));
+    let [event @ AgentEvent::EntryAppended { entry }] = events.as_slice() else {
+        panic!("{events:?}");
+    };
+    assert_eq!(entry.payload, recorded("空闲时"));
+    assert_eq!(event.replies(), asked);
+
+    queue.name(naming("自动的"));
+    let own = rig.agent.record_session_name(Some(" 用户的 ".into()));
+    assert_eq!(own.as_deref(), Some("用户的"));
+    assert_eq!(
+        rig.log.entries().last().unwrap().payload,
+        recorded("用户的")
+    );
+    rig.agent.settle_notices(|event| panic!("{event:?}"));
 }

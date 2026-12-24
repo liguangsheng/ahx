@@ -163,6 +163,7 @@ impl App {
         let agent = Arc::clone(&self.agent);
         let mut agent = agent.lock().await;
         let empty = branch.context.is_empty();
+        self.leave_name(&mut agent, empty).await;
         agent.replace_session(loaded.id, branch);
         agent.set_log(loaded.log.clone());
         // 例如从第一条消息分叉：没有历史，开头的设置要重新记下。
@@ -217,6 +218,7 @@ impl App {
         let (_, log) = store.create(id);
         let agent = Arc::clone(&self.agent);
         let mut agent = agent.lock().await;
+        self.leave_name(&mut agent, true).await;
         agent.set_log(log.clone());
         agent.start_new_session(id);
         self.record_settings(&mut agent);
@@ -241,10 +243,6 @@ impl App {
             self.catalog.entries()[index].record(agent);
         }
         agent.record_thinking_level();
-    }
-
-    pub(crate) async fn set_session_name(&mut self, name: Option<String>) {
-        self.session_name = self.agent.lock().await.record_session_name(name);
     }
 
     /// 重新累计用量；`replies` 是整个会话的，包括别的分支和已经压缩掉的。

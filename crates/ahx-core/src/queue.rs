@@ -1,4 +1,4 @@
-use crate::{CustomMessage, Message, UserMessage};
+use crate::{CustomMessage, Message, ReplyUsage, UserMessage};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, Weak},
@@ -27,7 +27,17 @@ impl Receipt {
     }
 }
 
-/// 从外面递给 Agent 的东西：用户忙时说的话，和后台的事的结果。克隆出来的几份是同一个队列。
+/// 自动给会话起名的结果。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Naming {
+    /// 没有起成时为 None。
+    pub name: Option<String>,
+    /// 为它另发的请求各用了多少，没起成的也计费。
+    pub asked: Vec<ReplyUsage>,
+}
+
+/// 从外面递给 Agent 的东西：用户忙时说的话，后台的事的结果，和自动起的会话名。
+/// 克隆出来的几份是同一个队列。
 #[derive(Clone)]
 pub struct AgentQueue {
     state: Arc<Mutex<QueueState>>,
@@ -52,6 +62,7 @@ struct QueueState {
     follow_up: VecDeque<String>,
     /// 后台的事的结果，不是用户说的话，界面取回用户消息时不动它。
     notices: VecDeque<Posted<Notice>>,
+    naming: Option<Naming>,
 }
 
 /// 队列里的一条；取走之后，它的回执就不再有效。
@@ -171,16 +182,31 @@ impl AgentQueue {
         receipt
     }
 
+    /// 递进一个自动起的会话名：下一次请求之前记进会话，空闲时同 [`leave`](Self::leave) 留下的。
+    /// 记下之前用户自己起了名字的，以用户的为准。
+    pub fn name(&self, naming: Naming) {
+        let mut state = self.state.lock().expect("agent queue poisoned");
+        let waiting = state.naming.get_or_insert_default();
+        waiting.name = naming.name.or(waiting.name.take());
+        waiting.asked.extend(naming.asked);
+    }
+
+    pub(crate) fn take_naming(&self) -> Option<Naming> {
+        let mut state = self.state.lock().expect("agent queue poisoned");
+        state.naming.take()
+    }
+
     /// 有值得起一轮的通知；[`leave`](Self::leave) 留下的不算。
     pub fn has_notices(&self) -> bool {
         let state = self.state.lock().expect("agent queue poisoned");
         state.notices.iter().any(|notice| notice.item.wakes)
     }
 
-    /// 排着的都是 [`leave`](Self::leave) 留下的。
+    /// 排着的都是不急的：[`leave`](Self::leave) 留下的，和会话名。
     pub fn has_only_left(&self) -> bool {
         let state = self.state.lock().expect("agent queue poisoned");
-        !state.notices.is_empty() && state.notices.iter().all(|notice| !notice.item.wakes)
+        let waiting = !state.notices.is_empty() || state.naming.is_some();
+        waiting && state.notices.iter().all(|notice| !notice.item.wakes)
     }
 
     /// 收回还没读到的一句插话，或者还没送到的一条通知；已经晚了时返回 false。
@@ -254,6 +280,7 @@ impl AgentQueue {
     pub(crate) fn reset(&self) {
         self.clear();
         self.take_notices();
+        self.take_naming();
     }
 
     /// 有用户消息在排队；通知另见 [`has_notices`](Self::has_notices)。
@@ -378,6 +405,44 @@ mod tests {
         waiting.await;
         queue.pop_steering();
         assert!(futures::poll!(std::pin::pin!(queue.due())).is_pending());
+    }
+
+    /// 名字不急，也不为它起一轮；几次的花费合在一起，没起成的那次不冲掉起成的。
+    #[test]
+    fn a_name_waits_like_a_notice_that_is_not_urgent() {
+        let asked = |tokens| {
+            vec![ReplyUsage {
+                usage: crate::Usage {
+                    total_tokens: tokens,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }]
+        };
+        let queue = AgentQueue::default();
+        assert!(!queue.has_only_left());
+        for (name, tokens) in [(None, 1), (Some("名字"), 2), (None, 3)] {
+            queue.name(Naming {
+                name: name.map(str::to_owned),
+                asked: asked(tokens),
+            });
+        }
+        assert!(queue.has_only_left() && !queue.has_notices() && !queue.has_items());
+        queue.post(CustomMessage {
+            custom_type: "job".into(),
+            content: "done".into(),
+            display: true,
+            details: None,
+        });
+        assert!(!queue.has_only_left());
+        let expected = Naming {
+            name: Some("名字".into()),
+            asked: [asked(1), asked(2), asked(3)].concat(),
+        };
+        assert_eq!(queue.take_naming(), Some(expected));
+        queue.name(Naming::default());
+        queue.reset();
+        assert_eq!(queue.take_naming(), None);
     }
 
     #[test]

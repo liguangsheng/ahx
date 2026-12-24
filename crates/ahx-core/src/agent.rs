@@ -172,15 +172,25 @@ impl Agent {
     }
 
     /// 空闲时把 [`leave`](AgentQueue::leave) 留下的通知先记进会话，不请求模型，下一次请求自然带上。
-    /// 前面还有值得起一轮的在排队时不动，免得次序颠倒。
+    /// 前面还有值得起一轮的在排队时不动，免得次序颠倒。自动起的会话名也在这时记下。
     pub fn settle_notices(&mut self, mut emit: impl FnMut(AgentEvent)) {
+        self.settle_naming(&mut emit);
         for notice in self.queue.take_left() {
             self.append_message(Message::Custom(notice), &mut emit);
         }
     }
 
+    fn settle_naming(&mut self, emit: &mut impl FnMut(AgentEvent)) {
+        if let Some(crate::Naming { name, asked }) = self.queue.take_naming() {
+            let name = name.map(normalize_session_name);
+            let entry = self.push_entry(EntryPayload::SessionInfo { name, asked });
+            emit(AgentEvent::EntryAppended { entry });
+        }
+    }
+
     /// 请求模型之前先送到后台的事的结果，再让插件插话；都写入日志，随这次请求发出。
     fn append_custom_messages(&mut self, round: usize, emit: &mut impl FnMut(AgentEvent)) {
+        self.settle_naming(emit);
         for notice in self.queue.take_notices() {
             self.append_message(Message::Custom(notice), emit);
         }
@@ -317,9 +327,14 @@ impl Agent {
         self.begin_session();
     }
 
+    /// 记下用户起的名字。还没记下的自动起的名字不要了，它花的照记。
     pub fn record_session_name(&mut self, name: Option<String>) -> Option<String> {
         let name = name.map(normalize_session_name);
-        self.push_entry(EntryPayload::SessionInfo { name: name.clone() });
+        let naming = self.queue.take_naming().unwrap_or_default();
+        self.push_entry(EntryPayload::SessionInfo {
+            name: name.clone(),
+            asked: naming.asked,
+        });
         name.filter(|name| !name.is_empty())
     }
 

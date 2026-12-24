@@ -7,6 +7,7 @@ mod json;
 mod json_file;
 mod last_model;
 mod models;
+mod naming;
 mod prompt;
 mod roles;
 mod session;
@@ -48,6 +49,7 @@ pub use ahx_view as view;
 pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_header};
 pub use last_model::LastModel;
 pub use models::{ConnectedModel, Entry as ModelEntry, Switch as ModelSwitch};
+pub use naming::Namer;
 pub use prompt::PromptSource;
 pub use subagents::{Moment, Subagents, Watch};
 pub use trust::TrustChoice;
@@ -178,6 +180,8 @@ pub struct PreparedHost {
     pub goal: Goal,
     /// 这个项目的持久记忆；没打开时为 None。
     pub memory: Option<Memory>,
+    /// 给新会话起名；关掉了，或者没有界面时为 None。
+    pub namer: Option<Namer>,
     pub workspace: PathBuf,
     pub catalog: ModelCatalog,
     pub current_model: Option<usize>,
@@ -552,7 +556,8 @@ pub async fn prepare(
     };
     let mut resumed_name = None;
     let mut replies = Vec::new();
-    let resume_on_start = !options.no_session && options.resume_session && loaded_session.is_none();
+    let fresh = loaded_session.is_none();
+    let resume_on_start = !options.no_session && options.resume_session && fresh;
     let (mut agent, session_header, session_log) = match loaded_session.zip(saved_branch) {
         Some((loaded, saved)) => {
             replies = loaded.replies();
@@ -616,6 +621,10 @@ pub async fn prepare(
     if let Some(name) = &options.session_name {
         resumed_name = agent.record_session_name(Some(name.clone()));
     }
+    let namer = (options.interactive && config.auto_name).then(|| {
+        let queue = agent.queue_handle();
+        Namer::new(Arc::clone(&catalog), Arc::clone(&config), queue, fresh)
+    });
 
     let thinking_warning = (thinking_selection_explicit
         && agent.thinking_level() != requested_thinking_level)
@@ -633,6 +642,7 @@ pub async fn prepare(
         jobs,
         goal,
         memory,
+        namer,
         workspace,
         catalog,
         current_model,

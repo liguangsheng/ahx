@@ -445,7 +445,7 @@ pub(crate) fn entry_text(entry: &Entry) -> String {
             provider, model_id, ..
         } => format!("{provider}/{model_id}"),
         EntryPayload::ThinkingLevelChange { level } => level.to_string(),
-        EntryPayload::SessionInfo { name } => name.clone().unwrap_or_default(),
+        EntryPayload::SessionInfo { name, .. } => name.clone().unwrap_or_default(),
         EntryPayload::ContextOmission { target_id } => target_id.clone(),
         EntryPayload::TurnStatus {
             outcome, ended_at, ..

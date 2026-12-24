@@ -163,7 +163,10 @@ pub enum EntryPayload {
         level: ThinkingLevel,
     },
     SessionInfo {
+        /// 没有写的不改名字，例如自动起名没有起成。
         name: Option<String>,
+        /// 为起名另发的请求各用了多少。
+        asked: Vec<ReplyUsage>,
     },
     Compaction(crate::CompactionEntry),
     ContextOmission {
@@ -802,6 +805,10 @@ impl AgentEvent {
                 message: Message::Assistant(reply),
             } => vec![reply.into()],
             Self::CompactionFinished { asked, .. } => asked.clone(),
+            Self::EntryAppended { entry } => match &entry.payload {
+                EntryPayload::SessionInfo { asked, .. } => asked.clone(),
+                _ => Vec::new(),
+            },
             _ => Vec::new(),
         }
     }

@@ -13,6 +13,7 @@ impl App {
         self.completion = None;
         self.main.transcript.follow();
         if !self.run_command(&prompt).await {
+            self.name_after(&prompt);
             self.main.queued_messages = self.agent_queue.follow_up(prompt);
         }
     }

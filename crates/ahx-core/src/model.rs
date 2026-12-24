@@ -113,7 +113,7 @@ pub(crate) fn stamp(reply: &mut AssistantMessage, model: &dyn Model) {
 }
 
 /// 发一次不进对话的请求，例如写摘要。用掉的都告诉 `count`：做完了、出错了，还是没等到结果就放下。
-pub(crate) async fn ask_aside(
+pub async fn ask_aside(
     model: &dyn Model,
     request: CompletionRequest<'_>,
     count: impl FnMut(ReplyUsage) + Send,

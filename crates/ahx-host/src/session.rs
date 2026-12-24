@@ -295,10 +295,11 @@ fn read_header(lines: &mut Lines<'_>) -> anyhow::Result<Value> {
     anyhow::bail!("Invalid session data")
 }
 
-/// `session_info` 里的会话名，空的不算。
-fn session_name(raw: &Value) -> Option<String> {
-    let name = raw["name"].as_str()?.trim();
-    (!name.is_empty()).then(|| name.to_owned())
+/// 换成一条 `session_info` 里的会话名，写着空的就是去掉名字；没有写的不变，例如自动起名没有起成。
+fn rename(name: &mut Option<String>, raw: &Value) {
+    if let Some(given) = raw["name"].as_str().map(str::trim) {
+        *name = (!given.is_empty()).then(|| given.to_owned());
+    }
 }
 
 pub(crate) fn entry_value(entry: &Entry) -> Value {
@@ -338,10 +339,14 @@ pub(crate) fn entry_value(entry: &Entry) -> Value {
             value["type"] = json!("thinking_level_change");
             value["thinkingLevel"] = json!(level.as_str());
         }
-        EntryPayload::SessionInfo { name } => {
+        EntryPayload::SessionInfo { name, asked } => {
             value["type"] = json!("session_info");
             if let Some(name) = name {
                 value["name"] = json!(name);
+            }
+            if !asked.is_empty() {
+                value["usage"] = usage_value(&combined(asked));
+                value["asked"] = asked_value(asked);
             }
         }
         EntryPayload::Compaction(compaction) => {
@@ -565,7 +570,7 @@ pub(crate) fn combined(replies: &[ReplyUsage]) -> ahx_core::Usage {
     total
 }
 
-/// 压缩时收到的各条回复。早先的会话只有合计，没写是哪个模型。
+/// 压缩或者起名时收到的各条回复。早先的会话只有合计，没写是哪个模型。
 fn read_asked(entry: &Value) -> Vec<ReplyUsage> {
     let read = |reply: &Value| ReplyUsage {
         provider: reply["provider"].as_str().map(str::to_owned),
@@ -632,6 +637,7 @@ fn parse_entry(value: &Value) -> Option<Entry> {
         },
         "session_info" => EntryPayload::SessionInfo {
             name: value.get("name").and_then(Value::as_str).map(str::to_owned),
+            asked: read_asked(value),
         },
         "compaction" => EntryPayload::Compaction(ahx_core::CompactionEntry {
             summary: value.get("summary")?.as_str()?.to_owned(),
@@ -852,7 +858,7 @@ fn summarize(path: &Path) -> Option<SessionSummary> {
         };
         let kind = field::<String>(head.kind);
         if kind.as_deref() == Some("session_info") {
-            name = session_name(&serde_json::from_slice(line).unwrap_or_default());
+            rename(&mut name, &serde_json::from_slice(line).unwrap_or_default());
         }
         if kind.as_deref() == Some("custom_message")
             && let Some(text) = said_in(line)
@@ -1188,6 +1194,7 @@ mod tests {
             Some("00000001"),
             EntryPayload::SessionInfo {
                 name: Some("pending name".into()),
+                asked: Vec::new(),
             },
         ));
         assert!(!path.exists());
@@ -1312,6 +1319,7 @@ mod tests {
                 Some("00000007"),
                 EntryPayload::SessionInfo {
                     name: Some("branch name".into()),
+                    asked: Vec::new(),
                 },
             ),
         ];

@@ -372,6 +372,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     app.jobs = prepared.jobs;
     app.goal = Some(prepared.goal);
     app.memory = prepared.memory;
+    app.namer = prepared.namer;
     app.auto_compact = prepared.auto_compact;
     app.shell = prepared.shell;
     app.session_store = Some(prepared.session_store);
@@ -736,6 +737,7 @@ async fn run_loop(
                 app.tick();
                 dirty |= app.poll_plugins();
                 dirty |= app.poll_goal();
+                dirty |= app.poll_name();
                 dirty |= app.poll_subagents().await;
                 dirty |= app.poll_questions();
                 if std::mem::take(&mut app.bell) {

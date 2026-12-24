@@ -236,7 +236,7 @@ pub(crate) fn describe(entry: &Entry, calls: &HashMap<String, String>) -> Vec<(T
         EntryPayload::ThinkingLevelChange { level } => {
             vec![(Token::Dim, format!("[thinking: {level}]"))]
         }
-        EntryPayload::SessionInfo { name } => {
+        EntryPayload::SessionInfo { name, .. } => {
             let name = name.as_deref().unwrap_or("empty");
             vec![(Token::Dim, format!("[title: {}]", one_line(name)))]
         }

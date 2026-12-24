@@ -2,7 +2,7 @@
 
 use super::{
     log::{Place, SessionLog},
-    parse_entry, read_header, read_usage, session_name,
+    parse_entry, read_header, read_usage, rename,
 };
 use ahx_core::{Branch, Entry, EntryPayload, Message, ReplyUsage, ThinkingLevel, context_start};
 use serde::{Deserialize, de::IgnoredAny};
@@ -78,7 +78,8 @@ enum Kind {
         /// 见 [`ahx_core::CompactionEntry::asked`]。
         asked: Vec<ReplyUsage>,
     },
-    CompactionFailure {
+    /// 不留在上下文里的，例如压缩失败、起会话名，为它们另发过的请求。
+    Aside {
         asked: Vec<ReplyUsage>,
     },
     Thinking(ThinkingLevel),
@@ -108,7 +109,7 @@ impl Directory {
                 continue;
             };
             if raw["type"] == "session_info" {
-                name = session_name(&raw);
+                rename(&mut name, &raw);
             }
             let Some(id) = raw["id"].as_str() else {
                 continue;
@@ -143,13 +144,13 @@ impl Directory {
         last.map(|item| item.id.as_str())
     }
 
-    /// 全部回复的用量，各条分支都算，压缩和插件另发的请求也算。
+    /// 全部回复的用量，各条分支都算，压缩、起名和插件另发的请求也算。
     pub(super) fn replies(&self) -> impl Iterator<Item = &ReplyUsage> {
         self.items.iter().flat_map(|item| match &item.kind {
             Kind::Reply(reply) => std::slice::from_ref(reply),
-            Kind::Plugin { asked, .. }
-            | Kind::Compaction { asked, .. }
-            | Kind::CompactionFailure { asked } => asked,
+            Kind::Plugin { asked, .. } | Kind::Compaction { asked, .. } | Kind::Aside { asked } => {
+                asked
+            }
             _ => &[],
         })
     }
@@ -335,7 +336,8 @@ impl Kind {
                 first_kept: compaction.first_kept_entry_id,
                 asked: compaction.asked,
             },
-            EntryPayload::CompactionFailure { asked, .. } => Self::CompactionFailure { asked },
+            EntryPayload::CompactionFailure { asked, .. }
+            | EntryPayload::SessionInfo { asked, .. } => Self::Aside { asked },
             EntryPayload::ThinkingLevelChange { level } => Self::Thinking(level),
             EntryPayload::ModelChange {
                 provider,
