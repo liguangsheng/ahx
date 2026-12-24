@@ -26,7 +26,7 @@ pub(crate) fn read(answer: &str) -> Option<Verdict> {
         true if says("unfinished") => Event::Limit,
         true => Event::Met,
         false if says("impossible") => Event::Impossible,
-        // 用户让它先停下。
+        // 用户让它先停下，或者缺只有用户给得了的东西。
         false if says("held") => Event::Paused,
         false if says("waiting") => Event::Waiting,
         false => Event::NotYet,
