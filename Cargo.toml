@@ -33,6 +33,7 @@ ahx-anthropic = { path = "crates/ahx-anthropic" }
 ahx-goal = { path = "plugins/ahx-goal" }
 ahx-google = { path = "crates/ahx-google" }
 ahx-host = { path = "crates/ahx-host" }
+ahx-memory = { path = "plugins/ahx-memory" }
 ahx-question = { path = "crates/ahx-question" }
 ahx-todo = { path = "plugins/ahx-todo" }
 ahx-tools = { path = "crates/ahx-tools" }

@@ -166,6 +166,7 @@ dependencies = [
  "ahx-crew",
  "ahx-goal",
  "ahx-google",
+ "ahx-memory",
  "ahx-openai",
  "ahx-question",
  "ahx-todo",
@@ -182,6 +183,16 @@ dependencies = [
  "tempfile",
  "time",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "ahx-memory"
+version = "0.1.0"
+dependencies = [
+ "ahx-core",
+ "serde_json",
+ "tempfile",
  "uuid",
 ]
 

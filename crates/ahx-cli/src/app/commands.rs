@@ -38,7 +38,7 @@ const fn command(
 }
 
 /// 顺序即空查询时的菜单顺序。
-pub(super) const COMMANDS: [Command; 16] = [
+pub(super) const COMMANDS: [Command; 17] = [
     command("model", "<provider/model>", "Select model", Needs::IdleMain),
     command(
         "tree",
@@ -91,6 +91,12 @@ pub(super) const COMMANDS: [Command; 16] = [
         "",
         "Stop everything in the background; inside a subagent, stop just it",
         Needs::Nothing,
+    ),
+    command(
+        "memory",
+        "[list|search <词>|read]",
+        "查看这个项目的持久记忆",
+        Needs::Main,
     ),
     command("plugins", "", "查看已加载的插件", Needs::Nothing),
     command("motion", "", "开关动画", Needs::Nothing),
@@ -183,6 +189,7 @@ impl App {
             "resume" => self.open_resume_picker(),
             "goal" => self.goal_command(goals::Command::parse(argument)).await,
             "stop" => self.stop_command().await,
+            "memory" => self.memory_command(argument),
             "plugins" => {
                 let text = if self.plugins.is_empty() {
                     "没有加载插件".into()

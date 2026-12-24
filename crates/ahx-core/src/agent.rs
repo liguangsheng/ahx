@@ -120,21 +120,15 @@ pub struct Agent {
 
 impl Agent {
     pub fn new(model: impl Model + 'static, tools: ToolRegistry, config: AgentConfig) -> Self {
-        let system_prompt = std::iter::once(config.system_prompt.as_str())
-            .chain(tools.system_prompts().iter().map(String::as_str))
-            .chain(config.append_system_prompt.as_deref())
-            .filter(|part| !part.trim().is_empty())
-            .collect::<Vec<_>>()
-            .join("\n\n");
         let thinking_level = model.thinking_settings().clamp(config.thinking_level);
         let context_usage = ContextUsage::new(model.context_window());
         let plugins = tools.active_plugins();
-        Self {
+        let mut agent = Self {
             model: Box::new(model),
             tools,
             config,
             session_id: uuid::Uuid::now_v7(),
-            system_prompt,
+            system_prompt: String::new(),
             system_prompt_renderer: None,
             thinking_level,
             context_usage,
@@ -143,7 +137,9 @@ impl Agent {
             queue: AgentQueue::default(),
             plugins,
             since_request: SinceRequest::default(),
-        }
+        };
+        agent.system_prompt = agent.compose_system_prompt(&agent.config.system_prompt);
+        agent
     }
 
     /// 已启用的插件。
@@ -215,12 +211,18 @@ impl Agent {
             return;
         };
         let base = renderer(self.model.as_ref());
-        self.system_prompt = std::iter::once(base.as_str())
-            .chain(self.tools.system_prompts().iter().map(String::as_str))
+        self.system_prompt = self.compose_system_prompt(&base);
+    }
+
+    /// 基础提示词，接上插件的说明和追加段。
+    fn compose_system_prompt(&self, base: &str) -> String {
+        let plugins = self.plugins.system_prompts(self.session_id);
+        std::iter::once(base)
+            .chain(plugins.iter().map(String::as_str))
             .chain(self.config.append_system_prompt.as_deref())
             .filter(|part| !part.trim().is_empty())
             .collect::<Vec<_>>()
-            .join("\n\n");
+            .join("\n\n")
     }
 
     /// 之后每条新条目都记进 `log`；已有的条目应当已经在里面。
@@ -451,6 +453,8 @@ impl Agent {
             });
         match result {
             Ok(mut result) => {
+                // 前面的缓存反正作废了，趁这时让插件更新自己那一段。
+                self.refresh_system_prompt();
                 let system_message = Some(SystemMessage {
                     content: self.system_prompt.clone(),
                 });

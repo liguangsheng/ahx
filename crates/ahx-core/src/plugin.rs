@@ -1,6 +1,6 @@
 use crate::{
     agent::Stop,
-    types::{CustomMessage, Entry, ImageContent, ToolContext, ToolDefinition},
+    types::{CustomMessage, Entry, ImageContent, SessionId, ToolContext, ToolDefinition},
 };
 use async_trait::async_trait;
 use serde_json::Value;
@@ -106,7 +106,9 @@ pub trait Plugin: Send + Sync {
         Vec::new()
     }
 
-    fn system_prompt(&self) -> Option<String> {
+    /// 接在系统提示词后面的一段。只在拼系统提示词时问：会话开始和续接、换分支或模型，以及压缩时；
+    /// 平时不问，免得内容一变，整段对话的缓存就作废。
+    fn system_prompt(&self, _: SessionId) -> Option<String> {
         None
     }
 
@@ -135,6 +137,13 @@ pub struct Plugins(Vec<Arc<dyn Plugin>>);
 impl Plugins {
     pub fn manifests(&self) -> Vec<PluginManifest> {
         self.0.iter().map(|plugin| plugin.manifest()).collect()
+    }
+
+    pub(crate) fn system_prompts(&self, session: SessionId) -> Vec<String> {
+        let prompts = self.0.iter();
+        prompts
+            .filter_map(|plugin| plugin.system_prompt(session))
+            .collect()
     }
 
     pub(crate) fn load_branch(&self, history: History<'_>) {
@@ -193,7 +202,6 @@ pub struct ToolRegistry {
     names: Vec<String>,
     tool_prompts: BTreeMap<String, ToolPrompt>,
     manifests: Vec<PluginManifest>,
-    prompts: Vec<String>,
     plugins: Vec<Registered>,
 }
 
@@ -222,12 +230,6 @@ impl ToolRegistry {
         }
 
         let tools = self.add(plugin.tools())?;
-        if let Some(prompt) = plugin
-            .system_prompt()
-            .filter(|value| !value.trim().is_empty())
-        {
-            self.prompts.push(prompt);
-        }
         self.manifests.push(manifest);
         self.plugins.push(Registered {
             plugin: Arc::new(plugin),
@@ -315,10 +317,6 @@ impl ToolRegistry {
 
     pub fn manifests(&self) -> &[PluginManifest] {
         &self.manifests
-    }
-
-    pub fn system_prompts(&self) -> &[String] {
-        &self.prompts
     }
 
     /// 插件重建状态要看的：它们的工具，没有选中的也算，以前的会话里可能有结果；

@@ -24,6 +24,7 @@ use ahx_background::BackgroundPlugin;
 use ahx_core::{AgentConfig, ToolRegistry};
 use ahx_crew::Crew;
 use ahx_goal::Goal;
+use ahx_memory::Memory;
 use ahx_tools::{FileTools, jobs::Jobs};
 use anyhow::{Context, Result, bail};
 use config::{Overrides, Reference, Settings};
@@ -64,6 +65,11 @@ pub mod jobs {
 /// 用户设下的目标。
 pub mod goals {
     pub use ahx_goal::{Command, Goal, Outcome, Status};
+}
+
+/// 持久记忆。
+pub mod memories {
+    pub use ahx_memory::{Entry, Memory};
 }
 
 #[derive(Clone, Debug, Default)]
@@ -170,6 +176,8 @@ pub struct PreparedHost {
     pub jobs: Jobs,
     /// `/goal` 设下的目标。
     pub goal: Goal,
+    /// 这个项目的持久记忆；没打开时为 None。
+    pub memory: Option<Memory>,
     pub workspace: PathBuf,
     pub catalog: ModelCatalog,
     pub current_model: Option<usize>,
@@ -253,6 +261,7 @@ pub async fn prepare(
         no_motion: options.no_motion,
     })?;
     config.workspace = config.workspace.canonicalize()?;
+    config.memory = config.memory.map(|root| home.join(root));
     let mut model_warnings = Vec::new();
     if let Some(error) = unusable {
         let (provider, model) = (&config.provider, &config.model);
@@ -524,6 +533,7 @@ pub async fn prepare(
         crew,
         jobs,
         goal,
+        memory,
         ..
     } = toolset;
     let prompt_template = prompt::render(&prompt, &registry, &workspace, &loaded_skills.skills);
@@ -620,6 +630,7 @@ pub async fn prepare(
         subagents,
         jobs,
         goal,
+        memory,
         workspace,
         catalog,
         current_model,
@@ -683,6 +694,7 @@ struct Toolset {
     crew: Crew,
     jobs: Jobs,
     goal: Goal,
+    memory: Option<Memory>,
 }
 
 /// 登记并选好工具。派活的插件还没登记：有哪些角色要等决定信不信任项目之后才知道，
@@ -713,6 +725,11 @@ fn toolset(
     registry.register_plugin(ahx_ask::AskPlugin::new(questions.clone()))?;
     registry.register_plugin(BackgroundPlugin::new(jobs.clone(), shell))?;
     registry.register_plugin(goal.clone())?;
+    let memory = config.memory.clone();
+    let memory = memory.map(|root| Memory::new(root, &config.workspace));
+    if let Some(memory) = &memory {
+        registry.register_plugin(memory.clone())?;
+    }
 
     let mut names = registry.names().to_vec();
     names.extend(ahx_agent::TOOLS.map(String::from));
@@ -748,6 +765,7 @@ fn toolset(
         crew,
         jobs,
         goal,
+        memory,
     })
 }
 

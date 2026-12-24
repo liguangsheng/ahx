@@ -67,6 +67,8 @@ pub(crate) struct Settings {
     #[serde(flatten)]
     pub(crate) interface: InterfaceSettings,
     pub(crate) skills: Vec<PathBuf>,
+    /// 持久记忆放在哪个目录，写了就是打开；相对路径基于配置目录。
+    pub(crate) memory: Option<PathBuf>,
     pub(crate) retry: RetrySettings,
     pub(crate) compaction: CompactionSettingsConfig,
 }
@@ -334,6 +336,7 @@ pub(crate) struct Config {
     pub(crate) no_motion: bool,
     pub(crate) interface: InterfaceSettings,
     pub(crate) skills: Vec<PathBuf>,
+    pub(crate) memory: Option<PathBuf>,
     pub(crate) retry: RetryConfig,
     pub(crate) compaction: ahx_core::CompactionSettings,
 }
@@ -585,6 +588,7 @@ impl Settings {
             no_motion,
             interface: self.interface.clone(),
             skills: self.skills.clone(),
+            memory: self.memory.clone().map(expand_tilde),
             retry,
             compaction: self.compaction.clone().into(),
         })

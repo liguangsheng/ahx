@@ -14,6 +14,7 @@ mod goal_tests;
 #[cfg(test)]
 mod job_tests;
 mod keys;
+mod memory;
 mod model;
 #[cfg(test)]
 mod model_tests;
@@ -67,6 +68,7 @@ use ahx_host::{
     SessionStore, Shell, Subagents, ThinkingLevel, TurnEndReason, Usage,
     goals::{self, Goal},
     jobs::Jobs,
+    memories::Memory,
     view::{LiveView, PluginView},
 };
 use ratatui::{layout::Rect, style::Color, text::Line};
@@ -224,6 +226,8 @@ pub(crate) struct App {
     pub(crate) goal: Option<Goal>,
     /// 名单上面写着目标的那一行。
     pub(crate) goal_line: Option<GoalLine>,
+    /// 这个项目的持久记忆；没打开时为 None。
+    pub(crate) memory: Option<Memory>,
     /// 用户刚中断过，后台送来的结果先留着，等他说话时一起送达。
     quiet: bool,
 
@@ -269,6 +273,7 @@ impl App {
             roster: Vec::new(),
             goal: None,
             goal_line: None,
+            memory: None,
             quiet: false,
             live_views: Vec::new(),
             plugin_views: Vec::new(),
