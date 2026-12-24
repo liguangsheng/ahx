@@ -4,7 +4,37 @@ use crate::types::{
     ThinkingSettings, Usage,
 };
 use async_trait::async_trait;
+use regex::Regex;
+use std::sync::LazyLock;
 use thiserror::Error;
+
+/// 重发可能成功的错误文本。取自 Pi 的 `retry.js`，另加网关的几种。
+static TRANSIENT: LazyLock<Regex> = LazyLock::new(|| {
+    let patterns = [
+        r"overloaded",
+        r"server_busy",
+        r"rate.?limit",
+        r"too many requests",
+        // 状态码要单独成词，夹在请求编号里的不算。
+        r"(?:^|[^a-z0-9])(?:429|500|502|503|504|520|524|525|529)(?:$|[^a-z0-9])",
+        r"(?:service|temporarily).?unavailable",
+        r"server.?error",
+        r"internal.?error",
+        r"network.?error",
+        // Anthropic 的服务端故障，网关也照着用。
+        r#""type"\s*:\s*"api_error""#,
+        // 网关的上游失败了，或者它排队已满；重发时会换到别的账号。
+        r"upstream",
+        r"gateway_queue_full",
+        r"connection",
+        r"socket",
+        r"terminated",
+        r"timed? ?out",
+        r"stream ended",
+        r"fetch failed",
+    ];
+    Regex::new(&format!("(?i){}", patterns.join("|"))).expect("transient pattern")
+});
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RetryInfo {
@@ -49,6 +79,19 @@ impl ModelError {
         }
     }
 
+    /// 服务端按格式写在流里的错误。没有状态码，看文字里有没有写明是一时的；
+    /// `details` 是说明以外的部分，例如 `{"type":"api_error"}`。
+    pub fn in_stream(message: String, details: &str) -> Self {
+        if is_refusal(&message) || !is_transient_error(&format!("{message} {details}")) {
+            return Self::Api(message);
+        }
+        Self::RetryableApi {
+            message,
+            status: None,
+            retry_after_ms: None,
+        }
+    }
+
     /// 只有说明、没有状态码的错误，例如网关写在流里的，看不出该不该重发：当作可以，
     /// 和流断了一样。说明里看得出不该的除外：额度用完了，或者模型拒绝回答。
     pub fn without_status(self) -> Self {
@@ -73,40 +116,14 @@ fn is_quota_error(error: &str) -> bool {
         "billing",
         "out of budget",
         "usage limit",
+        "usage_limit",
     ]
     .iter()
     .any(|pattern| lower.contains(pattern))
 }
 
 pub(crate) fn is_transient_error(error: &str) -> bool {
-    if is_quota_error(error) {
-        return false;
-    }
-    let lower = error.to_ascii_lowercase();
-    [
-        "overloaded",
-        "server_busy",
-        "rate limit",
-        "too many requests",
-        "temporarily unavailable",
-        "connection",
-        "terminated",
-        "timeout",
-        "timed out",
-        "socket",
-        "503",
-        "529",
-        "500",
-        "502",
-        "504",
-        "520",
-        "524",
-        "525",
-        "stream ended",
-        "fetch failed",
-    ]
-    .iter()
-    .any(|pattern| lower.contains(pattern))
+    !is_quota_error(error) && TRANSIENT.is_match(error)
 }
 
 pub type TextSink<'a> = dyn FnMut(&str) + Send + 'a;

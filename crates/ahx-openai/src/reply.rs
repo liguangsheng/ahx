@@ -14,45 +14,13 @@ struct Chunk {
 }
 
 fn classify_api_error(error: &Value) -> ModelError {
-    let detail = error["message"].as_str().unwrap_or("unknown error");
+    let detail = error["message"].as_str().or(error.as_str());
+    let detail = detail.unwrap_or("unknown error");
     let message = match crate::error_code(error, detail).trim() {
         "" => detail.to_owned(),
         code => format!("{code}: {detail}"),
     };
-    let text = format!("{message} {error}").to_ascii_lowercase();
-    let quota = [
-        "insufficient_quota",
-        "quota exceeded",
-        "out of budget",
-        "billing",
-        "usage limit",
-    ]
-    .iter()
-    .any(|pattern| text.contains(pattern));
-    if quota {
-        ModelError::Api(message)
-    } else if [
-        "overloaded",
-        "rate limit",
-        "rate_limit",
-        "too many requests",
-        "temporarily unavailable",
-        "server error",
-        "internal error",
-        "upstream",
-        "gateway_queue_full",
-    ]
-    .iter()
-    .any(|pattern| text.contains(pattern))
-    {
-        ModelError::RetryableApi {
-            message,
-            status: None,
-            retry_after_ms: None,
-        }
-    } else {
-        ModelError::Api(message)
-    }
+    ModelError::in_stream(message, &error.to_string())
 }
 
 #[derive(Default, Deserialize)]
@@ -453,10 +421,15 @@ mod tests {
             &json!({"code":"gateway_queue_full","message":"Too many pending requests"}),
         );
         assert!(matches!(queued, ModelError::RetryableApi { .. }));
+        // OpenRouter 的错误码是数字。
+        let provider = classify_api_error(&json!({"code":502,"message":"Provider returned error"}));
+        assert!(matches!(provider, ModelError::RetryableApi { .. }));
         let quota = classify_api_error(&json!({"code":"insufficient_quota","message":"quota"}));
         assert!(matches!(quota, ModelError::Api(_)));
         let invalid = classify_api_error(&json!({"message":"invalid parameter"}));
         assert!(matches!(invalid, ModelError::Api(message) if message == "invalid parameter"));
+        let bare = classify_api_error(&json!("model not found"));
+        assert!(matches!(bare, ModelError::Api(message) if message == "model not found"));
         // 说明只有中文时，靠错误码才看得出是哪种错。
         let blocked = classify_api_error(&json!({"code":"content_blocked","message":"请换个说法"}));
         assert!(

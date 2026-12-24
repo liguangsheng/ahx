@@ -684,6 +684,11 @@ async fn unusable_whole_replies_say_what_came_back() {
             "Overloaded",
         ),
         (
+            r#"{"type":"error","error":{"type":"api_error","message":"Unable to complete"}}"#,
+            true,
+            "Unable to complete",
+        ),
+        (
             r#"{"error":{"type":"invalid_request_error","message":"bad tools"}}"#,
             false,
             "bad tools",
@@ -821,7 +826,7 @@ fn the_error_code_is_kept() {
 #[tokio::test]
 async fn an_error_written_into_the_stream_reads_the_same_as_a_whole_one() {
     let failure =
-        br#"{"type":"error","error":{"type":"api_error","message":"prompt is too long"}}"#;
+        br#"{"type":"error","error":{"type":"new_api_error","message":"prompt is too long"}}"#;
     let whole = answered(false, "application/json", failure.to_vec()).await;
     let whole = whole.reply.unwrap_err();
     assert!(whole.to_string().ends_with("prompt is too long"));

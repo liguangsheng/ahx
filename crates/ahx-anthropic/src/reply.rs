@@ -39,21 +39,12 @@ impl Reply {
     pub(super) fn parse_error(&self, data: &str) -> ModelError {
         let parsed: Value = serde_json::from_str(data).unwrap_or_default();
         let error = &parsed["error"];
-        let kind = error["type"].as_str().unwrap_or_default();
         let detail = error["message"].as_str().unwrap_or(data);
         let message = match crate::error_code(error, detail) {
             Some(code) => format!("{code}: {detail}"),
             None => detail.to_owned(),
         };
-        if matches!(kind, "overloaded_error" | "rate_limit_error") {
-            ModelError::RetryableApi {
-                message,
-                status: None,
-                retry_after_ms: None,
-            }
-        } else {
-            ModelError::Api(message)
-        }
+        ModelError::in_stream(message, &error.to_string())
     }
 
     pub(super) fn push(

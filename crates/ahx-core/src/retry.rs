@@ -206,6 +206,46 @@ mod tests {
         }
     }
 
+    /// 流里的错误只能看文字：说明、错误码和类型，有一处看得出是一时的就重发。
+    #[test]
+    fn an_error_in_the_stream_is_judged_by_its_text() {
+        let partial = |message: &str, details: &str| {
+            let error = ModelError::in_stream(message.into(), details);
+            delays(RetryStrategy::Partial, &CallFailure::from_error(&error))
+        };
+        for (message, details) in [
+            ("Unable to complete this", r#"{"type":"api_error"}"#),
+            ("Request took too long", r#"{"type":"timeout_error"}"#),
+            ("Please slow down", r#"{"type":"rate_limit_error"}"#),
+            ("server_error: Sorry about that!", ""),
+            ("litellm.InternalServerError: boom", ""),
+            ("bad response status code 502", ""),
+            ("Provider returned error", r#"{"code":502}"#),
+            ("Upstream response stream timed out", ""),
+            ("do request failed", r#"{"type":"upstream_error"}"#),
+            ("gateway_queue_full: Too many pending requests", ""),
+        ] {
+            assert_eq!(partial(message, details), [10, 10], "{message} {details}");
+        }
+        for (message, details) in [
+            ("insufficient_quota: upstream timed out", ""),
+            ("billing: upstream timeout", ""),
+            ("usage limit reached after timeout", ""),
+            (
+                "Try again after a timeout",
+                r#"{"code":"subscription_sharing_usage_limit_exceeded"}"#,
+            ),
+            ("input exceeds the context window after timeout", ""),
+            ("blocked: cyber_policy", r#"{"type":"api_error"}"#),
+            ("invalid_api_key", ""),
+            ("bad tools", r#"{"type":"invalid_request_error"}"#),
+            ("sensitive words detected", r#"{"type":"new_api_error"}"#),
+            ("unknown parameter (request id: 20261224502a)", ""),
+        ] {
+            assert!(partial(message, details).is_empty(), "{message} {details}");
+        }
+    }
+
     #[test]
     fn strategy_decides_which_failures_are_retried() {
         let permanent = CallFailure::from_error(&ModelError::Api("HTTP 401: denied".into()));

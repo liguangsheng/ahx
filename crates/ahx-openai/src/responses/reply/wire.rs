@@ -1,16 +1,17 @@
 use serde::Deserialize;
-use serde_json::value::RawValue;
+use serde_json::{Value, value::RawValue};
 
 #[derive(Deserialize)]
 pub(super) struct Event {
-    #[serde(rename = "type")]
+    #[serde(rename = "type", default)]
     pub(super) kind: String,
     pub(super) output_index: Option<usize>,
     pub(super) item: Option<Box<RawValue>>,
     pub(super) response: Option<Box<RawValue>>,
     pub(super) delta: Option<String>,
     pub(super) arguments: Option<String>,
-    pub(super) code: Option<String>,
+    pub(super) error: Option<Value>,
+    pub(super) code: Option<Value>,
     pub(super) message: Option<String>,
 }
 
@@ -43,7 +44,7 @@ pub(super) struct Content {
 pub(super) struct Response {
     pub(super) status: Option<String>,
     pub(super) incomplete_details: Option<IncompleteDetails>,
-    pub(super) error: Option<ResponseError>,
+    pub(super) error: Option<Value>,
     #[serde(default)]
     pub(super) output: Vec<Box<RawValue>>,
     pub(super) usage: Option<Usage>,
@@ -52,12 +53,6 @@ pub(super) struct Response {
 #[derive(Deserialize)]
 pub(super) struct IncompleteDetails {
     pub(super) reason: Option<String>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct ResponseError {
-    pub(super) code: Option<String>,
-    pub(super) message: Option<String>,
 }
 
 #[derive(Deserialize)]

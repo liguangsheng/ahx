@@ -3,7 +3,7 @@ mod wire;
 use ahx_core::{
     AssistantMessage, ContentBlock, ModelError, StopReason, StreamDelta, ToolCall, Usage,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use wire::{Event, Item, Response, backfill_encrypted_content, encode_text_signature, parse_item};
 
@@ -128,32 +128,27 @@ impl Reply {
                     .map_err(|error| ModelError::Response(error.to_string()))?;
                 self.finish_response(response, on_delta)?;
             }
-            "error" => {
-                let code = event.code.as_deref().unwrap_or("unknown");
-                let message = event.message.as_deref().unwrap_or("no message");
-                return Err(classify_stream_error(format!(
-                    "Error Code {code}: {message}"
-                )));
-            }
             "response.failed" => {
                 let response = event
                     .response
                     .as_deref()
                     .and_then(|raw| serde_json::from_str::<Response>(raw.get()).ok());
-                let message = response
-                    .and_then(|response| {
-                        self.report_usage(response.usage, on_delta);
-                        response.error
-                    })
-                    .map(|error| {
-                        format!(
-                            "{}: {}",
-                            error.code.as_deref().unwrap_or("unknown"),
-                            error.message.as_deref().unwrap_or("no message")
-                        )
-                    })
-                    .unwrap_or_else(|| "Unknown error (no error details in response)".into());
-                return Err(classify_stream_error(message));
+                let error = response.and_then(|response| {
+                    self.report_usage(response.usage, on_delta);
+                    response.error
+                });
+                return Err(failed(error.or(event.error)));
+            }
+            // 文档写在最外层，实际多半放在 `error` 里；有的网关只有 `error`，连 `type` 都没有。
+            kind if kind == "error" || event.error.is_some() => {
+                let outer = || json!({"code": event.code, "message": event.message});
+                let error = event.error.unwrap_or_else(outer);
+                return Err(reported("Error Code ", &error));
+            }
+            "" => {
+                return Err(ModelError::Response(
+                    "response event did not include type".into(),
+                ));
             }
             _ => {}
         }
@@ -424,17 +419,7 @@ impl Reply {
                 ));
             }
             Some("failed" | "cancelled") => {
-                let error = response.error.map_or_else(
-                    || "Unknown error (no error details in response)".into(),
-                    |error| {
-                        format!(
-                            "{}: {}",
-                            error.code.as_deref().unwrap_or("unknown"),
-                            error.message.as_deref().unwrap_or("no message")
-                        )
-                    },
-                );
-                return Err(classify_stream_error(error));
+                return Err(failed(response.error));
             }
             Some("queued" | "in_progress") | None => self.message.stop_reason = StopReason::Stop,
             Some(status) => {
@@ -488,52 +473,25 @@ fn parse_event_item(event: &Event) -> Result<Item, ModelError> {
     parse_item(raw).map_err(ModelError::Response)
 }
 
-fn classify_stream_error(message: String) -> ModelError {
-    let lower = message.to_ascii_lowercase();
-    if ahx_core::is_context_overflow(
-        &AssistantMessage {
-            api: None,
-            provider: None,
-            model: None,
-            content: Vec::new(),
-            usage: Usage::default(),
-            stop_reason: StopReason::Error,
-            error_message: Some(message.clone()),
-        },
-        0,
-    ) || [
-        "insufficient_quota",
-        "quota exceeded",
-        "billing",
-        "usage limit",
-    ]
-    .iter()
-    .any(|pattern| lower.contains(pattern))
-    {
-        return ModelError::Api(message);
+/// 服务端报的错，说明前面写上错误码，没有就写类型，例如 `server_error: Sorry about that!`。
+fn reported(prefix: &str, error: &Value) -> ModelError {
+    let text = |key: &str| match &error[key] {
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    };
+    let code = text("code").or_else(|| text("type"));
+    let code = code.as_deref().unwrap_or("unknown");
+    let message = text("message").or_else(|| error.as_str().map(str::to_owned));
+    let message = message.as_deref().unwrap_or("no message");
+    ModelError::in_stream(format!("{prefix}{code}: {message}"), &error.to_string())
+}
+
+fn failed(error: Option<Value>) -> ModelError {
+    match error {
+        Some(error) => reported("", &error),
+        None => ModelError::Api("Unknown error (no error details in response)".into()),
     }
-    if [
-        "rate limit",
-        "rate_limit",
-        "overloaded",
-        "server_error",
-        "temporarily unavailable",
-        "timeout",
-        "timed out",
-        // 网关的错误码：排队已满、某个上游账号失败，重发时会换到别的账号。
-        "gateway_queue_full",
-        "upstream_error",
-    ]
-    .iter()
-    .any(|pattern| lower.contains(pattern))
-    {
-        return ModelError::RetryableApi {
-            message,
-            status: None,
-            retry_after_ms: None,
-        };
-    }
-    ModelError::Api(message)
 }
 
 #[cfg(test)]
@@ -638,33 +596,71 @@ mod tests {
         }
     }
 
+    /// 同一个错误，文档写在最外层，实际多半放在 `error` 里，有的网关连 `type` 都没有。
     #[test]
-    fn stream_error_codes_distinguish_retryable_and_permanent_failures() {
-        for message in [
-            "rate_limit_exceeded",
-            "gateway_queue_full: Too many pending requests, please retry later",
-            "upstream_error: Upstream request failed",
+    fn errors_read_the_same_however_they_are_written() {
+        let read = |event: Value| {
+            Reply::new(&config())
+                .push(&event.to_string(), &mut |_| {})
+                .unwrap_err()
+        };
+        let error = json!({"type": "server_error", "code": null, "message": "boom"});
+        for event in [
+            json!({"type": "error", "code": "server_error", "message": "boom"}),
+            json!({"type": "error", "error": error}),
+            json!({"error": error}),
         ] {
-            assert!(
-                matches!(
-                    classify_stream_error(message.into()),
-                    ModelError::RetryableApi { .. }
-                ),
-                "{message}"
+            assert_eq!(
+                read(event.clone()).to_string(),
+                "model API error: Error Code server_error: boom",
+                "{event}"
             );
         }
-        for message in [
-            "insufficient_quota: upstream timed out",
-            "billing: upstream timeout",
-            "usage limit reached after timeout",
-            "input exceeds the context window after timeout",
-            "invalid_api_key",
-            "invalid_request_error",
+        for event in [
+            json!({"type": "response.failed", "response": {"status": "failed", "error": error}}),
+            json!({"type": "response.failed", "error": error}),
         ] {
-            assert!(
-                matches!(classify_stream_error(message.into()), ModelError::Api(_)),
-                "{message}"
+            assert_eq!(
+                read(event.clone()).to_string(),
+                "model API error: server_error: boom",
+                "{event}"
             );
         }
+
+        for (error, expected, retries) in [
+            (
+                json!({"code": 502, "message": "boom"}),
+                "Error Code 502: boom",
+                true,
+            ),
+            (
+                json!({"type": "server_error", "code": "do_request_failed", "message": "boom"}),
+                "Error Code do_request_failed: boom",
+                true,
+            ),
+            (
+                json!({"type": "invalid_request_error", "message": "bad tools"}),
+                "Error Code invalid_request_error: bad tools",
+                false,
+            ),
+            (
+                json!("model not found"),
+                "Error Code unknown: model not found",
+                false,
+            ),
+        ] {
+            let error = read(json!({"type": "error", "error": error}));
+            assert!(error.to_string().ends_with(expected), "{error}");
+            assert_eq!(error.retry_info().is_some(), retries, "{error}");
+        }
+    }
+
+    /// 别的协议的回复没有 `type`，多半是 `api` 写错了，不能当作没看见。
+    #[test]
+    fn events_without_a_type_are_not_ignored() {
+        let error = Reply::new(&config())
+            .push(r#"{"choices":[]}"#, &mut |_| {})
+            .unwrap_err();
+        assert!(matches!(error, ModelError::Response(_)), "{error}");
     }
 }
