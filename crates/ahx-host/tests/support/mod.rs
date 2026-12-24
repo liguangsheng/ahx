@@ -169,9 +169,15 @@ impl Rig {
         self.root.path().join("work").canonicalize().unwrap()
     }
 
-    /// 交互模式，会话写在临时目录里。
+    /// 全局配置目录。
+    pub fn home(&self) -> PathBuf {
+        self.root.path().join("home")
+    }
+
+    /// 交互模式，配置和会话都在临时目录里。
     pub fn options(&self) -> StartupOptions {
         StartupOptions {
+            home: Some(self.home()),
             config_path: Some(self.root.path().join("settings.json")),
             workspace: Some(self.work()),
             session_dir: Some(self.root.path().join("sessions")),

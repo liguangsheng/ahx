@@ -244,6 +244,7 @@ async fn run() -> Result<ExitCode> {
         bail!("打印和 JSON 模式需要消息参数或 stdin 输入");
     }
     let options = StartupOptions {
+        home: None,
         config_path: args.config,
         provider: args.provider,
         model: args.model,

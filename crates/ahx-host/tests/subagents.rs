@@ -292,6 +292,11 @@ async fn unfinished_business_is_settled_after_resuming_or_forking() {
     }
 }
 
+/// 压缩时另发的请求，没有角色。
+fn asks_for_a_summary(body: &Value) -> bool {
+    system(body).starts_with("You are a context summarization assistant.")
+}
+
 /// 子代理自己压缩之后，任务原文还在。
 #[tokio::test]
 async fn the_task_survives_compaction() {
@@ -299,8 +304,7 @@ async fn the_task_survives_compaction() {
     let rig = Rig::new(move |body: &Value| {
         let said = said(body);
         match said.last() {
-            // 压缩时另发的请求，没有角色。
-            _ if system(body).contains("summar") => Answer::Say("## Goal\nsomething".into()),
+            _ if asks_for_a_summary(body) => Answer::Say("## Goal\nsomething".into()),
             Some((_, text)) if text == "go" => Answer::Call(calls.clone()),
             Some((_, text)) if text == "keep every tab" => {
                 Answer::CallAt(35_000, vec![("read", json!({"path":"AGENTS.md"}))])
@@ -451,7 +455,7 @@ fn conversation(
                 });
                 Answer::Call(vec![("agent_send", input)])
             }
-            _ if system(body).contains("summar") => Answer::Say("## Goal\nsomething".into()),
+            _ if asks_for_a_summary(body) => Answer::Say("## Goal\nsomething".into()),
             _ => Answer::Say("ok".into()),
         }
     }

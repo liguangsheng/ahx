@@ -53,7 +53,7 @@
 
 ## 持久记忆
 
-- 插件是 `plugins/ahx-memory`，机制照 Claude Code，没有工具。系统提示词里只放固定的说明，索引从 `on_boundary` 送：放进系统提示词的话，索引一变，整段对话的缓存就作废。
+- 插件是 `plugins/ahx-memory`，机制照 Claude Code，没有工具。固定放在 ahx 自己的配置目录里，不和 Pi、Claude Code 共用，所以设置只是一个开关，不能指定目录。系统提示词里只放固定的说明，索引从 `on_boundary` 送：放进系统提示词的话，索引一变，整段对话的缓存就作废。
 - 文件工具不认识记忆。读到旧的要提醒、没读过不让覆盖、写入时补来历，这些由插件实现 `ahx_tools::FileRules`，host 建 `FileTools` 时交进去。
 - 看过什么按会话编号记（`History::session` 和 `ToolContext::session_id`）：文件工具是主会话和子代理共用的，混在一起的话，子代理读过的主会话也算读过。压缩和换分支之后清空，那时它已经看不到了。
 - 核对 Claude Code 的行为要抓它实际发出的请求：文档写索引最多载入 25KB，实际按字符数算。
@@ -78,6 +78,7 @@
 ## 检查
 
 - 提交前跑 `make verify`。
+- 宿主的测试用 `tests/support` 的 `Rig`，它把 `StartupOptions::home` 指到临时目录。不指的话读写的是开发者自己的 `~/.ahx`：有一项测试曾靠那里的 `SYSTEM.md` 才通过。
 - 改了发给模型的内容，用模拟服务抓实际的请求体，与 Pi 发出的逐字段对照；只看界面显示不算确认。
 - 改了界面，在真实终端里看一遍：窄窗口、展开和收起、忙时和空闲时。改动较大时多跑随机操作：`AHX_RANDOM_SEEDS=200 cargo test random_input`。
 - 改完并且验证过，就直接提交、`make install`，不用先问。调用真实模型、修改 `~/.ahx/settings.json` 要先征得同意。

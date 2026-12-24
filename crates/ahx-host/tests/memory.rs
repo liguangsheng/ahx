@@ -6,17 +6,15 @@ mod support;
 
 use ahx_host::{CancellationToken, PreparedHost, StartupOptions};
 use serde_json::{Value, json};
-use std::{fs, path::PathBuf};
+use std::fs;
 use support::{Answer, Rig, from_subagent, said, system, turn};
 
-/// 在设置里打开；写成相对路径，基于配置目录，那里不是临时的，所以这里写完整的。
-fn remembering(rig: &Rig) -> PathBuf {
+/// 在设置里打开。
+fn remembering(rig: &Rig) {
     let path = rig.options().config_path.unwrap();
     let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    let notes = path.with_file_name("notes");
-    settings["memory"] = json!(notes);
+    settings["memory"] = json!(true);
     fs::write(path, settings.to_string()).unwrap();
-    notes
 }
 
 fn put(host: &PreparedHost, name: &str, text: &str) {
@@ -53,8 +51,10 @@ async fn the_index_comes_before_the_user_and_never_changes_what_was_sent() {
     put(&host, "MEMORY.md", "- [一](one.md)\n- [二](two.md)\n");
     turn(&mut host, "hi").await;
     let first = request(&rig);
-    let directory = host.memory.as_ref().unwrap().directory().display();
-    assert!(system(&first).contains(&format!("Markdown files in {directory}")));
+    let directory = host.memory.as_ref().unwrap().directory();
+    assert_eq!(directory.parent().unwrap(), rig.home().join("memory"));
+    let place = format!("Markdown files in {}", directory.display());
+    assert!(system(&first).contains(&place));
     assert!(!system(&first).contains("one.md"));
     let words = heard(&first);
     assert!(words[0].ends_with("\n\n- [一](one.md)\n- [二](two.md)"));
@@ -191,8 +191,10 @@ async fn subagents_see_the_index_only() {
 #[tokio::test]
 async fn an_unusable_directory_is_reported_at_startup() {
     let rig = Rig::new(|_| Answer::Say("done".into()));
-    let notes = remembering(&rig);
+    remembering(&rig);
     assert!(rig.open(rig.options()).await.file_warnings.is_empty());
+    let notes = rig.home().join("memory");
+    fs::create_dir_all(rig.home()).unwrap();
     fs::write(&notes, "不是目录").unwrap();
     let mut host = rig.open(rig.options()).await;
     let warnings = &host.file_warnings;

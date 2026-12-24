@@ -643,14 +643,14 @@ Describe only what you can see. Quote text exactly.
 
 ### 持久记忆
 
-偏好、约定和决定可以跨会话留下来，机制同 Claude Code 的 auto memory。默认关闭，在 `settings.json` 里写放在哪个目录就是打开，相对路径基于 AHX 配置目录：
+偏好、约定和决定可以跨会话留下来，机制同 Claude Code 的 auto memory。默认关闭，在 `settings.json` 里打开：
 
 ```json
-{ "memory": "~/.agents/memory" }
+{ "memory": true }
 ```
 
-- 每个项目一个目录，例如 `/home/me/Projects/spore` 的在 `~/.agents/memory/-home-me-Projects-spore/memory/`。项目取往上最近的 Git 仓库根目录，worktree 算主仓库的，没有仓库时就是工作目录；换个项目读不到。
-- 一条记忆一个 Markdown 文件，`MEMORY.md` 是索引，一条一行。目录结构和格式都同 Claude Code，写成 `~/.claude/projects` 就和它共用一份。
+- 放在 AHX 配置目录的 `memory` 下面，每个项目一个目录，例如 `/home/me/Projects/spore` 的在 `~/.ahx/memory/-home-me-Projects-spore/`。项目取往上最近的 Git 仓库根目录，worktree 算主仓库的，没有仓库时就是工作目录；换个项目读不到。
+- 一条记忆一个 Markdown 文件，`MEMORY.md` 是索引，一条一行。格式同 Claude Code。
 - 没有专门的工具，模型用 `read`、`write`、`edit` 自己记、自己查。怎么记写在系统提示词里，固定不变；索引放在第一句话之前，正文要用时才读。
 - 索引最多放前 200 行或 25000 个字符。写索引时到了八成就提醒模型收短，超过时告诉它后面的看不到，启动时也会告诉你。
 - 索引在别处改过，下一句话之前告诉模型去掉和加上了哪几行，续接时也一样；没变就什么都不加，前面的缓存一直用得上。压缩之后重新放一份。

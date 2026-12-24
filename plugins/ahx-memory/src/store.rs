@@ -1,4 +1,4 @@
-//! 记忆放在哪里、怎么读。一条一个 Markdown 文件，`MEMORY.md` 是唯一的索引；目录和格式同 Claude Code。
+//! 记忆放在哪里、怎么读。一条一个 Markdown 文件，`MEMORY.md` 是唯一的索引；格式同 Claude Code。
 
 use crate::front;
 use std::{
@@ -35,7 +35,7 @@ pub(crate) enum Page {
 
 impl Store {
     pub(crate) fn new(root: &Path, workspace: &Path) -> Self {
-        let directory = root.join(escape(&project(workspace))).join("memory");
+        let directory = root.join(escape(&project(workspace)));
         Self { directory }
     }
 

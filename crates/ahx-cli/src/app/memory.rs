@@ -8,9 +8,7 @@ use std::io;
 impl App {
     pub(super) fn memory_command(&mut self, argument: &str) {
         let shown = match &self.memory {
-            None => Item::warning(
-                "没有打开持久记忆；在 settings.json 里写 \"memory\": \"~/.agents/memory\"",
-            ),
+            None => Item::warning("没有打开持久记忆；在 settings.json 里写 \"memory\": true"),
             Some(memory) => match show(memory, argument) {
                 Ok(Some(facts)) => Item::Facts(facts),
                 Ok(None) => Item::warning("用法：/memory [list|search <词>|read]"),

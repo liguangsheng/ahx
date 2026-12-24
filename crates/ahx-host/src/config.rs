@@ -67,8 +67,8 @@ pub(crate) struct Settings {
     #[serde(flatten)]
     pub(crate) interface: InterfaceSettings,
     pub(crate) skills: Vec<PathBuf>,
-    /// 持久记忆放在哪个目录，写了就是打开；相对路径基于配置目录。
-    pub(crate) memory: Option<PathBuf>,
+    /// 打开持久记忆，放在配置目录的 `memory` 下面。
+    pub(crate) memory: bool,
     /// 新会话自动起名，没写时打开。
     pub(crate) auto_name: Option<bool>,
     pub(crate) retry: RetrySettings,
@@ -338,7 +338,7 @@ pub(crate) struct Config {
     pub(crate) no_motion: bool,
     pub(crate) interface: InterfaceSettings,
     pub(crate) skills: Vec<PathBuf>,
-    pub(crate) memory: Option<PathBuf>,
+    pub(crate) memory: bool,
     pub(crate) auto_name: bool,
     pub(crate) retry: RetryConfig,
     pub(crate) compaction: ahx_core::CompactionSettings,
@@ -352,15 +352,8 @@ impl Settings {
             .or_else(|| dirs::home_dir().map(|home| home.join(".ahx")))
     }
 
-    pub(crate) fn default_path() -> Option<PathBuf> {
-        Some(Self::home()?.join("settings.json"))
-    }
-
-    pub(crate) fn load(path: Option<&Path>, required: bool) -> Result<Self> {
+    pub(crate) fn load(path: &Path, required: bool) -> Result<Self> {
         reject_removed_write_env(env::var_os("AHX_ALLOW_WRITE"))?;
-        let Some(path) = path else {
-            return Ok(Self::default());
-        };
         let contents = match fs::read_to_string(path) {
             Ok(contents) => contents,
             Err(error) if error.kind() == ErrorKind::NotFound && !required => {
@@ -591,7 +584,7 @@ impl Settings {
             no_motion,
             interface: self.interface.clone(),
             skills: self.skills.clone(),
-            memory: self.memory.clone().map(expand_tilde),
+            memory: self.memory,
             auto_name: self.auto_name.unwrap_or(true),
             retry,
             compaction: self.compaction.clone().into(),
@@ -890,15 +883,13 @@ mod tests {
     }
 
     #[test]
-    fn default_path_uses_ahx_directory() {
-        let path = Settings::default_path().unwrap();
-        assert!(path.ends_with(".ahx/settings.json"));
+    fn home_is_the_ahx_directory() {
+        assert!(Settings::home().unwrap().ends_with(".ahx"));
     }
     #[test]
     fn missing_default_file_is_optional() {
         let directory = tempdir().unwrap();
-        let settings =
-            Settings::load(Some(&directory.path().join("settings.json")), false).unwrap();
+        let settings = Settings::load(&directory.path().join("settings.json"), false).unwrap();
         let config = settings.resolve(Overrides::default()).unwrap();
         assert_eq!(config.model, DEFAULT_MODEL);
         assert_eq!(config.max_tool_rounds, None);
@@ -956,7 +947,7 @@ mod tests {
             r#"{"model":"from-file","maxToolRounds":128,"workspace":"~/project"}"#,
         )
         .unwrap();
-        let settings = Settings::load(Some(&path), true).unwrap();
+        let settings = Settings::load(&path, true).unwrap();
         let config = settings
             .resolve(Overrides {
                 model: Some("from-cli".into()),
@@ -973,7 +964,7 @@ mod tests {
         let directory = tempdir().unwrap();
         let path = directory.path().join("settings.json");
         fs::write(&path, r#"{"allowWrite":true}"#).unwrap();
-        let error = Settings::load(Some(&path), true).unwrap_err().to_string();
+        let error = Settings::load(&path, true).unwrap_err().to_string();
         assert!(error.contains("allowWrite 已移除"), "{error}");
         assert!(error.contains("defaultTools"), "{error}");
         assert!(error.contains("--tools"), "{error}");
@@ -1689,12 +1680,10 @@ mod tests {
     fn malformed_or_missing_explicit_file_is_rejected() {
         let directory = tempdir().unwrap();
         let missing = directory.path().join("missing.json");
-        assert!(Settings::load(Some(&missing), true).is_err());
+        assert!(Settings::load(&missing, true).is_err());
         let invalid = directory.path().join("invalid.json");
         fs::write(&invalid, r#"{"model": [}"#).unwrap();
-        let error = Settings::load(Some(&invalid), true)
-            .unwrap_err()
-            .to_string();
+        let error = Settings::load(&invalid, true).unwrap_err().to_string();
         assert!(error.contains("解析设置文件"), "{error}");
     }
 

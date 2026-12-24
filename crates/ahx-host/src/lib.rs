@@ -32,7 +32,10 @@ use config::{Overrides, Reference, Settings};
 use models::{Catalog, Tuning};
 use prompt::Sources;
 use serde_json::Value;
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 use subagents::Kit;
 use tools::Choice;
 use trust::{Decision, TrustStore};
@@ -76,6 +79,8 @@ pub mod memories {
 
 #[derive(Clone, Debug, Default)]
 pub struct StartupOptions {
+    /// 全局配置目录；没写时取 AHX_HOME，再没有就是 ~/.ahx。
+    pub home: Option<PathBuf>,
     pub config_path: Option<PathBuf>,
     pub provider: Option<String>,
     pub model: Option<String>,
@@ -225,9 +230,11 @@ pub async fn prepare(
     options: StartupOptions,
     decider: &mut impl TrustDecider,
 ) -> Result<Option<PreparedHost>> {
-    let home = Settings::home().context("无法确定 ahx 配置目录；请设置 AHX_HOME")?;
-    let settings_path = options.config_path.clone().or_else(Settings::default_path);
-    let settings = Settings::load(settings_path.as_deref(), options.config_path.is_some())?;
+    let home = options.home.clone().or_else(Settings::home);
+    let home = home.context("无法确定 ahx 配置目录；请设置 AHX_HOME")?;
+    let settings_path = options.config_path.clone();
+    let settings_path = settings_path.unwrap_or_else(|| home.join("settings.json"));
+    let settings = Settings::load(&settings_path, options.config_path.is_some())?;
 
     // 只补 settings 的空缺。用 --config 另指文件时也不用：那份配置里未必有同一个模型。
     let last_model = (options.config_path.is_none() && !settings.has_default_model())
@@ -265,7 +272,6 @@ pub async fn prepare(
         no_motion: options.no_motion,
     })?;
     config.workspace = config.workspace.canonicalize()?;
-    config.memory = config.memory.map(|root| home.join(root));
     let mut model_warnings = Vec::new();
     if let Some(error) = unusable {
         let (provider, model) = (&config.provider, &config.model);
@@ -402,7 +408,7 @@ pub async fn prepare(
         exclude: &excluded_tools,
         no_tools: options.no_tools,
     };
-    let mut toolset = toolset(&config, &catalog, &choice, options.interactive)?;
+    let mut toolset = toolset(&config, &home, &catalog, &choice, options.interactive)?;
     let workspace = toolset.files.root().to_path_buf();
     let shell = shell(&config);
 
@@ -713,12 +719,13 @@ struct Toolset {
 /// 之后由 [`Toolset::complete`] 补上。
 fn toolset(
     config: &config::Config,
+    home: &Path,
     catalog: &ModelCatalog,
     choice: &Choice<'_>,
     interactive: bool,
 ) -> Result<Toolset> {
-    let memory = config.memory.as_deref();
-    let memory = memory.map(|root| Memory::new(root, &config.workspace));
+    let memory = config.memory;
+    let memory = memory.then(|| Memory::new(&home.join("memory"), &config.workspace));
     let rules = memory
         .clone()
         .map(|memory| Arc::new(memory) as Arc<dyn FileRules>);

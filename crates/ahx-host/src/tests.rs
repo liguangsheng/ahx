@@ -19,7 +19,8 @@ fn config(workspace: &Path) -> config::Config {
 /// 目录里没有可以另选的模型。
 fn toolset(workspace: &Path, choice: &Choice<'_>, interactive: bool) -> anyhow::Result<Toolset> {
     let catalog = Catalog::new(config::Settings::default(), Tuning::default());
-    crate::toolset(&config(workspace), &Arc::new(catalog), choice, interactive)
+    let config = config(workspace);
+    crate::toolset(&config, workspace, &Arc::new(catalog), choice, interactive)
 }
 
 /// 选好工具，派活的插件也登记了；没有角色文件。

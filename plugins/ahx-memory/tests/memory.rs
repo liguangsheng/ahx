@@ -436,7 +436,7 @@ fn a_project_is_the_main_checkout() {
                 _ => '-',
             })
             .collect();
-        (directory == format!("/notes/{own}/memory"), directory)
+        (directory == format!("/notes/{own}"), directory)
     };
     let link = |path: &str, target: &str| {
         fs::create_dir_all(root.join(path)).unwrap();
