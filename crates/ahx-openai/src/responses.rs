@@ -6,6 +6,7 @@ use ahx_core::{
     AssistantMessage, CompletionRequest, Message, Model, ModelError, TextSink, ThinkingSettings,
     async_trait,
 };
+use ahx_search::{Domains, Found, Search};
 use ahx_sse::{EventStreamError, Stray};
 use futures::TryStreamExt;
 use replay::Refused;
@@ -105,22 +106,25 @@ impl OpenAiResponses {
         }
     }
 
+    fn body(&self, request: &CompletionRequest<'_>) -> Result<Value, ModelError> {
+        request::body(&self.config, request, &self.refused).map_err(ModelError::Request)
+    }
+
     async fn send(
         &self,
-        request: CompletionRequest<'_>,
+        body: &Value,
+        session_id: Option<&str>,
         on_delta: &mut ahx_core::DeltaSink<'_>,
-    ) -> Result<AssistantMessage, ModelError> {
-        let body =
-            request::body(&self.config, &request, &self.refused).map_err(ModelError::Request)?;
+    ) -> Result<Found, ModelError> {
         let mut post = self
             .client
             .post(self.endpoint.clone())
             .header(header::ACCEPT, "application/json")
-            .json(&body);
+            .json(body);
         if let Some(key) = &self.config.api_key {
             post = post.bearer_auth(key);
         }
-        if let Some(session_id) = request.session_id.as_deref()
+        if let Some(session_id) = session_id
             && let Ok(value) = HeaderValue::from_bytes(session_id.as_bytes())
         {
             post = post.header(HeaderName::from_static("x-client-request-id"), value);
@@ -246,8 +250,27 @@ impl Model for OpenAiResponses {
         on_delta: &mut ahx_core::DeltaSink<'_>,
     ) -> Result<AssistantMessage, ModelError> {
         let messages = request.messages;
-        let result = self.send(request, on_delta).await;
-        result.map_err(|error| self.leave_out_stale(error, messages))
+        let body = self.body(&request)?;
+        let session_id = request.session_id.as_deref();
+        let result = self.send(&body, session_id, on_delta).await;
+        result
+            .map(|found| found.reply)
+            .map_err(|error| self.leave_out_stale(error, messages))
+    }
+}
+
+#[async_trait]
+impl Search for OpenAiResponses {
+    async fn search(
+        &self,
+        request: CompletionRequest<'_>,
+        domains: &Domains,
+        on_delta: &mut ahx_core::DeltaSink<'_>,
+    ) -> Result<Found, ModelError> {
+        let mut body = self.body(&request)?;
+        body["tools"] = request::web_search(domains);
+        let session_id = request.session_id.as_deref();
+        self.send(&body, session_id, on_delta).await
     }
 }
 

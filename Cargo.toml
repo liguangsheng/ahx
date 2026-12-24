@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/ahx-core",
     "crates/ahx-diff",
+    "crates/ahx-search",
     "crates/ahx-sse",
     "crates/ahx-openai",
     "crates/ahx-anthropic",
@@ -36,10 +37,12 @@ ahx-google = { path = "crates/ahx-google" }
 ahx-host = { path = "crates/ahx-host" }
 ahx-memory = { path = "plugins/ahx-memory" }
 ahx-question = { path = "crates/ahx-question" }
+ahx-search = { path = "crates/ahx-search" }
 ahx-sse = { path = "crates/ahx-sse" }
 ahx-todo = { path = "plugins/ahx-todo" }
 ahx-tools = { path = "crates/ahx-tools" }
 ahx-view = { path = "crates/ahx-view" }
+ahx-web = { path = "plugins/ahx-web" }
 async-trait = "0.1"
 anyhow = "1"
 clap = { version = "4.5", features = ["derive", "env"] }

@@ -65,6 +65,30 @@ impl Reply {
                 };
                 (ContentBlock::ToolCall(call), String::new())
             }
+            "server_tool_use" => {
+                self.server_blocks.insert(wire_index);
+                // 去搜之前和之后说的话隔开，不然会接成一句。
+                if let Some(ContentBlock::Text { text, .. }) = self.content.last_mut()
+                    && !text.ends_with('\n')
+                {
+                    text.push_str("\n\n");
+                    on_delta(StreamDelta::Text("\n\n".into()));
+                }
+                return Ok(());
+            }
+            "web_search_tool_result" => {
+                self.server_blocks.insert(wire_index);
+                // 搜到了是一个列表，没做成时是一个对象。
+                let result = &block["content"];
+                for page in result.as_array().into_iter().flatten() {
+                    let url = page["url"].as_str().unwrap_or_default();
+                    self.hits.add(page["title"].as_str(), url);
+                }
+                if let Some(code) = result["error_code"].as_str() {
+                    self.search_error = Some(code.to_owned());
+                }
+                return Ok(());
+            }
             other => {
                 return Err(ModelError::Response(format!(
                     "unsupported Anthropic content block: {other}"
@@ -91,6 +115,9 @@ impl Reply {
         let wire_index = event["index"]
             .as_u64()
             .ok_or_else(|| ModelError::Response("Anthropic content delta has no index".into()))?;
+        if self.server_blocks.contains(&wire_index) {
+            return Ok(());
+        }
         let open = self.open_blocks.get_mut(&wire_index).ok_or_else(|| {
             ModelError::Response(format!("Anthropic content block {wire_index} is not open"))
         })?;

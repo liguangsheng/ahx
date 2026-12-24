@@ -297,6 +297,8 @@ fn a_merged_line_says_what_was_done() {
     let run = |command: &str| step(call("bash", json!({ "command": command }), Some("ok")));
     let broken = |command: &str| step(failed("bash", json!({ "command": command }), "oops"));
     let other = |name: &str| step(call(name, json!({"url": "a"}), Some("ok")));
+    let look = |query: &str| step(call("web_search", json!({ "query": query }), Some("ok")));
+    let open = |url: &str| step(call("web_fetch", json!({ "url": url }), Some("ok")));
     for (items, expected) in [
         (
             vec![read("a.rs".into()), read("./a.rs".into())],
@@ -320,6 +322,24 @@ fn a_merged_line_says_what_was_done() {
             "Used fetch, ran cd a …",
         ),
         (vec![other("fetch"), other("ping")], "Used 2 tools"),
+        (
+            vec![look("rust 1.95"), run("make"), read("a.rs".into())],
+            "Read a.rs, searched the web for rust 1.95, ran make",
+        ),
+        (
+            vec![open("https://docs.rs/serde/"), other("ping"), look("x")],
+            "Fetched docs.rs/serde, searched the web for x, used ping",
+        ),
+        (
+            vec![
+                look("x"),
+                look("y"),
+                open("https://a.example/"),
+                open("a.example"),
+                open("https://b.example/"),
+            ],
+            "Searched the web for 2 topics, fetched 2 pages",
+        ),
         (vec![run("make"), run("make")], "Ran 2 commands"),
         (
             vec![broken("make"), read("a.rs".into()), broken("make")],

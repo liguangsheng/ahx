@@ -75,13 +75,14 @@ pub(super) enum Deed {
     Read,
     Search,
     List,
+    /// 插件说了怎么写，见 [`Stage::Named`]。
+    Named {
+        verb: &'static str,
+        unit: &'static str,
+    },
     /// 其余工具。
     Use,
     Run,
-}
-
-impl Deed {
-    pub(super) const ALL: [Self; 5] = [Self::Read, Self::Search, Self::List, Self::Use, Self::Run];
 }
 
 /// 改动成功后能列出来的内容。
@@ -148,7 +149,7 @@ impl ToolCall {
 
     /// 一直显示，不并进一行：改了文件，或者在向用户提问。
     pub(super) fn stays(&self) -> bool {
-        let step = |stage| matches!(stage, Stage::Step | Stage::Command);
+        let step = |stage| matches!(stage, Stage::Step | Stage::Command | Stage::Named { .. });
         self.edits() || self.stage().is_some_and(|stage| !step(stage))
     }
 
@@ -160,11 +161,15 @@ impl ToolCall {
     /// 并成一行时算哪一类，以及做在什么上；路径是模型写的原样。
     pub(super) fn deed(&self) -> (Deed, String) {
         if let Some(record) = self.record()
-            && record.stage == Stage::Command
+            && let Some(deed) = match record.stage {
+                Stage::Command => Some(Deed::Run),
+                Stage::Named { verb, unit } => Some(Deed::Named { verb, unit }),
+                _ => None,
+            }
         {
             let title = record.rows.first().map_or(&[][..], |row| &row.text);
-            let command = title.iter().skip(1).map(|part| part.text.as_str());
-            return (Deed::Run, command.collect());
+            let subject = title.iter().skip(1).map(|part| part.text.as_str());
+            return (deed, subject.collect());
         }
         let given = |key| self.argument(key).unwrap_or_default().trim();
         match self.name.as_str() {

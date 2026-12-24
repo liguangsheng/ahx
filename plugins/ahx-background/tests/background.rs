@@ -118,6 +118,7 @@ fn result(tool: &str, output: &ToolOutput) -> Entry {
             content: output.content.clone(),
             details: output.details.clone(),
             is_error: false,
+            asked: Vec::new(),
         },
     )))
 }

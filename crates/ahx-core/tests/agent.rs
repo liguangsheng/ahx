@@ -1065,6 +1065,7 @@ async fn unselected_tool_is_not_offered_and_calls_fail_as_unknown() {
             content: failure.clone(),
             details: None,
             is_error: true,
+            asked: Vec::new(),
         })
     );
 }
@@ -1139,6 +1140,7 @@ async fn tool_round_is_committed_in_order() {
             content: "echo: second".into(),
             details: Some(json!({"echo":"second"})),
             is_error: false,
+            asked: Vec::new(),
         })
     );
 }

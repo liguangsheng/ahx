@@ -57,6 +57,7 @@ fn refusal(call: &ToolCall) -> Message {
         content: wording::NO_TOOLS.into(),
         details: None,
         is_error: true,
+        asked: Vec::new(),
     })
 }
 

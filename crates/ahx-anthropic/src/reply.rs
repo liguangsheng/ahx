@@ -1,8 +1,9 @@
 mod blocks;
 
 use ahx_core::{AssistantMessage, ContentBlock, ModelError, StopReason, StreamDelta, Usage};
+use ahx_search::{Found, Hits};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(super) struct OpenBlock {
     pub(super) content_index: usize,
@@ -17,6 +18,11 @@ pub(super) struct Reply {
     pub(super) usage: Usage,
     pub(super) stop_reason: Option<StopReason>,
     pub(super) error_message: Option<String>,
+    /// 服务端自己搜索时的来回，不算回复的内容。
+    pub(super) server_blocks: HashSet<u64>,
+    pub(super) hits: Hits,
+    /// 搜索没有做成时的错误码，例如 `too_many_requests`。
+    pub(super) search_error: Option<String>,
     started: bool,
     ended: bool,
 }
@@ -31,6 +37,9 @@ impl Reply {
             usage: Usage::default(),
             stop_reason: None,
             error_message: None,
+            server_blocks: HashSet::new(),
+            hits: Hits::default(),
+            search_error: None,
             started: false,
             ended: false,
         }
@@ -118,7 +127,7 @@ impl Reply {
         self.ended
     }
 
-    pub(super) fn finish(self) -> Result<AssistantMessage, ModelError> {
+    pub(super) fn finish(self) -> Result<Found, ModelError> {
         if !self.started {
             return Err(ModelError::Response(
                 "Anthropic stream ended before message_start".into(),
@@ -139,14 +148,24 @@ impl Reply {
                     .unwrap_or_else(|| "An unknown error occurred".into()),
             ));
         }
-        Ok(AssistantMessage {
-            api: Some("anthropic-messages".into()),
-            provider: Some(self.provider),
-            model: Some(self.model),
-            content: self.content,
-            usage: self.usage,
-            stop_reason,
-            error_message: None,
+        if let Some(code) = self.search_error
+            && self.hits.is_empty()
+        {
+            let kind = format!("service {}", code.replace('_', " "));
+            let message = format!("web search failed: {code}");
+            return Err(ModelError::in_stream(message, &kind));
+        }
+        Ok(Found {
+            reply: AssistantMessage {
+                api: Some("anthropic-messages".into()),
+                provider: Some(self.provider),
+                model: Some(self.model),
+                content: self.content,
+                usage: self.usage,
+                stop_reason,
+                error_message: None,
+            },
+            hits: self.hits.into_vec(),
         })
     }
 }

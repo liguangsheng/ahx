@@ -61,6 +61,7 @@ fn tool(output: &str) -> EntryPayload {
         content: output.into(),
         details: None,
         is_error: false,
+        asked: Vec::new(),
     }))
 }
 fn chain(payloads: Vec<EntryPayload>) -> Vec<Entry> {

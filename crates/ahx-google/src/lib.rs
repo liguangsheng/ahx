@@ -4,11 +4,12 @@ mod request;
 use ahx_core::{
     AssistantMessage, CompletionRequest, Model, ModelError, TextSink, ThinkingSettings, async_trait,
 };
+use ahx_search::{Domains, Found, Search};
 use ahx_sse::{EventStreamError, Stray};
 use futures::TryStreamExt;
 use reply::Reply;
 use reqwest::{Client, Url, header, redirect};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::time::Duration;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -290,6 +291,36 @@ impl Model for Google {
         request: CompletionRequest<'_>,
         on_delta: &mut ahx_core::DeltaSink<'_>,
     ) -> Result<AssistantMessage, ModelError> {
+        let body = self.body(&request)?;
+        self.send(&body, on_delta).await.map(|found| found.reply)
+    }
+}
+
+#[async_trait]
+impl Search for Google {
+    /// 接口不能按网站过滤，`domains` 只能由请求里的话来说。
+    async fn search(
+        &self,
+        request: CompletionRequest<'_>,
+        _: &Domains,
+        on_delta: &mut ahx_core::DeltaSink<'_>,
+    ) -> Result<Found, ModelError> {
+        let mut body = self.body(&request)?;
+        body["tools"] = json!([{"google_search": {}}]);
+        self.send(&body, on_delta).await
+    }
+}
+
+impl Google {
+    fn body(&self, request: &CompletionRequest<'_>) -> Result<Value, ModelError> {
+        request::body(&self.config, request).map_err(ModelError::Request)
+    }
+
+    async fn send(
+        &self,
+        body: &Value,
+        on_delta: &mut ahx_core::DeltaSink<'_>,
+    ) -> Result<Found, ModelError> {
         let api_key = self.config.api_key.as_deref();
         if api_key.is_none()
             && !self.config.headers.contains_key("x-goog-api-key")
@@ -300,8 +331,7 @@ impl Model for Google {
                 self.config.provider
             )));
         }
-        let body = request::body(&self.config, &request).map_err(ModelError::Request)?;
-        let mut post = self.client.post(self.endpoint.clone()).json(&body);
+        let mut post = self.client.post(self.endpoint.clone()).json(body);
         if let Some(api_key) = api_key {
             post = post.header("x-goog-api-key", api_key);
         }

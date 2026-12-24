@@ -161,6 +161,7 @@ impl Rig {
             content: output.content,
             details: output.details,
             is_error: false,
+            asked: Vec::new(),
         }));
         drop(agent);
         self.app.poll_subagents().await;

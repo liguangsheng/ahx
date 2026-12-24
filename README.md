@@ -246,7 +246,7 @@ Claude 4.6 及以后的模型自己决定想多久，按 effort 档位调节：�
 
 分档计价的模型再加 `tiers`，例如 `"tiers": [{ "inputTokensAbove": 272000, "input": 10, "output": 50, "cacheRead": 1, "cacheWrite": 12.5 }]`：输入（含缓存）超过门槛时，整个请求按这一档计价。
 
-合计里算上每一次请求：子代理的、压缩写摘要的、`/goal` 评估的、起会话名的，以及没用上的，例如断在半路、按 Esc 中断、出错后重试掉的。后几种照服务端已经报出的用量算；没报的，例如没连上，或者 OpenAI 的流断在结束之前，就不知道花了多少，不计。
+合计里算上每一次请求：子代理的、压缩写摘要的、`/goal` 评估的、起会话名的、联网搜索和读网页的，以及没用上的，例如断在半路、按 Esc 中断、出错后重试掉的。后几种照服务端已经报出的用量算；没报的，例如没连上，或者 OpenAI 的流断在结束之前，就不知道花了多少，不计。
 
 输入框的下边线显示上下文占用：粗的一段是已用的，后面写用了多少，右端写窗口大小；超过 70% 变成警告色，超过 90% 变成错误色。占用从日志末尾查找最近一条有效 assistant 用量：优先 `total_tokens`，为 0 时用输入加输出；之后的日志消息按字符数除以 4 向上估算。没有有效用量时估算全部日志；错误和中断回复的用量不拿来量占用，但其内容仍参与估算。启动时和 `/new` 后只有系统提示词的估算。切换模型会更新窗口并保留占用。图片估算按每张 1200 token 计，不做自动缩放。
 
@@ -594,6 +594,27 @@ Describe only what you can see. Quote text exactly.
 
 与 Pi 的扩展 `pi-background-tasks` 有意不同的地方：结果不等整轮结束就送达，直接带上输出；没有查状态、看日志的工具，还在跑的用 `read` 看输出文件；换会话和退出时一律停下。
 
+### 联网
+
+`web_search` 搜索网页，`web_fetch` 读一个网页，做法照 Claude Code。搜索用模型接口自带的，不用另外配密钥。默认不启用，在设置里加上：
+
+```json
+{
+  "defaultTools": ["+web_search", "+web_fetch"]
+}
+```
+
+- 搜索另发一次请求，让会话的模型去查，交回几句话和搜到的网页。Claude、GPT（`openai-responses`）和 Gemini 的接口自带搜索，`openai-completions` 没有。
+- 网页由 ahx 自己去取，转成 Markdown。不超过 1 万字的把原文给模型；更长的另发一次请求，让模型照它的问题读完再答，一次读 10 万字，可以接着往下读。
+- 另发的请求 thinking 开到最低，没连上、限流和服务端出错时再试两次。花费记在那次调用上，计入状态栏、`/session` 和目标的合计；搜索按次另收的钱不在里面。
+- `webModel` 指定专门来搜、来读长页的模型，写法同 `/model`，例如 `"webModel": "gateway/gpt-6.2-luna"`。会话的模型不能搜，或者想换个便宜的时用。
+- 先要 Markdown，没有才转网页。不执行 JavaScript，靠它才画得出来的页面读到的多半是空的，这时会告诉模型。
+- `http` 升成 `https`，写了端口的除外。要跳到别的网站时只告诉模型去了哪里。本机、局域网和要登录的读不了，让模型用 `curl`、`gh`。代理照环境变量 `https_proxy`、`http_proxy` 和 `no_proxy`。
+- PDF、图片等存到临时目录，告诉模型在哪里。最多等 60 秒、取 10 MB；同一个网址 15 分钟内不重新取。
+- 子代理也能用，用它自己的模型。
+
+与 Claude Code 有意不同的地方：短网页不管是哪个网站都直接给原文；搜索和读网页不跟着会话的 thinking 档位；PDF 和图片只存文件，不把内容当文字给模型。
+
 ### 目标
 
 `/goal <完成条件>` 让 ahx 一直做下去，直到条件满足。条件写明做到什么算完、从哪里看得出来，也可以带上限：
@@ -684,7 +705,7 @@ ahx --mode json "检查工具调用" > events.jsonl
 
 位置参数是消息；用 `--` 可以让以 `-` 开头的消息停止选项解析。`--print` 和 `--mode json` 总是选择无界面路径。没有显式选择模式时，只要 stdin 或 stdout 任一不是终端，就使用打印模式；两者都是终端时，`ahx "消息"` 进入全屏界面并自动提交首条消息。打印或 JSON 模式既没有消息参数也没有 stdin 内容时会报错。
 
-打印模式的 stdout 只有最后一条 assistant 回复文本；警告和错误写 stderr。出错、中断、长度截断和工具轮数上限都会返回非零退出码，其中长度截断仍输出已收到的文本。`ahx -p "/goal …"` 跑到[目标](#目标)结束才退出，没有达成时返回 1，原因写在 stderr；stdin 和 `@文件` 的内容接在条件后面。JSON 模式的 stdout 是以 LF 结尾的 JSONL：首行为 `session`，随后是 `agent_start`、消息和工具生命周期事件，最后是 `agent_end`；assistant 出错或中断只体现在事件中，不单独导致非零退出码。收到 SIGINT、SIGTERM 或 SIGHUP 会协作式取消当前运行，结束正在执行的命令，按正常事件规则收尾后以 130、143、129 退出；用 `nohup` 启动时忽略 SIGHUP。全屏界面对这三个信号同样正常退出，关闭终端不会留下仍在运行的命令。
+打印模式的 stdout 只有最后一条 assistant 回复文本；警告和错误写 stderr。出错、中断、长度截断和工具轮数上限都会返回非零退出码，其中长度截断仍输出已收到的文本。`ahx -p "/goal …"` 跑到[目标](#目标)结束才退出，没有达成时返回 1，原因写在 stderr；stdin 和 `@文件` 的内容接在条件后面。JSON 模式的 stdout 是以 LF 结尾的 JSONL：首行为 `session`，随后是 `agent_start`、消息和工具生命周期事件，最后是 `agent_end`；工具自己另发过请求的，例如读长网页，`tool_execution_end` 带着 `usage`；assistant 出错或中断只体现在事件中，不单独导致非零退出码。收到 SIGINT、SIGTERM 或 SIGHUP 会协作式取消当前运行，结束正在执行的命令，按正常事件规则收尾后以 130、143、129 退出；用 `nohup` 启动时忽略 SIGHUP。全屏界面对这三个信号同样正常退出，关闭终端不会留下仍在运行的命令。
 
 无界面模式不能弹出项目文件信任对话框：`--approve` / `--no-approve` 优先；否则使用已保存决定。没有保存决定时，`defaultProjectTrust: "always"` 才加载项目 `.ahx` 提示词，`ask` 和 `never` 跳过并向 stderr 发出提示。
 
@@ -710,6 +731,7 @@ crates/ahx-core       Model/Tool/Plugin trait、消息、会话与工具循环
 crates/ahx-host       配置、模型目录、提示词、信任、工具选择与 Agent 组装
 crates/ahx-diff       逐行和逐词比较，供 edit、write 工具和界面使用
 crates/ahx-openai     OpenAI Chat Completions 兼容适配器，支持 JSON/SSE
+crates/ahx-search     模型接口自带的联网搜索，由各协议的适配器实现
 crates/ahx-tools      内置工具：read、bash、edit、write、grep、find、ls，以及输入框的 !命令、后台命令的登记处
 crates/ahx-question   插件向用户提问的通道
 crates/ahx-crew       子代理的登记处：启动、排队、进度、说话、停下、交报告
@@ -719,6 +741,7 @@ plugins/ahx-todo      todo 工具：分阶段的任务计划
 plugins/ahx-ask       ask_user_question 工具：把拿不准的地方列成选项问用户
 plugins/ahx-agent     agent 工具：把一件事交给子代理做
 plugins/ahx-background  bash_background 工具：长命令放到后台跑
+plugins/ahx-web       web_search、web_fetch 工具：搜索网页，读一个网页
 plugins/ahx-goal      /goal：一直做下去，直到条件满足
 plugins/ahx-memory    持久记忆：把按项目分开的笔记索引送进对话
 ```
@@ -783,7 +806,7 @@ registry.register_plugin(MyPlugin)?;
 
 有些文件读写时另有规矩的，实现 `ahx_tools::FileRules`，由宿主在建文件工具时交进去：可以在读到的结果后面接一句话，改掉要写进去的内容，或者不让写。文件工具不认识具体的插件；例子见 `plugins/ahx-memory`。
 
-工具调用在对话流里默认一步一行，写名字、参数和输出的第一行，展开后列出全部。插件想换一种写法时，提供一个 `ahx_view::ToolView`：输入一次调用的参数和结果，返回一条 `Record`，里面是几行文字和每段文字的作用，返回 `None` 时不显示。`Record` 还要说明这条记录是普通的一步、执行了一条命令、单独的一件事、正在等用户、用户的答复，还是对前面这些事的旁注；前两种做完后和前后的步骤并成一行，其余一直显示，旁注单独成段，左边画插件给的记号。晚到的结果也用它画：插件写进会话的消息，来源标识和工具名相同时，当作一次没有参数的调用。宿主在 `tool_view` 里按工具名登记；折行、对齐和颜色由界面决定，界面不认识具体的插件。例子见 `plugins/ahx-todo/src/record.rs`。
+工具调用在对话流里默认一步一行，写名字、参数和输出的第一行，展开后列出全部。插件想换一种写法时，提供一个 `ahx_view::ToolView`：输入一次调用的参数和结果，返回一条 `Record`，里面是几行文字和每段文字的作用，返回 `None` 时不显示。`Record` 还要说明这条记录是普通的一步、执行了一条命令、单独的一件事、正在等用户、用户的答复，还是对前面这些事的旁注；前两种做完后和前后的步骤并成一行，普通的一步可以自己说那时怎么写，例如 `fetched 3 pages`，其余一直显示，旁注单独成段，左边画插件给的记号。晚到的结果也用它画：插件写进会话的消息，来源标识和工具名相同时，当作一次没有参数的调用。宿主在 `tool_view` 里按工具名登记；折行、对齐和颜色由界面决定，界面不认识具体的插件。例子见 `plugins/ahx-todo/src/record.rs`。
 
 状态栏标签和输入框上方的面板随时会变：插件提供一个返回 `ahx_view::PluginView` 的方法，宿主创建插件时把它作为 `LiveView` 交给界面，界面每次刷新时读取。`ahx-core` 不经手界面的内容；例子见 `TodoPlugin::view`。
 

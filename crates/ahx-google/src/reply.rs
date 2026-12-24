@@ -1,6 +1,7 @@
 use ahx_core::{
     AssistantMessage, ContentBlock, ModelError, StopReason, StreamDelta, ToolCall, Usage,
 };
+use ahx_search::{Found, Hits};
 use serde_json::Value;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -20,6 +21,7 @@ pub(super) struct Reply {
     received_chunks: usize,
     finish_reason: Option<String>,
     prompt_block_error: Option<String>,
+    hits: Hits,
 }
 
 impl Reply {
@@ -38,6 +40,7 @@ impl Reply {
             received_chunks: 0,
             finish_reason: None,
             prompt_block_error: None,
+            hits: Hits::default(),
         }
     }
 
@@ -77,6 +80,12 @@ impl Reply {
                 }
             }
         }
+        let sources = candidate.map(|candidate| &candidate["groundingMetadata"]["groundingChunks"]);
+        for source in sources.and_then(Value::as_array).into_iter().flatten() {
+            let page = &source["web"];
+            let url = page["uri"].as_str().unwrap_or_default();
+            self.hits.add(page["title"].as_str(), url);
+        }
         if let Some(reason) = candidate
             .and_then(|candidate| candidate.get("finishReason"))
             .and_then(Value::as_str)
@@ -96,7 +105,7 @@ impl Reply {
         self.finish_reason.is_some()
     }
 
-    pub(super) fn finish(self) -> Result<AssistantMessage, ModelError> {
+    pub(super) fn finish(self) -> Result<Found, ModelError> {
         if self.finish_reason.is_none() {
             if let Some(error) = self.prompt_block_error {
                 return Err(ModelError::Api(error));
@@ -117,7 +126,10 @@ impl Reply {
                 self.finish_reason.as_deref().unwrap_or("unknown")
             )));
         }
-        Ok(self.message)
+        Ok(Found {
+            reply: self.message,
+            hits: self.hits.into_vec(),
+        })
     }
 
     fn push_text_part(&mut self, part: &Value, text: &str, on_delta: &mut ahx_core::DeltaSink<'_>) {

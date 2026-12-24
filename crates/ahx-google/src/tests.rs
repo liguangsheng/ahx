@@ -1,3 +1,5 @@
+mod search;
+
 use super::*;
 use ahx_core::{
     AssistantMessage, CompletionRequest, ContentBlock, Message, ModelError, StopReason,
@@ -146,6 +148,7 @@ fn history() -> Vec<Message> {
             content: "file read".into(),
             details: None,
             is_error: false,
+            asked: Vec::new(),
         }),
         Message::User(UserMessage {
             content: "look at current".into(),

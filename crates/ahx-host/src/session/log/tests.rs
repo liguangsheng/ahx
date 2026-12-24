@@ -52,6 +52,7 @@ fn result(tool: &str) -> ToolResultMessage {
         content: format!("{tool} output"),
         details: Some(json!({"tool": tool})),
         is_error: false,
+        asked: Vec::new(),
     }
 }
 

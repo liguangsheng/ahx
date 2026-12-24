@@ -1,5 +1,13 @@
+use crate::AdapterIdentity;
 use serde_json::Value;
-use std::{collections::BTreeMap, fmt, ops::AddAssign, path::PathBuf, str::FromStr, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    ops::AddAssign,
+    path::PathBuf,
+    str::FromStr,
+    sync::{Arc, Mutex},
+};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -481,6 +489,8 @@ pub struct ToolResultMessage {
     pub content: String,
     pub details: Option<Value>,
     pub is_error: bool,
+    /// 工具自己另发过的请求各用了多少，见 [`ToolContext::count`]。
+    pub asked: Vec<ReplyUsage>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -568,6 +578,7 @@ pub struct CompletionRequest<'a> {
     pub temperature: Option<f32>,
     pub thinking_level: ThinkingLevel,
     pub max_output_tokens: Option<u64>,
+    /// 属于哪个会话。没有的是只发一次的请求，不会有下一次来用它的缓存。
     pub session_id: Option<String>,
 }
 
@@ -646,12 +657,18 @@ impl Default for AgentConfig {
     }
 }
 
+/// 一次工具调用另发过的请求各用了多少。
+pub(crate) type Asked = Arc<Mutex<Vec<ReplyUsage>>>;
+
 #[derive(Clone)]
 pub struct ToolContext {
     pub session_id: SessionId,
     pub working_dir: PathBuf,
+    /// 在用这个工具的模型。
+    pub model: AdapterIdentity,
     cancellation: CancellationToken,
     progress: Arc<dyn Fn(crate::ToolOutput) + Send + Sync>,
+    asked: Asked,
 }
 
 impl ToolContext {
@@ -665,7 +682,14 @@ impl ToolContext {
         working_dir: PathBuf,
         cancellation: CancellationToken,
     ) -> Self {
-        Self::with_runtime(session_id, working_dir, cancellation, |_| {})
+        Self {
+            session_id,
+            working_dir,
+            model: AdapterIdentity::default(),
+            cancellation,
+            progress: Arc::new(|_| {}),
+            asked: Asked::default(),
+        }
     }
 
     pub fn cancellation_token(&self) -> &CancellationToken {
@@ -676,17 +700,23 @@ impl ToolContext {
         (self.progress)(partial_result);
     }
 
-    pub(crate) fn with_runtime(
-        session_id: SessionId,
-        working_dir: PathBuf,
-        cancellation: CancellationToken,
+    /// 工具自己另发了一次模型请求，用了这么多。记在这次调用的结果里，失败和中断的也算。
+    pub fn count(&self, used: ReplyUsage) {
+        self.asked.lock().expect("tool bill poisoned").push(used);
+    }
+
+    /// 由 Agent 执行时：进度和花费交给谁。
+    pub(crate) fn reporting(
+        self,
+        model: AdapterIdentity,
         progress: impl Fn(crate::ToolOutput) + Send + Sync + 'static,
+        asked: Asked,
     ) -> Self {
         Self {
-            session_id,
-            working_dir,
-            cancellation,
+            model,
             progress: Arc::new(progress),
+            asked,
+            ..self
         }
     }
 }
@@ -804,6 +834,9 @@ impl AgentEvent {
             Self::MessageAdded {
                 message: Message::Assistant(reply),
             } => vec![reply.into()],
+            Self::MessageAdded {
+                message: Message::ToolResult(result) | Message::ToolResultWithImages { result, .. },
+            } => result.asked.clone(),
             Self::CompactionFinished { asked, .. } => asked.clone(),
             Self::EntryAppended { entry } => match &entry.payload {
                 EntryPayload::SessionInfo { asked, .. } => asked.clone(),
@@ -849,7 +882,7 @@ mod thinking_tests {
 }
 
 /// 一轮的结果。`usage` 和 `rounds` 是整轮的合计，含插话之前和压缩之前的部分；
-/// `usage` 也含没用上的回复，不含压缩自己的请求。
+/// `usage` 也含没用上的回复和工具另发的请求，不含压缩自己的请求。
 #[derive(Clone, Debug)]
 pub struct TurnResult {
     pub response: String,

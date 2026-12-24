@@ -56,6 +56,7 @@ fn image_tool_result_is_attached_after_google_function_response() {
             content: "Read image file [image/png]".into(),
             details: None,
             is_error: false,
+            asked: Vec::new(),
         },
         images: vec![ImageContent {
             mime_type: "image/png".into(),
@@ -134,6 +135,7 @@ fn google_v3_sanitizes_tool_call_ids_on_calls_and_results() {
             content: "readme".into(),
             details: None,
             is_error: false,
+            asked: Vec::new(),
         }),
         Message::ToolResult(ahx_core::ToolResultMessage {
             tool_call_id: "failed+/=".into(),
@@ -141,6 +143,7 @@ fn google_v3_sanitizes_tool_call_ids_on_calls_and_results() {
             content: "permission denied".into(),
             details: None,
             is_error: true,
+            asked: Vec::new(),
         }),
     ];
     let request = CompletionRequest {

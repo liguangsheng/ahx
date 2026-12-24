@@ -122,6 +122,7 @@ pub(super) async fn call(app: &App, name: &str, input: Value) -> Value {
         content: output.content,
         details: output.details,
         is_error: false,
+        asked: Vec::new(),
     }));
     details.unwrap()
 }

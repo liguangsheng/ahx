@@ -5,7 +5,7 @@ mod watch;
 pub use watch::{Moment, Watch};
 
 use crate::{
-    LoadedSession, SavedModel, SessionLog,
+    LoadedSession, Online, SavedModel, SessionLog,
     config::Config,
     models::{self, Catalog, ConnectedModel},
     prompt::{self, Prompt},
@@ -134,6 +134,7 @@ pub(crate) struct Kit {
     pub(crate) goal: Goal,
     /// 子代理也看得到记着什么。
     pub(crate) memory: Option<Memory>,
+    pub(crate) web: Online,
 }
 
 struct Office {
@@ -257,6 +258,7 @@ impl Office {
         if let Some(memory) = &self.kit.memory {
             registry.register_plugin(memory.for_subagent())?;
         }
+        registry.register_plugin(self.kit.web.plugin())?;
         registry.register_plugin(Briefing(log.clone()))?;
         registry.retain_ordered(names);
         Ok(registry)

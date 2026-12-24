@@ -259,7 +259,10 @@ impl State {
                         _ => goal.failing = Failing::default(),
                     }
                 }
-                Message::ToolResult(_) | Message::ToolResultWithImages { .. } => {
+                Message::ToolResult(result) | Message::ToolResultWithImages { result, .. } => {
+                    for used in &result.asked {
+                        goal.spend(used, price(used));
+                    }
                     goal.worked = true;
                     goal.work(now);
                 }
@@ -355,7 +358,8 @@ impl State {
 mod tests {
     use super::*;
     use ahx_core::{
-        AssistantMessage, CompactionEntry, CustomMessage, StopReason, Usage, UserMessage,
+        AssistantMessage, CompactionEntry, CustomMessage, StopReason, ToolResultMessage, Usage,
+        UserMessage,
     };
 
     /// 发生的事和时间（秒）。
@@ -555,6 +559,37 @@ mod tests {
             assert_eq!(spent.cost, Some(tokens as f64));
             assert_eq!(spent.time.as_secs(), seconds);
         }
+    }
+
+    /// 工具自己另发的请求，例如联网搜索，也算目标花的。
+    #[test]
+    fn what_a_tool_asks_for_counts_towards_the_goal() {
+        let asked = |tokens| ReplyUsage {
+            usage: Usage {
+                total_tokens: tokens,
+                ..Usage::default()
+            },
+            ..ReplyUsage::default()
+        };
+        let result = Entry {
+            id: String::new(),
+            parent_id: None,
+            timestamp: String::new(),
+            timestamp_ms: 0,
+            payload: EntryPayload::Message(Message::ToolResult(ToolResultMessage {
+                tool_call_id: "call".into(),
+                tool_name: "web_search".into(),
+                content: String::new(),
+                details: None,
+                is_error: true,
+                asked: [30, 12].map(asked).into(),
+            })),
+        };
+        let price = |reply: &ReplyUsage| Some(reply.usage.total_tokens as f64);
+        let mut state = after(&[(0, Seen::Noted(Event::Set))]);
+        state.read(&result, at(1, 0), price);
+        let spent = state.goal.unwrap().spent(at(1, 0));
+        assert_eq!((spent.tokens, spent.cost), (42, Some(42.0)));
     }
 
     #[test]

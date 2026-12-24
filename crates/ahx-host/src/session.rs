@@ -495,6 +495,9 @@ fn message_value(message: &Message, timestamp_ms: u64) -> Value {
             if let Some(details) = &result.details {
                 value["details"] = details.clone();
             }
+            if !result.asked.is_empty() {
+                value["asked"] = asked_value(&result.asked);
+            }
             value
         }
         Message::ToolResultWithImages { result, images } => {
@@ -506,11 +509,15 @@ fn message_value(message: &Message, timestamp_ms: u64) -> Value {
                     "type":"image", "data":image.data, "mimeType":image.mime_type
                 })
             }));
-            json!({
+            let mut value = json!({
                 "role":"toolResult", "toolCallId":result.tool_call_id, "toolName":result.tool_name,
                 "content":content, "isError":result.is_error, "timestamp":timestamp_ms,
                 "details":result.details
-            })
+            });
+            if !result.asked.is_empty() {
+                value["asked"] = asked_value(&result.asked);
+            }
+            value
         }
         Message::BashExecution(bash) => json!({
             "role":"bashExecution", "command":bash.command, "output":bash.output,
@@ -572,19 +579,23 @@ pub(crate) fn combined(replies: &[ReplyUsage]) -> ahx_core::Usage {
 
 /// 压缩或者起名时收到的各条回复。早先的会话只有合计，没写是哪个模型。
 fn read_asked(entry: &Value) -> Vec<ReplyUsage> {
+    if !entry["asked"].is_array() && entry["usage"].is_object() {
+        return vec![ReplyUsage {
+            usage: read_usage(&entry["usage"]),
+            ..ReplyUsage::default()
+        }];
+    }
+    each_asked(&entry["asked"])
+}
+
+/// [`asked_value`] 写下的，没有时为空。
+fn each_asked(asked: &Value) -> Vec<ReplyUsage> {
     let read = |reply: &Value| ReplyUsage {
         provider: reply["provider"].as_str().map(str::to_owned),
         model: reply["model"].as_str().map(str::to_owned),
         usage: read_usage(&reply["usage"]),
     };
-    match entry["asked"].as_array() {
-        Some(asked) => asked.iter().map(read).collect(),
-        None if entry["usage"].is_object() => vec![ReplyUsage {
-            usage: read_usage(&entry["usage"]),
-            ..ReplyUsage::default()
-        }],
-        None => Vec::new(),
-    }
+    asked.as_array().into_iter().flatten().map(read).collect()
 }
 
 fn asked_value(asked: &[ReplyUsage]) -> Value {
@@ -801,6 +812,7 @@ fn parse_message(value: &Value) -> Option<Message> {
                     .get("isError")
                     .and_then(Value::as_bool)
                     .unwrap_or(false),
+                asked: each_asked(&value["asked"]),
             };
             let images = image_blocks(content);
             if images.is_empty() {
@@ -995,6 +1007,7 @@ mod tests {
                     content: "Read image file [image/png]".into(),
                     details: None,
                     is_error: false,
+                    asked: Vec::new(),
                 },
                 images: vec![image.clone()],
             },
@@ -1451,7 +1464,7 @@ mod tests {
 
     /// 价格可能按一次请求的大小分档，所以逐条记，读回来都算进合计。
     #[test]
-    fn what_a_compaction_asked_for_is_kept_one_by_one() {
+    fn every_request_made_on_the_side_is_kept_one_by_one() {
         let used = |model: &str, input| ReplyUsage {
             provider: Some("p".into()),
             model: Some(model.into()),
@@ -1486,6 +1499,39 @@ mod tests {
             },
         );
 
+        // 带图片的和不带的两种写法，都有一条。
+        let result = |asked| ahx_core::ToolResultMessage {
+            tool_call_id: "call".into(),
+            tool_name: "asks".into(),
+            content: "done".into(),
+            details: None,
+            is_error: false,
+            asked,
+        };
+        let tool = entry(
+            "00000004",
+            Some("00000003"),
+            EntryPayload::Message(Message::ToolResult(result(vec![
+                used("c", 1),
+                used("c", 2),
+            ]))),
+        );
+        let picture = entry(
+            "00000005",
+            Some("00000004"),
+            EntryPayload::Message(Message::ToolResultWithImages {
+                result: result(vec![used("c", 3)]),
+                images: vec![ahx_core::ImageContent {
+                    mime_type: "image/png".into(),
+                    data: "aGVsbG8=".into(),
+                }],
+            }),
+        );
+        for entry in [&tool, &picture] {
+            let read = parse_entry(&entry_value(entry)).unwrap();
+            assert_eq!(read.payload, entry.payload);
+        }
+
         let mut value = entry_value(&compaction);
         assert_eq!(value["usage"]["input"], 300, "合计同 Pi 的写法");
         assert_eq!(value["usage"]["totalTokens"], 320);
@@ -1509,8 +1555,18 @@ mod tests {
                 error_message: None,
             })),
         ));
+        log.append(&tool);
+        log.append(&picture);
         let replies = store.open(log.path().unwrap()).unwrap().replies();
-        let expected = [("a", 100), ("b", 200), ("a", 300), ("a", 400)];
+        let expected = [
+            ("a", 100),
+            ("b", 200),
+            ("a", 300),
+            ("a", 400),
+            ("c", 1),
+            ("c", 2),
+            ("c", 3),
+        ];
         assert_eq!(replies, expected.map(|(model, input)| used(model, input)));
 
         // 早先的会话只有合计，没写是哪个模型。

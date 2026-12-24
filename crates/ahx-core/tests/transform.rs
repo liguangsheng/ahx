@@ -53,6 +53,7 @@ fn result(id: &str, name: &str, content: &str, is_error: bool) -> Message {
         content: content.into(),
         details: None,
         is_error,
+        asked: Vec::new(),
     })
 }
 

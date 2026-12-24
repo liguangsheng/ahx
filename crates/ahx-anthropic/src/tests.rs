@@ -1,3 +1,5 @@
+mod search;
+
 use super::*;
 use ahx_core::{
     ContentBlock, ImageContent, Message, ModelError, StopReason, ThinkingLevel, ToolDefinition,
@@ -121,7 +123,7 @@ fn request<'a>(messages: &'a [Message], tools: &'a [ToolDefinition]) -> Completi
         temperature: None,
         thinking_level: ThinkingLevel::Medium,
         max_output_tokens: None,
-        session_id: None,
+        session_id: Some("s".into()),
     }
 }
 
@@ -294,6 +296,29 @@ fn image_user_content_uses_anthropic_base64_blocks() {
     );
 }
 
+/// 例如读一个长网页：不会再有同样开头的请求，写了缓存也白付。
+#[test]
+fn a_request_outside_the_conversation_writes_no_cache() {
+    let messages = [Message::User(UserMessage {
+        content: "read this".into(),
+    })];
+    let tools = [ToolDefinition {
+        name: "read".into(),
+        description: "Read a file".into(),
+        parameters: json!({"type":"object"}),
+    }];
+    let marks = |session_id| {
+        let request = CompletionRequest {
+            session_id,
+            ..request(&messages, &tools)
+        };
+        let body = request::body(&config("http://127.0.0.1".into()), request, false);
+        body.to_string().matches("cache_control").count()
+    };
+    assert_eq!(marks(Some("s".into())), 3, "系统提示词、工具和最后一条");
+    assert_eq!(marks(None), 0);
+}
+
 #[test]
 fn image_tool_result_is_attached_to_anthropic_tool_result() {
     let messages = [Message::ToolResultWithImages {
@@ -303,6 +328,7 @@ fn image_tool_result_is_attached_to_anthropic_tool_result() {
             content: "Read image file [image/png]".into(),
             details: None,
             is_error: false,
+            asked: Vec::new(),
         },
         images: vec![ImageContent {
             mime_type: "image/png".into(),
@@ -366,6 +392,7 @@ fn history_messages_match_pi_node_tool_result_request_fixture() {
             content: "line one".into(),
             details: None,
             is_error: false,
+            asked: Vec::new(),
         }),
         Message::ToolResult(ahx_core::ToolResultMessage {
             tool_call_id: "toolu_2".into(),
@@ -373,6 +400,7 @@ fn history_messages_match_pi_node_tool_result_request_fixture() {
             content: "missing".into(),
             details: None,
             is_error: true,
+            asked: Vec::new(),
         }),
         Message::User(UserMessage {
             content: "summarize".into(),
@@ -752,6 +780,7 @@ async fn images_move_out_of_tool_results_when_refused() {
             content: "Read image file [image/png]".into(),
             details: None,
             is_error: false,
+            asked: Vec::new(),
         },
         images: vec![ImageContent {
             mime_type: "image/png".into(),

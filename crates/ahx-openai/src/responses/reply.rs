@@ -3,6 +3,7 @@ mod wire;
 use ahx_core::{
     AssistantMessage, ContentBlock, ModelError, StopReason, StreamDelta, ToolCall, Usage,
 };
+use ahx_search::{Found, Hits};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use wire::{Event, Item, Response, backfill_encrypted_content, encode_text_signature, parse_item};
@@ -27,6 +28,7 @@ pub(super) struct Reply {
     message: AssistantMessage,
     slots: HashMap<usize, Slot>,
     reasoning_by_id: HashMap<String, usize>,
+    hits: Hits,
     finished: bool,
 }
 
@@ -44,6 +46,7 @@ impl Reply {
             },
             slots: HashMap::new(),
             reasoning_by_id: HashMap::new(),
+            hits: Hits::default(),
             finished: false,
         }
     }
@@ -195,7 +198,7 @@ impl Reply {
         self.finished
     }
 
-    pub(super) fn finish(self) -> Result<AssistantMessage, ModelError> {
+    pub(super) fn finish(self) -> Result<Found, ModelError> {
         if !self.finished {
             return Err(ModelError::RetryableResponse {
                 message: "OpenAI Responses stream ended before a terminal response event".into(),
@@ -222,7 +225,10 @@ impl Reply {
                 "OpenAI Responses stream completed with an unfinished tool call: {name} ({id})"
             )));
         }
-        Ok(self.message)
+        Ok(Found {
+            reply: self.message,
+            hits: self.hits.into_vec(),
+        })
     }
 
     fn slot_content_index(&self, index: Option<usize>, kind: SlotKind) -> Option<usize> {
@@ -321,6 +327,11 @@ impl Reply {
                 }
             }
             ("message", SlotKind::Text) => {
+                let cited = item.content.iter().map(|part| &part.annotations);
+                for page in cited.filter_map(Value::as_array).flatten() {
+                    let url = page["url"].as_str().unwrap_or_default();
+                    self.hits.add(page["title"].as_str(), url);
+                }
                 let text = item
                     .content
                     .iter()
@@ -525,7 +536,8 @@ mod tests {
                 &mut |_| {},
             )
             .unwrap();
-        assert_eq!(reply.finish().unwrap().stop_reason, StopReason::Length);
+        let response = reply.finish().unwrap().reply;
+        assert_eq!(response.stop_reason, StopReason::Length);
     }
 
     #[test]
@@ -537,7 +549,7 @@ mod tests {
                 &mut |_| {},
             )
             .unwrap();
-        let response = reply.finish().unwrap();
+        let response = reply.finish().unwrap().reply;
         assert_eq!(response.stop_reason, StopReason::Error);
         assert_eq!(
             response.error_message.as_deref(),

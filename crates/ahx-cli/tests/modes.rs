@@ -4,7 +4,10 @@ use mode_support::{MockServer, Scenario, command, invoke};
 use serde_json::{Value, json};
 use std::{
     fs,
+    io::{BufRead, BufReader, Write},
+    net::TcpListener,
     process::Stdio,
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -651,6 +654,81 @@ fn subagents_are_waited_for_without_an_interface() {
             }
         }
     }
+}
+
+/// 只回同一个网页的代理；返回地址，和收到的请求行。
+fn proxy(page: String) -> (String, mpsc::Receiver<String>) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (sender, requests) = mpsc::channel();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let head: Vec<_> = lines
+                .by_ref()
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty())
+                .collect();
+            let _ = sender.send(head[0].clone());
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                page.len()
+            );
+        }
+    });
+    (url, requests)
+}
+
+/// 长网页由另一次请求读，会话只收到它的回答；那次请求花的写在工具的事件和会话里。
+#[test]
+fn a_long_page_is_read_in_a_request_of_its_own() {
+    let (home, workspace) = layout();
+    let page = format!("<h1>Guide</h1>{}", "<p>One more line.</p>".repeat(1_000));
+    let (proxy, fetched) = proxy(page);
+    let server = MockServer::start(Scenario::ReadPage);
+    let output = command(&server, home.path(), workspace.path())
+        .env("http_proxy", proxy)
+        .env("no_proxy", "127.0.0.1")
+        .args(["--mode", "json", "--tools", "web_fetch", "look"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    // 代理照环境变量。
+    let line = fetched.recv().unwrap();
+    assert_eq!(line, "GET http://docs.example:8080/guide HTTP/1.1");
+
+    let requests = server.requests();
+    let [_, reading, last] = requests.as_slice() else {
+        panic!("{requests:#?}");
+    };
+    let [system, question] = reading["messages"].as_array().unwrap().as_slice() else {
+        panic!("{reading:#?}");
+    };
+    assert!(
+        system["content"]
+            .as_str()
+            .unwrap()
+            .starts_with("You read a web page")
+    );
+    let question = question["content"].as_str().unwrap();
+    assert!(question.contains("\n# Guide\n\nOne more line.\n"));
+    assert!(question.ends_with("\n\nRequest: what is new"));
+    let result = last["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(result["content"], "It adds sites.");
+
+    let events = output_json(&output.stdout);
+    let ends = |event: &&Value| event["type"] == "tool_execution_end";
+    let end = events.iter().find(ends).unwrap();
+    assert_eq!(end["usage"]["totalTokens"], 4);
+    let entries = read_session(&session_files(home.path())[0]);
+    let result = |entry: &&Value| entry["message"]["role"] == "toolResult";
+    let result = entries.iter().find(result).unwrap();
+    let asked = &result["message"]["asked"];
+    assert_eq!(asked[0]["model"], "test-model");
+    assert_eq!(asked[0]["usage"]["totalTokens"], 4);
 }
 
 fn send_signal(signal: &str, pid: &str) -> bool {

@@ -1,6 +1,22 @@
 use crate::AnthropicConfig;
 use ahx_core::{CompletionRequest, ImageContent, Message, ThinkingLevel};
+use ahx_search::Domains;
 use serde_json::{Value, json};
+
+/// 自带的联网搜索，写在 `tools` 里。更新的版本要靠执行代码来过滤结果，转发的网关多半没有。
+pub(crate) fn web_search(domains: &Domains) -> Value {
+    // 一次请求里最多搜几次，同 Claude Code。
+    let mut tool = json!({"type":"web_search_20250305", "name":"web_search", "max_uses":8});
+    for (key, names) in [
+        ("allowed_domains", &domains.allowed),
+        ("blocked_domains", &domains.blocked),
+    ] {
+        if !names.is_empty() {
+            tool[key] = json!(names);
+        }
+    }
+    json!([tool])
+}
 
 /// `images_apart`：对方不收工具结果里的图片，要放在全部结果的后面。
 pub(crate) fn body(
@@ -97,17 +113,20 @@ pub(crate) fn body(
         "max_tokens":max_tokens,
         "stream":config.stream,
     });
+    // 写缓存要多付四分之一，只发一次的请求用不上。
+    let caches = request.session_id.is_some();
     if !request.system_prompt.is_empty() {
-        body["system"] = json!([{
-            "type":"text",
-            "text":request.system_prompt,
-            "cache_control":{"type":"ephemeral"}
-        }]);
+        let mut system = json!({"type":"text", "text":request.system_prompt});
+        if caches {
+            system["cache_control"] = json!({"type":"ephemeral"});
+        }
+        body["system"] = json!([system]);
     }
 
-    if let Some(last) = body["messages"]
-        .as_array_mut()
-        .and_then(|messages| messages.last_mut())
+    if caches
+        && let Some(last) = body["messages"]
+            .as_array_mut()
+            .and_then(|messages| messages.last_mut())
         && last["role"] == "user"
     {
         if let Some(content) = last["content"].as_array_mut() {
@@ -140,7 +159,7 @@ pub(crate) fn body(
                 tool
             })
             .collect::<Vec<_>>();
-        if let Some(last) = tools.last_mut() {
+        if caches && let Some(last) = tools.last_mut() {
             last["cache_control"] = json!({"type":"ephemeral"});
         }
         body["tools"] = Value::Array(tools);

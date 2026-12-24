@@ -71,6 +71,8 @@ pub(crate) struct Settings {
     pub(crate) memory: bool,
     /// 新会话自动起名，没写时打开。
     pub(crate) auto_name: Option<bool>,
+    /// 联网时由哪个模型来搜、来读长页，写法同 `/model`；没写时是会话正在用的。
+    pub(crate) web_model: Option<String>,
     pub(crate) retry: RetrySettings,
     pub(crate) compaction: CompactionSettingsConfig,
 }
@@ -340,6 +342,7 @@ pub(crate) struct Config {
     pub(crate) skills: Vec<PathBuf>,
     pub(crate) memory: bool,
     pub(crate) auto_name: bool,
+    pub(crate) web_model: Option<String>,
     pub(crate) retry: RetryConfig,
     pub(crate) compaction: ahx_core::CompactionSettings,
 }
@@ -586,6 +589,7 @@ impl Settings {
             skills: self.skills.clone(),
             memory: self.memory,
             auto_name: self.auto_name.unwrap_or(true),
+            web_model: self.web_model.clone(),
             retry,
             compaction: self.compaction.clone().into(),
         })

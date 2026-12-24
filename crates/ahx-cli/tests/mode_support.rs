@@ -32,6 +32,7 @@ pub enum Scenario {
     TodoPlan,
     Delegate,
     Goal,
+    ReadPage,
 }
 
 pub struct MockServer {
@@ -221,6 +222,25 @@ fn serve(
                 (json!({"tool_calls":[call]}), "tool_calls")
             };
             vec![json!({"choices":[{"index":0, "delta":delta, "finish_reason":reason}]})]
+        }
+        // 会话让读一页，读长页的那次请求没有带工具。
+        Scenario::ReadPage => {
+            let (delta, reason) = if request["tools"].is_null() {
+                (json!({"content":"It adds sites."}), "stop")
+            } else if request["messages"].as_array().unwrap().last().unwrap()["role"] == "tool" {
+                (json!({"content":"ok"}), "stop")
+            } else {
+                let input = json!({"url":"http://docs.example:8080/guide", "prompt":"what is new"});
+                let call = json!({
+                    "index":0, "id":"call-fetch", "type":"function",
+                    "function":{"name":"web_fetch", "arguments":input.to_string()}
+                });
+                (json!({"tool_calls":[call]}), "tool_calls")
+            };
+            vec![json!({
+                "choices":[{"index":0, "delta":delta, "finish_reason":reason}],
+                "usage":{"prompt_tokens":3, "completion_tokens":1, "total_tokens":4}
+            })]
         }
         Scenario::LongCommand => vec![json!({
             "choices":[{"index":0,"finish_reason":"tool_calls","delta":{"tool_calls":[{

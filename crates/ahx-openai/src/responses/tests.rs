@@ -1,3 +1,5 @@
+mod search;
+
 use super::*;
 use ahx_core::{
     AssistantMessage, ContentBlock, ImageContent, Message, ModelError, StopReason, ThinkingLevel,
@@ -138,6 +140,7 @@ fn history() -> Vec<Message> {
             content: "readme".into(),
             details: None,
             is_error: false,
+            asked: Vec::new(),
         }),
         Message::User(UserMessage { content: "now search".into() }),
     ]
@@ -216,6 +219,7 @@ fn image_tool_result_is_forwarded_as_a_follow_up_input_image() {
             content: "Read image file [image/png]".into(),
             details: None,
             is_error: false,
+            asked: Vec::new(),
         },
         images: vec![ImageContent {
             mime_type: "image/png".into(),

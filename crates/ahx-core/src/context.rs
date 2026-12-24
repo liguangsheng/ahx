@@ -553,6 +553,7 @@ fn close_pending_results(
                 content: "No result provided".into(),
                 details: None,
                 is_error: true,
+                asked: Vec::new(),
             }));
         }
     }
@@ -774,6 +775,7 @@ mod tests {
             content: "12345".into(),
             details: None,
             is_error: false,
+            asked: Vec::new(),
         })];
         assert_eq!(estimate_context_tokens(&messages), 2);
     }
@@ -921,6 +923,7 @@ mod tests {
             content: "file text".into(),
             details: None,
             is_error: false,
+            asked: Vec::new(),
         });
         let messages = vec![
             assistant(

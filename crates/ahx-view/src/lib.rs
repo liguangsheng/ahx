@@ -52,6 +52,12 @@ pub enum Stage {
     Step,
     /// 同上，而且和 `bash` 一样算执行了一条命令，名字后面写的是哪一条。
     Command,
+    /// 普通的一步，并成一行时由插件说做了什么：只有一次时是 `verb` 加标题里名字后面的字，例如
+    /// `fetched docs.rs/serde`；几次时是个数加 `unit`，例如 `fetched 3 pages`。
+    Named {
+        verb: &'static str,
+        unit: &'static str,
+    },
     /// 单独的一件事，做完了也一直显示，例如派出去的子代理。
     Lasting,
     /// 停下来等用户，不算正在执行。提问和答复都一直显示。

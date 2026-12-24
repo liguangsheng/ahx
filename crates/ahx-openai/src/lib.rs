@@ -992,6 +992,7 @@ mod tests {
                 content: "Read image file [image/png]".into(),
                 details: None,
                 is_error: false,
+                asked: Vec::new(),
             },
             images: vec![ImageContent {
                 mime_type: "image/png".into(),
@@ -1072,6 +1073,7 @@ mod tests {
                 content: "permission denied".into(),
                 details: Some(json!({"private":"not sent"})),
                 is_error: true,
+                asked: Vec::new(),
             }),
             Message::ToolResult(ToolResultMessage {
                 tool_call_id: "call-1".into(),
@@ -1079,6 +1081,7 @@ mod tests {
                 content: "file data".into(),
                 details: None,
                 is_error: false,
+                asked: Vec::new(),
             }),
             Message::Assistant(AssistantMessage {
                 api: None,

@@ -11,6 +11,7 @@ use crate::{
     model::stamp,
     new_entry_id, now_iso8601, now_unix_ms,
     retry::{self, CallFailure, RetrySchedule},
+    types::Asked,
 };
 use futures::{StreamExt, stream::FuturesUnordered};
 use std::collections::HashSet;
@@ -73,6 +74,16 @@ struct ToolExecution {
 }
 
 impl ToolExecution {
+    /// 记上这次调用另发过的请求。
+    fn billed(mut self, asked: Vec<ReplyUsage>) -> Self {
+        if let Message::ToolResult(result) | Message::ToolResultWithImages { result, .. } =
+            &mut self.message
+        {
+            result.asked = asked;
+        }
+        self
+    }
+
     fn finished(&self, call: &ToolCall) -> AgentEvent {
         AgentEvent::ToolCallFinished {
             call_id: call.id.clone(),
@@ -92,6 +103,7 @@ fn not_executed(call: &ToolCall, reason: &str, cancelled: bool) -> ToolExecution
             content: reason.into(),
             details: None,
             is_error: true,
+            asked: Vec::new(),
         }),
         duration_ms: 0,
         cancelled,
@@ -1255,6 +1267,13 @@ impl Agent {
                 let interrupted =
                     cancellation.is_cancelled() || results.iter().any(|result| result.cancelled);
                 for result in results {
+                    if let Message::ToolResult(result)
+                    | Message::ToolResultWithImages { result, .. } = &result.message
+                    {
+                        for used in &result.asked {
+                            usage += &used.usage;
+                        }
+                    }
                     self.append_message(result.message, &mut emit);
                 }
                 if interrupted {
@@ -1328,13 +1347,17 @@ impl Agent {
         for (index, call) in calls.iter().enumerate() {
             let event_tx = event_tx.clone();
             executions.push(async move {
+                let asked = Asked::default();
                 let result = self
-                    .execute(call, cancellation, &mut |event| {
+                    .execute(call, cancellation, Asked::clone(&asked), &mut |event| {
                         let _ = event_tx.send(event);
                     })
                     .await
                     .filter(|_| !cancellation.is_cancelled())
                     .unwrap_or_else(|| not_executed(call, CANCELLED, true));
+                // 工具这时已经放下，中途停掉的请求也报过账了。
+                let asked = std::mem::take(&mut *asked.lock().expect("tool bill poisoned"));
+                let result = result.billed(asked);
                 // 与进度走同一条通道，保证排在自己的进度之后。
                 let _ = event_tx.send(result.finished(call));
                 (index, result)
@@ -1361,19 +1384,22 @@ impl Agent {
         &self,
         call: &ToolCall,
         cancellation: &CancellationToken,
+        asked: Asked,
         emit: &mut impl FnMut(AgentEvent),
     ) -> Option<ToolExecution> {
         let started = Instant::now();
         let (progress_tx, mut progress_rx) = mpsc::unbounded_channel();
         let mut queue_updates = self.queue.subscribe();
-        let context = ToolContext::with_runtime(
-            self.session_id,
-            self.config.working_dir.clone(),
-            cancellation.clone(),
-            move |partial_result| {
-                let _ = progress_tx.send(partial_result);
-            },
-        );
+        let working_dir = self.config.working_dir.clone();
+        let context =
+            ToolContext::with_cancellation(self.session_id, working_dir, cancellation.clone())
+                .reporting(
+                    self.model.adapter_identity(),
+                    move |partial_result| {
+                        let _ = progress_tx.send(partial_result);
+                    },
+                    asked,
+                );
         let operation = async {
             match self.tools.get(&call.name) {
                 Some(tool) => tool.execute(call.arguments.clone(), context).await,
@@ -1429,6 +1455,7 @@ impl Agent {
                     content: output.content,
                     details: output.details,
                     is_error: false,
+                    asked: Vec::new(),
                 },
                 output.images,
             ),
@@ -1439,6 +1466,7 @@ impl Agent {
                     content: error.to_string(),
                     details: None,
                     is_error: true,
+                    asked: Vec::new(),
                 },
                 Vec::new(),
             ),

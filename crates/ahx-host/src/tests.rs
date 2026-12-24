@@ -19,7 +19,7 @@ fn config(workspace: &Path) -> config::Config {
 /// 目录里没有可以另选的模型。
 fn toolset(workspace: &Path, choice: &Choice<'_>, interactive: bool) -> anyhow::Result<Toolset> {
     let catalog = Catalog::new(config::Settings::default(), Tuning::default());
-    let config = config(workspace);
+    let config = Arc::new(config(workspace));
     crate::toolset(&config, workspace, &Arc::new(catalog), choice, interactive)
 }
 
@@ -102,6 +102,8 @@ fn tool_selection_keeps_pi_order() {
             "ask_user_question",
             "bash_background",
             "bash_stop",
+            "web_search",
+            "web_fetch",
             "agent",
             "agent_send",
             "agent_stop"
@@ -161,8 +163,18 @@ fn stopping_a_command_comes_with_leaving_it_in_the_background() {
         ..Choice::default()
     };
     let toolset = chosen(dir.path(), &choice, true);
-    let basic = ["read", "bash", "edit", "write", "grep", "find", "ls"];
-    assert_eq!(toolset.for_subagents(), basic);
+    let theirs = [
+        "read",
+        "bash",
+        "edit",
+        "write",
+        "grep",
+        "find",
+        "ls",
+        "web_search",
+        "web_fetch",
+    ];
+    assert_eq!(toolset.for_subagents(), theirs);
 }
 
 #[test]
@@ -205,6 +217,8 @@ fn unselected_tools_stay_registered_but_hidden() {
             "ask_user_question",
             "bash_background",
             "bash_stop",
+            "web_search",
+            "web_fetch",
             "agent",
             "agent_send",
             "agent_stop"
@@ -213,7 +227,10 @@ fn unselected_tools_stay_registered_but_hidden() {
 
     // 读写文件和执行命令是基本功能，不算插件。
     let plugins: Vec<_> = chosen.manifests().iter().map(|item| &item.name).collect();
-    assert_eq!(plugins, ["todo", "ask", "background", "goal", "agent"]);
+    assert_eq!(
+        plugins,
+        ["todo", "ask", "background", "goal", "web", "agent"]
+    );
 
     let typo = vec!["nope".to_owned()];
     let error = toolset(

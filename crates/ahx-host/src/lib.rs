@@ -19,6 +19,7 @@ pub use session::{
 };
 mod tools;
 mod trust;
+mod web;
 
 use ahx_agent::AgentPlugin;
 use ahx_background::BackgroundPlugin;
@@ -27,6 +28,7 @@ use ahx_crew::Crew;
 use ahx_goal::Goal;
 use ahx_memory::Memory;
 use ahx_tools::{FileRules, FileTools, jobs::Jobs};
+use ahx_web::Web;
 use anyhow::{Context, Result, bail};
 use config::{Overrides, Reference, Settings};
 use models::{Catalog, Tuning};
@@ -39,6 +41,7 @@ use std::{
 use subagents::Kit;
 use tools::Choice;
 use trust::{Decision, TrustStore};
+use web::Librarian;
 
 pub use ahx_core::{
     Agent, AgentEvent, AgentQueue, AssistantMessage, BashExecutionMessage, CancellationToken,
@@ -377,6 +380,7 @@ pub async fn prepare(
             .canonicalize()
             .unwrap_or_else(|_| loaded.cwd.clone());
     }
+    let config = Arc::new(config);
     let session_store = SessionStore::new(
         home.clone(),
         config.workspace.clone(),
@@ -535,6 +539,9 @@ pub async fn prepare(
         models: catalog.choices(),
     })?;
     let detaches = toolset.has(ahx_background::TOOL_NAME);
+    let online = [ahx_web::SEARCH_TOOL, ahx_web::FETCH_TOOL];
+    let online = online.iter().any(|name| toolset.has(name));
+    let web_problem = online.then(|| toolset.web.librarian.problem()).flatten();
     let Toolset {
         registry,
         files,
@@ -544,9 +551,11 @@ pub async fn prepare(
         jobs,
         goal,
         memory,
+        web,
         ..
     } = toolset;
     file_warnings.extend(memory.as_ref().and_then(Memory::problem));
+    file_warnings.extend(web_problem);
     let prompt_template = prompt::render(&prompt, &registry, &workspace, &loaded_skills.skills);
     let system_prompt = prompt_template.render(Some(&model));
     let requested_thinking_level = runtime_thinking;
@@ -608,7 +617,6 @@ pub async fn prepare(
     if opened_as_fork {
         goal.leave_behind();
     }
-    let config = Arc::new(config);
     let subagents = Subagents::new(
         crew,
         Kit {
@@ -621,6 +629,7 @@ pub async fn prepare(
             tools: subagent_tools,
             goal: goal.clone(),
             memory: memory.clone(),
+            web,
         },
         session_log.clone(),
     );
@@ -687,7 +696,9 @@ pub fn tool_view(name: &str) -> Option<view::ToolView> {
         ahx_todo::TOOL_NAME => Some(ahx_todo::record),
         ahx_ask::TOOL_NAME => Some(ahx_ask::record),
         ahx_goal::KIND => Some(ahx_goal::record),
-        name => ahx_agent::tool_view(name).or_else(|| ahx_background::tool_view(name)),
+        name => ahx_agent::tool_view(name)
+            .or_else(|| ahx_background::tool_view(name))
+            .or_else(|| ahx_web::tool_view(name)),
     }
 }
 
@@ -713,12 +724,28 @@ struct Toolset {
     jobs: Jobs,
     goal: Goal,
     memory: Option<Memory>,
+    web: Online,
+}
+
+/// 联网的插件，主会话和每个子代理各建一个：抓来的网页共用，问哪个模型看是谁在用。
+#[derive(Clone)]
+struct Online {
+    pages: Web,
+    librarian: Arc<Librarian>,
+}
+
+impl Online {
+    fn plugin(&self) -> ahx_web::WebPlugin {
+        let month = session::local_time(ahx_core::now_unix_ms(), "[month repr:long] [year]");
+        let helper = Arc::<Librarian>::clone(&self.librarian);
+        self.pages.plugin(month, helper)
+    }
 }
 
 /// 登记并选好工具。派活的插件还没登记：有哪些角色要等决定信不信任项目之后才知道，
 /// 之后由 [`Toolset::complete`] 补上。
 fn toolset(
-    config: &config::Config,
+    config: &Arc<config::Config>,
     home: &Path,
     catalog: &ModelCatalog,
     choice: &Choice<'_>,
@@ -752,6 +779,11 @@ fn toolset(
     if let Some(memory) = &memory {
         registry.register_plugin(memory.plugin())?;
     }
+    let web = Online {
+        pages: Web::default(),
+        librarian: Arc::new(Librarian::new(Arc::clone(catalog), Arc::clone(config))),
+    };
+    registry.register_plugin(web.plugin())?;
 
     let mut names = registry.names().to_vec();
     names.extend(ahx_agent::TOOLS.map(String::from));
@@ -788,6 +820,7 @@ fn toolset(
         jobs,
         goal,
         memory,
+        web,
     })
 }
 

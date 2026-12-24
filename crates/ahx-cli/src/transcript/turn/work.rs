@@ -61,7 +61,14 @@ impl Work {
         if self.thought >= SLOW {
             parts.push(format!("thought for {}", duration(self.thought)));
         }
-        parts.extend(Deed::ALL.iter().filter_map(|deed| self.phrase(*deed, env)));
+        let mut kinds = vec![Deed::Read, Deed::Search, Deed::List];
+        for (deed, _) in &self.deeds {
+            if matches!(deed, Deed::Named { .. }) && !kinds.contains(deed) {
+                kinds.push(*deed);
+            }
+        }
+        kinds.extend([Deed::Use, Deed::Run]);
+        parts.extend(kinds.into_iter().filter_map(|deed| self.phrase(deed, env)));
         if self.retried {
             parts.push("retried the request".to_owned());
         }
@@ -91,13 +98,16 @@ impl Work {
             Deed::Read => ("read", "file"),
             Deed::Search => ("searched for", "pattern"),
             Deed::List => ("listed", "folder"),
+            Deed::Named { verb, unit } => (verb, unit),
             Deed::Use => ("used", "tool"),
             Deed::Run => ("ran", "command"),
         };
         // 同一个文件读几次算一个；命令跑几次就是几次。
         let count = match deed {
             Deed::Read | Deed::List => places(targets.iter().copied(), env),
-            Deed::Search | Deed::Use => targets.iter().collect::<HashSet<_>>().len(),
+            Deed::Search | Deed::Named { .. } | Deed::Use => {
+                targets.iter().collect::<HashSet<_>>().len()
+            }
             Deed::Run => targets.len(),
         };
         let what = match deed {

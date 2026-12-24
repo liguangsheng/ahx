@@ -218,14 +218,18 @@ impl JsonEventEncoder {
                 let Some(call) = self.tool_calls.remove(call_id) else {
                     return Vec::new();
                 };
-                vec![json!({
+                let mut record = json!({
                     "type": "tool_execution_end",
                     "toolCallId": call_id,
                     "toolName": call.name,
                     "result": tool_result_body(result, images),
                     "isError": result.is_error,
                     "durationMs": (*duration_ms).min(u64::MAX as u128) as u64
-                })]
+                });
+                if !result.asked.is_empty() {
+                    record["usage"] = usage_value(&combined(&result.asked));
+                }
+                vec![record]
             }
             AgentEvent::RetryStarted {
                 attempt,
@@ -509,6 +513,7 @@ mod tests {
                 content: "Read image file [image/png]".into(),
                 details: None,
                 is_error: false,
+                asked: Vec::new(),
             },
             images: vec![image],
         };
@@ -701,12 +706,20 @@ mod tests {
             stop_reason: StopReason::ToolUse,
             error_message: None,
         });
+        let asked = |input| ahx_core::ReplyUsage {
+            usage: Usage {
+                input,
+                ..Usage::default()
+            },
+            ..Default::default()
+        };
         let result = Message::ToolResult(ToolResultMessage {
             tool_call_id: call.id.clone(),
             tool_name: call.name.clone(),
             content: "contents".into(),
             details: Some(json!({"path":"README.md"})),
             is_error: false,
+            asked: [30, 12].map(asked).into(),
         });
         let mut records = encoder.event(&AgentEvent::AssistantStarted);
         records.extend(encoder.event(&AgentEvent::TextDelta("file".into())));
@@ -784,5 +797,7 @@ mod tests {
         );
         assert_eq!(records[6]["durationMs"], 12);
         assert_eq!(records[6]["result"]["content"][0]["text"], "contents");
+        // 工具自己另发过两次请求。
+        assert_eq!(records[6]["usage"]["input"], 42);
     }
 }

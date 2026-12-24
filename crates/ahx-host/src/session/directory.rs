@@ -1,6 +1,7 @@
 //! 会话的目录：有哪些条目、怎么连成分支、各在什么位置，不含正文。
 
 use super::{
+    each_asked,
     log::{Place, SessionLog},
     parse_entry, read_header, read_usage, rename,
 };
@@ -66,6 +67,8 @@ enum Kind {
     Reply(ReplyUsage),
     ToolResult {
         tool: String,
+        /// 见 [`ahx_core::ToolResultMessage::asked`]。
+        asked: Vec<ReplyUsage>,
     },
     /// 插件的消息。
     Plugin {
@@ -144,13 +147,14 @@ impl Directory {
         last.map(|item| item.id.as_str())
     }
 
-    /// 全部回复的用量，各条分支都算，压缩、起名和插件另发的请求也算。
+    /// 全部回复的用量，各条分支都算，压缩、起名、工具和插件另发的请求也算。
     pub(super) fn replies(&self) -> impl Iterator<Item = &ReplyUsage> {
         self.items.iter().flat_map(|item| match &item.kind {
             Kind::Reply(reply) => std::slice::from_ref(reply),
-            Kind::Plugin { asked, .. } | Kind::Compaction { asked, .. } | Kind::Aside { asked } => {
-                asked
-            }
+            Kind::ToolResult { asked, .. }
+            | Kind::Plugin { asked, .. }
+            | Kind::Compaction { asked, .. }
+            | Kind::Aside { asked } => asked,
             _ => &[],
         })
     }
@@ -189,7 +193,8 @@ impl Directory {
         }
         let mut earlier = Vec::new();
         for item in marked {
-            if let Kind::ToolResult { tool: mark } | Kind::Plugin { source: mark, .. } = &item.kind
+            if let Kind::ToolResult { tool: mark, .. } | Kind::Plugin { source: mark, .. } =
+                &item.kind
                 && plugin_marks.contains(mark)
             {
                 earlier.extend(self.load(item)?);
@@ -324,6 +329,7 @@ impl Kind {
                 Message::ToolResult(result) | Message::ToolResultWithImages { result, .. } => {
                     Self::ToolResult {
                         tool: result.tool_name,
+                        asked: result.asked,
                     }
                 }
                 Message::Custom(message) => Self::Plugin {
@@ -407,6 +413,8 @@ pub(super) struct MessageHead<'a> {
     tool_call_id: Option<&'a RawValue>,
     #[serde(borrow)]
     tool_name: Option<&'a RawValue>,
+    #[serde(borrow)]
+    asked: Option<&'a RawValue>,
 }
 
 /// 字段的值；没有，或者类型不对时为 None。
@@ -434,6 +442,7 @@ fn message_item(place: Place, line: &[u8]) -> Option<Item> {
             text(message.tool_call_id)?;
             Kind::ToolResult {
                 tool: text(message.tool_name)?,
+                asked: each_asked(&field(message.asked).unwrap_or_default()),
             }
         }
         _ => return None,

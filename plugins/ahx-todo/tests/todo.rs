@@ -34,6 +34,7 @@ fn result_entry(index: usize, output: &ToolOutput, is_error: bool) -> Entry {
             content: output.content.clone(),
             details: output.details.clone(),
             is_error,
+            asked: Vec::new(),
         })),
     }
 }
