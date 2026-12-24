@@ -311,7 +311,7 @@ async fn compacted_history_is_read_back_from_the_session() {
         summary: "checkpoint".into(),
         first_kept_entry_id: "00000003".into(),
         tokens_before: 20_000,
-        usage: None,
+        asked: Vec::new(),
         details: None,
         from_hook: Some(false),
         system_message: None,

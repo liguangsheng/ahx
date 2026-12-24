@@ -88,13 +88,13 @@ impl App {
 
     pub(crate) fn apply_event(&mut self, event: AgentEvent) {
         let mut rebuilds = false;
+        for reply in event.replies() {
+            self.add_usage(&reply);
+        }
         match &event {
             AgentEvent::QueueUpdated { .. } => {
                 self.main.queued_messages = self.agent_queue.snapshot();
             }
-            AgentEvent::MessageAdded {
-                message: Message::Assistant(message),
-            } => self.add_usage(&message.into()),
             // 插件为它另发过请求。
             AgentEvent::MessageAdded {
                 message: Message::Custom(message),

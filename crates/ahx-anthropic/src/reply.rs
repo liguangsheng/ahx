@@ -67,7 +67,7 @@ impl Reply {
                 self.usage.output = number(usage, "output_tokens");
                 self.usage.cache_read = number(usage, "cache_read_input_tokens");
                 self.usage.cache_write = number(usage, "cache_creation_input_tokens");
-                self.recalculate_total();
+                self.report_usage(on_delta);
             }
             "content_block_start" => {
                 let index = event["index"].as_u64().ok_or_else(|| {
@@ -77,7 +77,7 @@ impl Reply {
             }
             "content_block_delta" => self.delta(&event, on_delta)?,
             "content_block_stop" => self.stop_block(&event)?,
-            "message_delta" => self.message_delta(&event["delta"], &event["usage"]),
+            "message_delta" => self.message_delta(&event["delta"], &event["usage"], on_delta),
             "message_stop" => self.ended = true,
             _ => {}
         }
@@ -103,18 +103,20 @@ impl Reply {
             self.start_block(index, block, on_delta)?;
         }
         self.open_blocks.clear();
-        self.message_delta(&message, &message["usage"]);
+        self.message_delta(&message, &message["usage"], on_delta);
         self.ended = true;
         Ok(())
     }
 
-    fn recalculate_total(&mut self) {
+    /// 用量变了：重算合计，报出去。
+    fn report_usage(&mut self, on_delta: &mut dyn FnMut(StreamDelta)) {
         self.usage.total_tokens = self
             .usage
             .input
             .saturating_add(self.usage.output)
             .saturating_add(self.usage.cache_read)
             .saturating_add(self.usage.cache_write);
+        on_delta(StreamDelta::Usage(self.usage.clone()));
     }
 
     pub(super) fn finish(self) -> Result<AssistantMessage, ModelError> {

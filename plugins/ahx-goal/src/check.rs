@@ -4,8 +4,9 @@ use crate::{
     verdict::{self, Verdict},
     wording,
 };
-use ahx_core::{AssistantMessage, Message, Stop, ToolCall, ToolResultMessage, UserMessage};
-use ahx_crew::Reply;
+use ahx_core::{
+    AssistantMessage, Message, ReplyUsage, Stop, ToolCall, ToolResultMessage, UserMessage,
+};
 
 /// 回答不能用时，最多问几次。
 const TRIES: usize = 2;
@@ -14,12 +15,11 @@ const TRIES: usize = 2;
 pub(crate) async fn ask(
     stop: &Stop<'_>,
     question: String,
-    count: impl Fn(Reply) + Send + Sync,
+    count: impl Fn(ReplyUsage) + Send + Sync,
 ) -> Result<Verdict, String> {
     let mut tail = vec![user(question)];
     for _ in 0..TRIES {
-        let reply = stop.ask(&tail).await?;
-        count(Reply::from(&reply));
+        let reply = stop.ask(&tail, &count).await?;
         if let Some(verdict) = verdict::read(&reply.text()) {
             return Ok(verdict);
         }

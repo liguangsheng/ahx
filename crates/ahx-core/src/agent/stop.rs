@@ -2,8 +2,9 @@
 
 use super::{Agent, reply_failure};
 use crate::{
-    AgentEvent, AssistantMessage, CancellationToken, CustomMessage, Entry, Message, StreamDelta,
+    AgentEvent, AssistantMessage, CancellationToken, CustomMessage, Entry, Message, ReplyUsage,
     Usage,
+    model::ask_aside,
     retry::{self, CallFailure, RetrySchedule},
 };
 use std::sync::Mutex;
@@ -54,24 +55,29 @@ impl<'a> Stop<'a> {
     }
 
     /// 接着现在的对话另问模型，`tail` 接在末尾。前面的部分和平常的请求完全一样，用得上已有的缓存。
-    /// 失败时照 `retry` 的设置重试；用量算在这一轮里。
-    pub async fn ask(&self, tail: &[Message]) -> Result<AssistantMessage, String> {
+    /// 失败时照 `retry` 的设置重试。每次请求用了多少都告诉 `count`，没用上的也计费；
+    /// 它们也算在这一轮里。
+    pub async fn ask(
+        &self,
+        tail: &[Message],
+        count: impl Fn(ReplyUsage) + Send + Sync,
+    ) -> Result<AssistantMessage, String> {
         let agent = self.agent;
         let mut messages = agent.context();
         messages.extend_from_slice(tail);
 
         let mut retries = RetrySchedule::new(&agent.config.retry);
+        let count = |used: ReplyUsage| {
+            self.asked.lock().expect("stop poisoned").usage += &used.usage;
+            count(used);
+        };
         loop {
             let request = agent.request(&messages);
-            let mut on_delta = |_: StreamDelta| {};
-            let response = agent.model.complete_with_deltas(request, &mut on_delta);
-            let failure = match response.await {
+            let failure = match ask_aside(agent.model.as_ref(), request, &count).await {
                 Err(error) => CallFailure::from_error(&error),
-                Ok(mut reply) => match reply_failure(&reply, agent.model.context_window()) {
+                Ok(reply) => match reply_failure(&reply, agent.model.context_window()) {
                     Some(failure) => failure,
                     None => {
-                        agent.stamp_reply(&mut reply);
-                        self.asked.lock().expect("stop poisoned").usage += &reply.usage;
                         self.retried(&retries, None);
                         return Ok(reply);
                     }

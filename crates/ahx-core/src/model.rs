@@ -1,5 +1,6 @@
 use crate::types::{
-    AssistantMessage, CompletionRequest, DEFAULT_CONTEXT_WINDOW, StreamDelta, ThinkingSettings,
+    AssistantMessage, CompletionRequest, DEFAULT_CONTEXT_WINDOW, ReplyUsage, StreamDelta,
+    ThinkingSettings, Usage,
 };
 use async_trait::async_trait;
 use thiserror::Error;
@@ -96,6 +97,58 @@ pub struct AdapterIdentity {
     pub api: Option<String>,
     pub provider: Option<String>,
     pub model: Option<String>,
+}
+
+/// 适配器没写明回复来自哪个模型时补上。
+pub(crate) fn stamp(reply: &mut AssistantMessage, model: &dyn Model) {
+    if reply.api.is_none() {
+        reply.api = model.api().map(str::to_owned);
+    }
+    if reply.provider.is_none() {
+        reply.provider = model.provider().map(str::to_owned);
+    }
+    if reply.model.is_none() {
+        reply.model = model.model_id().map(str::to_owned);
+    }
+}
+
+/// 发一次不进对话的请求，例如写摘要。用掉的都告诉 `count`：做完了、出错了，还是没等到结果就放下。
+pub(crate) async fn ask_aside(
+    model: &dyn Model,
+    request: CompletionRequest<'_>,
+    count: impl FnMut(ReplyUsage) + Send,
+) -> Result<AssistantMessage, ModelError> {
+    let mut bill = Bill {
+        used: ReplyUsage {
+            provider: model.provider().map(str::to_owned),
+            model: model.model_id().map(str::to_owned),
+            usage: Usage::default(),
+        },
+        count,
+    };
+    let mut on_delta = |delta: StreamDelta| {
+        if let StreamDelta::Usage(usage) = delta {
+            bill.used.usage = usage;
+        }
+    };
+    let mut reply = model.complete_with_deltas(request, &mut on_delta).await?;
+    stamp(&mut reply, model);
+    bill.used = ReplyUsage::from(&reply);
+    Ok(reply)
+}
+
+/// 一次请求的账，丢掉时交给 `count`。没有用量的不交，例如没连上，或者网关给了空回复。
+struct Bill<F: FnMut(ReplyUsage)> {
+    used: ReplyUsage,
+    count: F,
+}
+
+impl<F: FnMut(ReplyUsage)> Drop for Bill<F> {
+    fn drop(&mut self) {
+        if self.used.usage != Usage::default() {
+            (self.count)(std::mem::take(&mut self.used));
+        }
+    }
 }
 
 #[async_trait]

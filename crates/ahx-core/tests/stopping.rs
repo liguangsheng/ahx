@@ -5,10 +5,10 @@ mod common;
 use ahx_core::{
     Agent, AgentConfig, AgentEvent, AgentQueue, AssistantMessage, CancellationToken,
     CompactionSettings, CompletionRequest, ContentBlock, CustomMessage, Entry, EntryPayload,
-    History, Message, Model, ModelError, Plugin, PluginManifest, RetryConfig, SessionId, Stop,
-    StopReason, Stopping, TextSink, ThinkingLevel, Tool, ToolCall, ToolContext, ToolDefinition,
-    ToolError, ToolOutput, ToolRegistry, TurnEndReason, TurnResult, Usage, UserMessage,
-    async_trait,
+    History, Message, Model, ModelError, Plugin, PluginManifest, ReplyUsage, RetryConfig,
+    SessionId, Stop, StopReason, Stopping, TextSink, ThinkingLevel, Tool, ToolCall, ToolContext,
+    ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnEndReason, TurnResult, Usage,
+    UserMessage, async_trait,
 };
 use common::Log;
 use serde_json::{Value, json};
@@ -181,6 +181,8 @@ enum Answer {
     GoesOn(&'static str),
     /// 先问模型，把回答写进留下的那条；问不成时写原因。
     Asks,
+    /// 另问模型，写下每条回复各用了多少 token。
+    Counts,
     /// 一直不答复；放下时加一。
     Waits(Arc<AtomicUsize>),
 }
@@ -249,7 +251,7 @@ impl Plugin for Judge {
             Answer::GoesOn(text) => Stopping::Continue(note(text)),
             Answer::Asks => {
                 stop.show(note("asking"));
-                let answered = match stop.ask(&[question()]).await {
+                let answered = match stop.ask(&[question()], |_| {}).await {
                     Ok(reply) => format!(
                         "{} from {}",
                         reply.text(),
@@ -258,6 +260,17 @@ impl Plugin for Judge {
                     Err(error) => format!("failed: {error}"),
                 };
                 Stopping::Allow(Some(note(answered)))
+            }
+            Answer::Counts => {
+                let used = Mutex::new(Vec::new());
+                let count = |reply: ReplyUsage| {
+                    let from = reply.model.unwrap_or_default();
+                    let mut used = used.lock().unwrap();
+                    used.push(format!("{from}: {}", reply.usage.total_tokens));
+                };
+                let _ = stop.ask(&[question()], count).await;
+                let used = used.into_inner().unwrap();
+                Stopping::Allow(Some(note(used.join(", "))))
             }
             Answer::Waits(dropped) => {
                 let _dropped = Dropped(dropped);
@@ -517,6 +530,42 @@ async fn a_question_that_fails_is_retried_like_any_request() {
     assert_eq!(result.end_reason, TurnEndReason::Completed);
     assert_eq!(second.happened()[3], "retried false");
     assert!(second.happened()[5].contains("HTTP 503: busy"));
+}
+
+/// 没用上的回复也计费，各记各的；没有用量的不记。
+#[tokio::test]
+async fn an_answer_that_cannot_be_used_is_counted_too() {
+    let broken = || AssistantMessage {
+        error_message: Some("HTTP 503: busy".into()),
+        ..reply(Vec::new(), StopReason::Error)
+    };
+    let mut first = rig([Answer::Counts]);
+    first.then(say("one")).then(broken()).then(say("YES"));
+    let result = first.turn("go").await;
+    let counted = "mock-1: 15, mock-1: 15".to_owned();
+    assert!(
+        first.happened().contains(&counted),
+        "{:?}",
+        first.happened()
+    );
+    assert_eq!(result.usage.total_tokens, 45);
+
+    // 一直没用上的也算。
+    let mut second = rig([Answer::Counts]);
+    second.then(say("one")).then(broken()).then(broken());
+    let result = second.turn("go").await;
+    assert!(second.happened().contains(&counted));
+    assert_eq!(result.usage.total_tokens, 45);
+
+    let mut third = rig([Answer::Counts]);
+    let free = AssistantMessage {
+        usage: Usage::default(),
+        ..broken()
+    };
+    third.then(say("one")).then(free).then(say("YES"));
+    let result = third.turn("go").await;
+    assert!(third.happened().contains(&"mock-1: 15".to_owned()));
+    assert_eq!(result.usage.total_tokens, 30);
 }
 
 #[tokio::test]

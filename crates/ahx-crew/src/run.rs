@@ -1,7 +1,7 @@
 //! 一个子代理从排队到交报告。
 
-use crate::{Call, Crew, Ending, Hired, Reply, Report, Spoken, Stopper, admit, ticket::State};
-use ahx_core::{Agent, AgentEvent, CancellationToken, Message, TurnEndReason};
+use crate::{Call, Crew, Ending, Hired, Report, Spoken, Stopper, admit, ticket::State};
+use ahx_core::{Agent, AgentEvent, CancellationToken, Message, ReplyUsage, TurnEndReason};
 use std::{path::PathBuf, sync::Arc, time::Instant};
 use tokio::sync::{oneshot, watch};
 
@@ -84,6 +84,7 @@ async fn carry_out(crew: Crew, mut agent: Agent, work: Work) -> (Ending, String)
 }
 
 fn observe(crew: &Crew, state: &watch::Sender<State>, spoken: &mut Spoken, event: AgentEvent) {
+    crew.count(event.replies());
     match event {
         AgentEvent::ToolCallStarted {
             name, arguments, ..
@@ -96,17 +97,17 @@ fn observe(crew: &Crew, state: &watch::Sender<State>, spoken: &mut Spoken, event
         }),
         AgentEvent::MessageAdded {
             message: Message::Assistant(reply),
-        } => {
-            spoken.add(&reply);
-            crew.count(Reply::from(&reply));
-        }
+        } => spoken.add(&reply),
         _ => {}
     }
 }
 
 impl Crew {
-    fn count(&self, reply: Reply) {
-        self.0.replies.lock().expect("crew poisoned").push(reply);
+    fn count(&self, replies: Vec<ReplyUsage>) {
+        if !replies.is_empty() {
+            let mut known = self.0.replies.lock().expect("crew poisoned");
+            known.extend(replies);
+        }
     }
 
     /// 不再收话，准备交报告；还有没读的话时返回 false，出错的也再试一次。

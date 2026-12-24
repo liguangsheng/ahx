@@ -4,43 +4,13 @@ use super::{
     log::{Place, SessionLog},
     parse_entry, read_header, read_usage, session_name,
 };
-use ahx_core::{
-    AssistantMessage, Branch, Entry, EntryPayload, Message, ThinkingLevel, Usage, context_start,
-};
+use ahx_core::{Branch, Entry, EntryPayload, Message, ReplyUsage, ThinkingLevel, context_start};
 use serde::{Deserialize, de::IgnoredAny};
 use serde_json::{Value, value::RawValue};
 use std::{
     collections::{HashMap, HashSet},
     fmt, io,
 };
-
-/// 一条回复的用量；各条回复用的模型可能不同，费用要分开算。
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ReplyUsage {
-    pub provider: Option<String>,
-    pub model: Option<String>,
-    pub usage: Usage,
-}
-
-impl From<ahx_crew::Reply> for ReplyUsage {
-    fn from(reply: ahx_crew::Reply) -> Self {
-        Self {
-            provider: reply.provider,
-            model: reply.model,
-            usage: reply.usage,
-        }
-    }
-}
-
-impl From<&AssistantMessage> for ReplyUsage {
-    fn from(reply: &AssistantMessage) -> Self {
-        Self {
-            provider: reply.provider.clone(),
-            model: reply.model.clone(),
-            usage: reply.usage.clone(),
-        }
-    }
-}
 
 /// 会话里记着的模型。provider 和 ID 总有；后两项用来分清同一个 ID 的几种配法。
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -105,6 +75,11 @@ enum Kind {
     },
     Compaction {
         first_kept: String,
+        /// 见 [`ahx_core::CompactionEntry::asked`]。
+        asked: Vec<ReplyUsage>,
+    },
+    CompactionFailure {
+        asked: Vec<ReplyUsage>,
     },
     Thinking(ThinkingLevel),
     Model {
@@ -168,11 +143,13 @@ impl Directory {
         last.map(|item| item.id.as_str())
     }
 
-    /// 全部回复的用量，各条分支都算，插件另发的请求也算。
+    /// 全部回复的用量，各条分支都算，压缩和插件另发的请求也算。
     pub(super) fn replies(&self) -> impl Iterator<Item = &ReplyUsage> {
         self.items.iter().flat_map(|item| match &item.kind {
             Kind::Reply(reply) => std::slice::from_ref(reply),
-            Kind::Plugin { asked, .. } => asked,
+            Kind::Plugin { asked, .. }
+            | Kind::Compaction { asked, .. }
+            | Kind::CompactionFailure { asked } => asked,
             _ => &[],
         })
     }
@@ -195,7 +172,7 @@ impl Directory {
             &path,
             |item| &item.id,
             |item| match &item.kind {
-                Kind::Compaction { first_kept } => Some(first_kept),
+                Kind::Compaction { first_kept, .. } => Some(first_kept),
                 _ => None,
             },
         );
@@ -356,7 +333,9 @@ impl Kind {
             },
             EntryPayload::Compaction(compaction) => Self::Compaction {
                 first_kept: compaction.first_kept_entry_id,
+                asked: compaction.asked,
             },
+            EntryPayload::CompactionFailure { asked, .. } => Self::CompactionFailure { asked },
             EntryPayload::ThinkingLevelChange { level } => Self::Thinking(level),
             EntryPayload::ModelChange {
                 provider,

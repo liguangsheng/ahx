@@ -172,6 +172,7 @@ fn the_upper_line_carries_the_time_and_the_session_name() {
         aborted: true,
         will_retry: true,
         error_message: None,
+        asked: Vec::new(),
         entries: Vec::new(),
     });
     let retrying = Screen::of(&mut app, 60, 20);

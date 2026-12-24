@@ -18,10 +18,10 @@ pub use note::{KIND, Spent};
 pub use record::record;
 
 use ahx_core::{
-    AgentQueue, Boundary, CustomMessage, Entry, History, Plugin, PluginManifest, Receipt, Stop,
-    Stopping, Tool, new_entry_id, now_unix_ms,
+    AgentQueue, Boundary, CustomMessage, Entry, History, Plugin, PluginManifest, Receipt,
+    ReplyUsage, Stop, Stopping, Tool, new_entry_id, now_unix_ms,
 };
-use ahx_crew::{Crew, Reply};
+use ahx_crew::Crew;
 use async_trait::async_trait;
 use audit::Outcome as Audited;
 use note::{Event, Note};
@@ -47,7 +47,7 @@ const CHECK_INS: [Duration; 3] = [
 /// 评估要用到、又不归目标管的事，由宿主告诉它。
 pub trait Surroundings: Send + Sync {
     /// 一条回复的费用（美元）；模型没有配价格时为 None。
-    fn price(&self, reply: &Reply) -> Option<f64>;
+    fn price(&self, reply: &ReplyUsage) -> Option<f64>;
 
     /// 一个时刻（Unix 毫秒）的本地时间，例如 "2026-12-24 03:12"。
     fn local_time(&self, unix_ms: u64) -> String;
@@ -84,7 +84,7 @@ struct Shared {
     proposed: Mutex<Vec<(Receipt, String)>>,
     /// 为评估另发过的请求，还没记进会话的。评估中途放下时先留着，记在下一条里；
     /// 换了分支或会话就不要了，不能算到别的目标上。
-    asked: Mutex<Vec<Reply>>,
+    asked: Mutex<Vec<ReplyUsage>>,
     /// 用户每去掉一次目标加一，正在做的评估随之放下。
     removed: watch::Sender<u64>,
     /// 等后台等久了的闹钟。
@@ -166,7 +166,7 @@ impl Goal {
     }
 
     /// 子代理的一条回复用了多少。它不在主会话的条目里，但也是为目标花的。
-    pub fn spend(&self, reply: &Reply) {
+    pub fn spend(&self, reply: &ReplyUsage) {
         let price = self.0.around.price(reply);
         self.0.state().spend(reply, price);
     }
@@ -261,7 +261,7 @@ impl Shared {
         self.proposed.lock().expect("goal poisoned")
     }
 
-    fn asked(&self) -> MutexGuard<'_, Vec<Reply>> {
+    fn asked(&self) -> MutexGuard<'_, Vec<ReplyUsage>> {
         self.asked.lock().expect("goal poisoned")
     }
 
@@ -450,7 +450,7 @@ impl Plugin for Goal {
     }
 
     fn load_branch(&self, history: History<'_>) {
-        let price = |reply: &Reply| self.0.around.price(reply);
+        let price = |reply: &ReplyUsage| self.0.around.price(reply);
         let mut state = State::default();
         let mut last = Moment::default();
         for entry in history.iter() {
@@ -465,7 +465,7 @@ impl Plugin for Goal {
 
     fn on_entry(&self, entry: &Entry) {
         let now = self.0.now();
-        let price = |reply: &Reply| self.0.around.price(reply);
+        let price = |reply: &ReplyUsage| self.0.around.price(reply);
         self.0.state().read(entry, now, price);
         self.0.wind();
     }
@@ -500,7 +500,7 @@ impl Plugin for Goal {
 }
 
 /// 目标的这条消息为评估另发过哪些请求；用量要算进会话的合计。
-pub fn asked(message: &CustomMessage) -> Vec<Reply> {
+pub fn asked(message: &CustomMessage) -> Vec<ReplyUsage> {
     Note::read(message).map_or_else(Vec::new, |note| note.asked)
 }
 

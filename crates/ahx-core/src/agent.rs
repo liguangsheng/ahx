@@ -4,10 +4,11 @@ pub use stop::Stop;
 
 use crate::{
     AgentConfig, AgentEvent, AgentQueue, AssistantMessage, Branch, CompletionRequest, ContextUsage,
-    Entry, EntryPayload, Message, Model, ModelError, SessionId, StopReason, StreamDelta,
-    SystemMessage, ThinkingLevel, ToolCall, ToolContext, ToolError, ToolRegistry,
+    Entry, EntryPayload, Message, Model, ModelError, ReplyUsage, SessionId, StopReason,
+    StreamDelta, SystemMessage, ThinkingLevel, ToolCall, ToolContext, ToolError, ToolRegistry,
     ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage,
-    compaction::CompactionError,
+    compaction::{CompactionError, SummaryOptions, summarize_request, summary_prompt},
+    model::stamp,
     new_entry_id, now_iso8601, now_unix_ms,
     retry::{self, CallFailure, RetrySchedule},
 };
@@ -431,8 +432,15 @@ impl Agent {
             ));
         }
         emit(AgentEvent::CompactionStarted { reason });
+        let mut asked = Vec::new();
         let result = self
-            .generate_compaction(custom_instructions, cancellation.clone(), reason, &mut emit)
+            .generate_compaction(
+                custom_instructions,
+                &cancellation,
+                reason,
+                &mut asked,
+                &mut emit,
+            )
             .await
             .and_then(|result| {
                 if cancellation.is_cancelled() {
@@ -450,7 +458,7 @@ impl Agent {
                     summary: result.summary.clone(),
                     first_kept_entry_id: result.first_kept_entry_id.clone(),
                     tokens_before: result.tokens_before,
-                    usage: Some(result.usage.clone()),
+                    asked: asked.clone(),
                     details: Some(result.details.clone()),
                     from_hook: Some(false),
                     system_message,
@@ -468,6 +476,7 @@ impl Agent {
                     aborted: false,
                     will_retry,
                     error_message: None,
+                    asked,
                     entries: self.entries.clone(),
                 });
                 Ok(result)
@@ -488,6 +497,7 @@ impl Agent {
                     self.push_entry(EntryPayload::CompactionFailure {
                         reason,
                         error_message: message.clone(),
+                        asked: asked.clone(),
                     });
                 }
                 emit(AgentEvent::CompactionFinished {
@@ -496,6 +506,7 @@ impl Agent {
                     aborted,
                     will_retry: false,
                     error_message,
+                    asked,
                     entries: Vec::new(),
                 });
                 Err(error)
@@ -503,11 +514,13 @@ impl Agent {
         }
     }
 
+    /// `asked` 里记下收到的每条回复，没有做成的也在。
     async fn generate_compaction(
         &self,
         custom_instructions: Option<&str>,
-        cancellation: CancellationToken,
+        cancellation: &CancellationToken,
         reason: crate::CompactionReason,
+        asked: &mut Vec<ReplyUsage>,
         emit: &mut (impl FnMut(AgentEvent) + Send),
     ) -> Result<crate::CompactionResult, CompactionError> {
         if cancellation.is_cancelled() {
@@ -527,94 +540,34 @@ impl Agent {
                         },
                     )
                 })?;
-        let mut usage = Usage::default();
-        let history_summary = if preparation.is_split_turn {
-            if preparation.messages_to_summarize.is_empty() {
-                preparation
-                    .previous_summary
-                    .clone()
-                    .unwrap_or_else(|| "No prior history.".into())
-            } else {
-                let prompt = crate::compaction::summary_prompt(
-                    &preparation.messages_to_summarize,
-                    preparation.previous_summary.as_deref(),
-                    custom_instructions,
-                    false,
-                );
-                let (summary, summary_usage) = crate::compaction::summarize_request(
-                    self.model.as_ref(),
-                    &prompt,
-                    crate::compaction::SummaryOptions {
-                        turn_prefix: false,
-                        thinking_level: self.thinking_level,
-                        reason,
-                        session_id: self.session_id,
-                    },
-                    &self.config.retry,
-                    &cancellation,
-                    emit,
-                )
-                .await?;
-                usage = summary_usage;
-                summary
-            }
-        } else {
-            let prompt = crate::compaction::summary_prompt(
-                &preparation.messages_to_summarize,
-                preparation.previous_summary.as_deref(),
-                custom_instructions,
-                false,
-            );
-            let (summary, summary_usage) = crate::compaction::summarize_request(
-                self.model.as_ref(),
-                &prompt,
-                crate::compaction::SummaryOptions {
-                    turn_prefix: false,
-                    thinking_level: self.thinking_level,
-                    reason,
-                    session_id: self.session_id,
-                },
-                &self.config.retry,
-                &cancellation,
-                emit,
-            )
-            .await?;
-            usage = summary_usage;
-            summary
+        let options = |turn_prefix| SummaryOptions {
+            turn_prefix,
+            thinking_level: self.thinking_level,
+            reason,
+            session_id: self.session_id,
         };
-        let summary = if preparation.is_split_turn {
-            let prompt = crate::compaction::summary_prompt(
-                &preparation.turn_prefix_messages,
-                None,
-                custom_instructions,
-                true,
-            );
-            let (prefix_summary, prefix_usage) = crate::compaction::summarize_request(
-                self.model.as_ref(),
-                &prompt,
-                crate::compaction::SummaryOptions {
-                    turn_prefix: true,
-                    thinking_level: self.thinking_level,
-                    reason,
-                    session_id: self.session_id,
-                },
-                &self.config.retry,
-                &cancellation,
-                emit,
-            )
-            .await?;
-            usage.input = usage.input.saturating_add(prefix_usage.input);
-            usage.output = usage.output.saturating_add(prefix_usage.output);
-            usage.cache_read = usage.cache_read.saturating_add(prefix_usage.cache_read);
-            usage.cache_write = usage.cache_write.saturating_add(prefix_usage.cache_write);
-            usage.total_tokens = usage.total_tokens.saturating_add(prefix_usage.total_tokens);
-            format!(
-                "{history_summary}\n\n---\n\n**Turn Context (split turn):**\n\n{prefix_summary}"
-            )
+        let (model, retry) = (self.model.as_ref(), &self.config.retry);
+        let history = &preparation.messages_to_summarize;
+        let previous = preparation.previous_summary.as_deref();
+
+        // 从一轮的中间切开时，之前的历史和这一轮的开头分开写。
+        let mut summary = if preparation.is_split_turn && history.is_empty() {
+            previous.unwrap_or("No prior history.").to_owned()
         } else {
-            history_summary
+            let prompt = summary_prompt(history, previous, custom_instructions, false);
+            let options = options(false);
+            summarize_request(model, &prompt, options, retry, cancellation, asked, emit).await?
         };
-        let mut summary = summary;
+        if preparation.is_split_turn {
+            let begun = &preparation.turn_prefix_messages;
+            let prompt = summary_prompt(begun, None, custom_instructions, true);
+            let options = options(true);
+            let begun =
+                summarize_request(model, &prompt, options, retry, cancellation, asked, emit)
+                    .await?;
+            summary.push_str("\n\n---\n\n**Turn Context (split turn):**\n\n");
+            summary.push_str(&begun);
+        }
         summary.push_str(&crate::compaction::format_file_operations(
             &preparation.read_files,
             &preparation.modified_files,
@@ -628,7 +581,6 @@ impl Agent {
             first_kept_entry_id: preparation.first_kept_entry_id,
             tokens_before: preparation.tokens_before,
             estimated_tokens_after: 0,
-            usage,
             details,
         })
     }
@@ -709,19 +661,7 @@ impl Agent {
 
     fn stamp_message_metadata(&self, message: &mut Message) {
         if let Message::Assistant(assistant) = message {
-            self.stamp_reply(assistant);
-        }
-    }
-
-    fn stamp_reply(&self, assistant: &mut AssistantMessage) {
-        if assistant.api.is_none() {
-            assistant.api = self.model.api().map(str::to_owned);
-        }
-        if assistant.provider.is_none() {
-            assistant.provider = self.model.provider().map(str::to_owned);
-        }
-        if assistant.model.is_none() {
-            assistant.model = self.model.model_id().map(str::to_owned);
+            stamp(assistant, self.model.as_ref());
         }
     }
 
@@ -1043,6 +983,7 @@ impl Agent {
                     let request = self.request(&context);
                     let mut streamed_text = String::new();
                     let mut streamed_content = Vec::new();
+                    let mut streamed_usage = Usage::default();
                     let mut on_delta = |delta: StreamDelta| match delta {
                         StreamDelta::Thinking(text) => {
                             append_streamed_content(
@@ -1067,6 +1008,7 @@ impl Agent {
                             );
                             emit(AgentEvent::TextDelta(text));
                         }
+                        StreamDelta::Usage(used) => streamed_usage = used,
                     };
                     let response = tokio::select! {
                         biased;
@@ -1074,10 +1016,9 @@ impl Agent {
                         response = self.model.complete_with_deltas(request, &mut on_delta) => Some(response),
                     };
                     let Some(response) = response else {
-                        self.append_message(
-                            Message::Assistant(aborted_assistant(streamed_content.clone())),
-                            &mut emit,
-                        );
+                        usage += &streamed_usage;
+                        let aborted = aborted_assistant(streamed_content.clone(), streamed_usage);
+                        self.append_message(Message::Assistant(aborted), &mut emit);
                         if retries.attempt() > 0 {
                             emit(AgentEvent::RetryFinished {
                                 success: false,
@@ -1108,11 +1049,13 @@ impl Agent {
                         }
                         Err(error) => {
                             let failure = CallFailure::from_error(&error);
-                            let failed =
+                            let mut failed =
                                 error_assistant(streamed_content, failure.message().to_owned());
+                            failed.usage = streamed_usage;
                             (failed, failure, String::new())
                         }
                     };
+                    usage += &failed.usage;
                     self.append_message(Message::Assistant(failed), &mut emit);
 
                     if let Some(delay_ms) = retries.next_delay_ms(&failure) {
@@ -1126,7 +1069,7 @@ impl Agent {
                             continue;
                         }
                         self.append_message(
-                            Message::Assistant(aborted_assistant(Vec::new())),
+                            Message::Assistant(aborted_assistant(Vec::new(), Usage::default())),
                             &mut emit,
                         );
                         emit(AgentEvent::RetryFinished {
@@ -1557,14 +1500,14 @@ fn finish_turn(
     }
 }
 
-fn aborted_assistant(content: Vec<crate::ContentBlock>) -> AssistantMessage {
+fn aborted_assistant(content: Vec<crate::ContentBlock>, usage: Usage) -> AssistantMessage {
     AssistantMessage {
         api: None,
         provider: None,
         model: None,
 
         content,
-        usage: Usage::default(),
+        usage,
         stop_reason: StopReason::Aborted,
         error_message: None,
     }

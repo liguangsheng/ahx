@@ -13,8 +13,8 @@ mod session;
 mod skills;
 mod subagents;
 pub use session::{
-    CANCELLED, DONE, FAILED, LoadedSession, ReplyUsage, STOPPED, SavedBranch, SavedModel,
-    SessionLog, SessionStore, SessionSummary, local_timestamp, record_ending,
+    CANCELLED, DONE, FAILED, LoadedSession, STOPPED, SavedBranch, SavedModel, SessionLog,
+    SessionStore, SessionSummary, local_timestamp, record_ending,
 };
 mod tools;
 mod trust;
@@ -38,8 +38,8 @@ use trust::{Decision, TrustStore};
 pub use ahx_core::{
     Agent, AgentEvent, AgentQueue, AssistantMessage, BashExecutionMessage, CancellationToken,
     ContentBlock, ContextUsage, CustomMessage, DEFAULT_CONTEXT_WINDOW, ImageContent, Message,
-    QueueSnapshot, SessionId, StopReason, ThinkingLevel, ToolResultMessage, TurnEndReason,
-    TurnResult, Usage, async_trait,
+    QueueSnapshot, ReplyUsage, SessionId, StopReason, ThinkingLevel, ToolResultMessage,
+    TurnEndReason, TurnResult, Usage, async_trait,
 };
 pub use ahx_question::{Answer, Question, QuestionOption, Questions, Reply};
 pub use ahx_tools::{BashRun, Shell};
@@ -669,8 +669,7 @@ pub fn said_by_user(message: &CustomMessage) -> Option<&str> {
 
 /// 会话里的这条插件消息为得出结论另发过哪些请求。
 pub fn asked(message: &CustomMessage) -> Vec<ReplyUsage> {
-    let asked = ahx_goal::asked(message).into_iter();
-    asked.map(ReplyUsage::from).collect()
+    ahx_goal::asked(message)
 }
 
 /// 选好的工具，以及插件和界面之间的连线。

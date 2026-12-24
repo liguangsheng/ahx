@@ -5,7 +5,7 @@ mod watch;
 pub use watch::{Moment, Watch};
 
 use crate::{
-    LoadedSession, ReplyUsage, SavedModel, SessionLog,
+    LoadedSession, SavedModel, SessionLog,
     config::Config,
     models::{self, Catalog, ConnectedModel},
     prompt::{self, Prompt},
@@ -14,12 +14,10 @@ use crate::{
 use ahx_agent::{from_user, notice, said_by_user};
 use ahx_core::{
     Agent, AgentConfig, AgentEvent, Boundary, Branch, CustomMessage, EntryPayload, Message, Model,
-    Plugin, PluginManifest, SessionId, ThinkingLevel, Tool, ToolRegistry, TurnResult,
+    Plugin, PluginManifest, ReplyUsage, SessionId, ThinkingLevel, Tool, ToolRegistry, TurnResult,
     context_usage,
 };
-use ahx_crew::{
-    Crew, Ending, Hired, Order, Progress, Recruiter, Reply, Report, Sent, Stopper, Tools,
-};
+use ahx_crew::{Crew, Ending, Hired, Order, Progress, Recruiter, Report, Sent, Stopper, Tools};
 use ahx_goal::Goal;
 use ahx_tools::{FileTools, Shell};
 use anyhow::Context;
@@ -116,8 +114,7 @@ impl Subagents {
 
     /// 上次取走之后，它们的回复各用了多少。
     pub fn take_replies(&self) -> Vec<ReplyUsage> {
-        let replies = self.crew.take_replies().into_iter();
-        replies.map(ReplyUsage::from).collect()
+        self.crew.take_replies()
     }
 }
 
@@ -392,11 +389,8 @@ impl Recruiter for Office {
     }
 
     fn heard(&self, id: &str, event: &AgentEvent) {
-        if let AgentEvent::MessageAdded {
-            message: Message::Assistant(reply),
-        } = event
-        {
-            self.kit.goal.spend(&Reply::from(reply));
+        for reply in event.replies() {
+            self.kit.goal.spend(&reply);
         }
         if let Some(live) = self.lives().get_mut(id) {
             live.heard(event);

@@ -46,6 +46,15 @@ async fn record(app: &mut App, message: Message) {
     app.poll_goal();
 }
 
+/// 当作续接回来的：花了多少以记录里的为准。
+async fn reopen(app: &mut App) {
+    let mut agent = app.agent.lock().await;
+    let entries = agent.entries().to_vec();
+    agent.open_branch(entries);
+    drop(agent);
+    app.poll_goal();
+}
+
 /// 等一轮跑完，期间的事件都处理掉。
 async fn settle(app: &mut App) {
     until(|| app.turn_task.as_ref().is_none_or(JoinHandle::is_finished)).await;
@@ -136,6 +145,7 @@ async fn the_goal_line_gives_way_in_a_narrow_window_and_can_be_clicked() {
     let (mut app, _root) = app(true).await;
     record(&mut app, set(&"测试全部通过，".repeat(12))).await;
     record(&mut app, checked("not_yet", "two tests fail")).await;
+    reopen(&mut app).await;
     for width in [40, 60, 100] {
         let screen = Screen::of(&mut app, width, 20);
         let line = screen.rows().into_iter().find(|line| line.contains("◎ 测"));
@@ -189,6 +199,7 @@ async fn the_command_shows_clears_and_explains() {
 
     record(&mut app, set("tests pass")).await;
     record(&mut app, checked("not_yet", "two tests fail")).await;
+    reopen(&mut app).await;
     submit(&mut app, "/goal resume").await;
     let screen = Screen::of(&mut app, 80, 30).text();
     let status = [

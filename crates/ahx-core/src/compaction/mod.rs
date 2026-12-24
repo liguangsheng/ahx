@@ -64,7 +64,8 @@ pub struct CompactionEntry {
     pub summary: String,
     pub first_kept_entry_id: String,
     pub tokens_before: u64,
-    pub usage: Option<crate::Usage>,
+    /// 为写摘要收到的每条回复，没用上的也在：它们同样计费。
+    pub asked: Vec<crate::ReplyUsage>,
     pub details: Option<Value>,
     pub from_hook: Option<bool>,
     pub system_message: Option<crate::SystemMessage>,
@@ -76,7 +77,6 @@ pub struct CompactionResult {
     pub first_kept_entry_id: String,
     pub tokens_before: u64,
     pub estimated_tokens_after: u64,
-    pub usage: crate::Usage,
     pub details: Value,
 }
 

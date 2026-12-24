@@ -3,11 +3,11 @@
 use ahx_core::{
     Agent, AgentConfig, AgentEvent, AgentQueue, AssistantMessage, Branch, CancellationToken,
     CompactionSettings, CompletionRequest, ContentBlock, CustomMessage, EntryPayload, Message,
-    Model, ModelError, RetryConfig, RetryStrategy, StopReason, TextSink, ThinkingLevel, Tool,
-    ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnEndReason,
-    TurnResult, Usage, async_trait,
+    Model, ModelError, ReplyUsage, RetryConfig, RetryStrategy, StopReason, TextSink, ThinkingLevel,
+    Tool, ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry,
+    TurnEndReason, TurnResult, Usage, async_trait,
 };
-use ahx_crew::{Crew, Ending, Hired, Order, Recruiter, Reply, Report, Stopper, Tools};
+use ahx_crew::{Crew, Ending, Hired, Order, Recruiter, Report, Stopper, Tools};
 use ahx_goal::{Goal, KIND, Outcome, Running, Surroundings};
 use ahx_view::{Call, Output, Record};
 use serde_json::{Value, json};
@@ -149,7 +149,7 @@ impl Tool for Work {
 struct Around(Arc<Mutex<Vec<Running>>>);
 
 impl Surroundings for Around {
-    fn price(&self, _: &Reply) -> Option<f64> {
+    fn price(&self, _: &ReplyUsage) -> Option<f64> {
         Some(0.01)
     }
 
@@ -851,13 +851,15 @@ async fn the_goal_is_told_again_after_a_compaction() {
     ]);
     session.run().await;
 
-    session.then([says("a summary")]);
-    let cancellation = CancellationToken::new();
-    session
-        .agent
-        .compact(None, cancellation, |_| {})
-        .await
-        .unwrap();
+    let spent = |session: &Session| session.goal.status().unwrap().spent.tokens;
+    assert_eq!(spent(&session), 3_000);
+    // 写摘要用掉的也是为目标花的，没写成的那次也算。
+    for (summary, tokens) in [(Turn::Thinks, 4_000), (says("a summary"), 5_000)] {
+        session.then([summary]);
+        let cancellation = CancellationToken::new();
+        let _ = session.agent.compact(None, cancellation, |_| {}).await;
+        assert_eq!(spent(&session), tokens);
+    }
     session.then([Turn::Works, says("three"), met("ok")]);
     session.say("go on").await;
 
@@ -915,7 +917,7 @@ async fn a_copied_session_leaves_the_goal_behind() {
 #[tokio::test]
 async fn subagents_are_counted_too() {
     let mut session = Session::new();
-    let reply = Reply {
+    let reply = ReplyUsage {
         provider: None,
         model: None,
         usage: Usage {

@@ -1,8 +1,7 @@
 //! 目标现在怎么样。跟着会话里的条目走：平时新写一条就接着算，续接和换分支时从头重算。
 
 use crate::note::{Event, Note, Spent};
-use ahx_core::{Entry, EntryPayload, Message};
-use ahx_crew::Reply;
+use ahx_core::{Entry, EntryPayload, Message, ReplyUsage};
 use std::time::Duration;
 
 /// 一个时刻。等用户回答提问的时间不算在用时里，所以连同累计等过多久一起记。
@@ -113,15 +112,12 @@ impl Active {
         self.clock.start(now);
     }
 
-    fn spend(&mut self, reply: &Reply, price: Option<f64>) {
+    fn spend(&mut self, reply: &ReplyUsage, price: Option<f64>) {
         self.spent.add(&reply.usage, price);
     }
 
-    /// 会话里又记了一条目标的事；数字以记录里的为准。
-    fn note(&mut self, note: Note, now: Moment) {
-        self.spent = note.spent;
-        self.clock.stop(now);
-        self.clock.start(now);
+    /// 会话里又记了一条目标的事。
+    fn note(&mut self, note: Note) {
         self.waiting = note.event == Event::Waiting;
         match note.event {
             Event::NotYet => {
@@ -148,6 +144,8 @@ impl Active {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct State {
+    /// 历史读完了，之后的条目是刚发生的。
+    live: bool,
     pub(crate) goal: Option<Active>,
     /// 打开会话之后结束的，是怎么结束的，以及理由；用户去掉的不算。
     pub(crate) ended: Option<(Event, String)>,
@@ -159,12 +157,12 @@ impl State {
         &mut self,
         entry: &Entry,
         now: Moment,
-        price: impl Fn(&Reply) -> Option<f64>,
+        price: impl Fn(&ReplyUsage) -> Option<f64>,
     ) {
         if let EntryPayload::Message(Message::Custom(message)) = &entry.payload
             && let Some(note) = Note::read(message)
         {
-            self.note(note, now);
+            self.note(note, now, price);
             return;
         }
         let Some(goal) = &mut self.goal else {
@@ -181,7 +179,7 @@ impl State {
                     goal.work(now);
                 }
                 Message::Assistant(reply) => {
-                    let reply = Reply::from(reply);
+                    let reply = ReplyUsage::from(reply);
                     goal.spend(&reply, price(&reply));
                     goal.work(now);
                 }
@@ -192,7 +190,17 @@ impl State {
                 Message::Custom(_) => goal.clock.arrive(now),
                 _ => {}
             },
-            EntryPayload::Compaction(_) => goal.told = false,
+            EntryPayload::Compaction(compaction) => {
+                goal.told = false;
+                for reply in &compaction.asked {
+                    goal.spend(reply, price(reply));
+                }
+            }
+            EntryPayload::CompactionFailure { asked, .. } => {
+                for reply in asked {
+                    goal.spend(reply, price(reply));
+                }
+            }
             // 等后台的时候，表接着走。
             EntryPayload::TurnStatus { .. } if !goal.waiting => {
                 goal.spent.time += goal.clock.stop(now);
@@ -201,7 +209,7 @@ impl State {
         }
     }
 
-    fn note(&mut self, note: Note, now: Moment) {
+    fn note(&mut self, note: Note, now: Moment, price: impl Fn(&ReplyUsage) -> Option<f64>) {
         if note.event == Event::Set {
             self.ended = None;
             self.goal = Some(Active::new(note.goal, note.condition, now));
@@ -211,19 +219,32 @@ impl State {
         let Some(goal) = current.filter(|goal| goal.id == note.goal) else {
             return;
         };
+        if self.live {
+            // 一路算下来的才全：记录里的数字是写好时取的，放进会话之前可能又压缩过。
+            goal.spent.turns = note.spent.turns;
+            for reply in &note.asked {
+                goal.spend(reply, price(reply));
+            }
+        } else {
+            // 之前的条目可能已经压掉了，数字以记录里的为准。
+            goal.spent = note.spent;
+            goal.clock.stop(now);
+            goal.clock.start(now);
+        }
         match note.event {
             Event::Met | Event::Limit | Event::Impossible => {
                 self.goal = None;
                 self.ended = Some((note.event, note.reason));
             }
             Event::Cleared => self.goal = None,
-            _ => goal.note(note, now),
+            _ => goal.note(note),
         }
     }
 
     /// 从历史里重算完了，`last` 是最后一条的时间。之后的时间等有一轮跑起来才接着算；
     /// 历史里缺了普通的工具结果和用户的话，数不清的从头数。
     pub(crate) fn settle(&mut self, last: Moment) {
+        self.live = true;
         self.ended = None;
         if let Some(goal) = &mut self.goal {
             goal.spent.time += goal.clock.stop(last);
@@ -240,7 +261,7 @@ impl State {
     }
 
     /// 子代理的一条回复，不在这个会话的条目里。
-    pub(crate) fn spend(&mut self, reply: &Reply, price: Option<f64>) {
+    pub(crate) fn spend(&mut self, reply: &ReplyUsage, price: Option<f64>) {
         if let Some(goal) = &mut self.goal {
             goal.spend(reply, price);
         }
@@ -292,7 +313,7 @@ mod tests {
                     summary: String::new(),
                     first_kept_entry_id: String::new(),
                     tokens_before: 0,
-                    usage: None,
+                    asked: Vec::new(),
                     details: None,
                     from_hook: None,
                     system_message: None,
@@ -402,15 +423,66 @@ mod tests {
         }
     }
 
+    /// 记录里的数字是写好时取的，放进会话之前可能又压缩过：平时接着自己的数往下加，重建时才照它。
+    #[test]
+    fn numbers_come_from_a_record_only_when_history_is_read() {
+        let used = |tokens| ReplyUsage {
+            usage: Usage {
+                total_tokens: tokens,
+                ..Usage::default()
+            },
+            ..ReplyUsage::default()
+        };
+        let entry = |payload| Entry {
+            id: String::new(),
+            parent_id: None,
+            timestamp: String::new(),
+            timestamp_ms: 0,
+            payload,
+        };
+        let price = |reply: &ReplyUsage| Some(reply.usage.total_tokens as f64);
+        let compaction = entry(EntryPayload::Compaction(CompactionEntry {
+            summary: String::new(),
+            first_kept_entry_id: String::new(),
+            tokens_before: 0,
+            asked: vec![used(100)],
+            details: None,
+            from_hook: None,
+            system_message: None,
+        }));
+        let mut spent = Spent {
+            turns: 1,
+            time: Duration::from_secs(10),
+            ..Spent::default()
+        };
+        spent.add(&used(7).usage, Some(7.0));
+        let mut note = Note::new(Event::NotYet, "1", "tests pass", spent);
+        note.asked.push(used(7));
+        let checked = entry(EntryPayload::Message(Message::Custom(
+            note.message(String::new()),
+        )));
+
+        for (live, tokens, seconds) in [(true, 107, 30), (false, 7, 10)] {
+            let mut state = after(&[(0, Seen::Noted(Event::Set))]);
+            state.live = live;
+            state.read(&compaction, at(20, 0), price);
+            state.read(&checked, at(30, 0), price);
+            let spent = state.goal.unwrap().spent(at(30, 0));
+            assert_eq!((spent.turns, spent.tokens), (1, tokens));
+            assert_eq!(spent.cost, Some(tokens as f64));
+            assert_eq!(spent.time.as_secs(), seconds);
+        }
+    }
+
     #[test]
     fn a_late_record_of_an_earlier_goal_is_ignored() {
         use Seen::*;
         let mut state = after(&[(0, Noted(Event::Set))]);
         let late = Note::new(Event::Cleared, "0", "lint is clean", Spent::default());
-        state.note(late, at(1, 0));
+        state.note(late, at(1, 0), |_| None);
         assert!(state.goal.is_some());
         let own = Note::new(Event::Cleared, "1", "tests pass", Spent::default());
-        state.note(own, at(2, 0));
+        state.note(own, at(2, 0), |_| None);
         assert!(state.goal.is_none());
     }
 }

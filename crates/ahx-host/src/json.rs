@@ -1,6 +1,6 @@
 use crate::{
     AgentEvent, AssistantMessage, ContentBlock, ImageContent, Message, SessionId, StopReason,
-    ToolResultMessage, TurnEndReason, Usage,
+    ToolResultMessage, TurnEndReason, Usage, session::combined,
 };
 use ahx_core::ToolCall;
 use serde_json::{Map, Value, json};
@@ -264,6 +264,7 @@ impl JsonEventEncoder {
                 aborted,
                 will_retry,
                 error_message,
+                asked,
                 ..
             } => {
                 let mut event = json!({
@@ -278,7 +279,7 @@ impl JsonEventEncoder {
                         "firstKeptEntryId": result.first_kept_entry_id,
                         "tokensBefore": result.tokens_before,
                         "estimatedTokensAfter": result.estimated_tokens_after,
-                        "usage": usage_value(&result.usage),
+                        "usage": usage_value(&combined(asked)),
                         "details": result.details,
                     });
                 }
@@ -427,7 +428,7 @@ fn stop_reason(reason: StopReason) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ahx_core::{ImageContent, ToolCall, ToolOutput};
+    use ahx_core::{ImageContent, ReplyUsage, ToolCall, ToolOutput};
     use serde_json::json;
 
     #[test]
@@ -642,19 +643,23 @@ mod tests {
                 first_kept_entry_id: "abcd1234".into(),
                 tokens_before: 150_000,
                 estimated_tokens_after: 20_000,
-                usage: Usage {
-                    cache_read: 0,
-                    cache_write: 0,
-
-                    input: 100,
-                    output: 10,
-                    total_tokens: 110,
-                },
                 details: json!({"readFiles":[],"modifiedFiles":[]}),
             }),
             aborted: false,
             will_retry: true,
             error_message: None,
+            // 分两次写的摘要，给出的是合计。
+            asked: [(70, 4), (30, 6)]
+                .map(|(input, output)| ReplyUsage {
+                    usage: Usage {
+                        input,
+                        output,
+                        total_tokens: input + output,
+                        ..Usage::default()
+                    },
+                    ..ReplyUsage::default()
+                })
+                .into(),
             entries: Vec::new(),
         };
         assert_eq!(

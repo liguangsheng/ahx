@@ -304,7 +304,7 @@ fn repeated_compaction_includes_the_previous_kept_messages_and_file_lists() {
         summary: "previous checkpoint".into(),
         first_kept_entry_id: before.first_kept_entry_id,
         tokens_before: 33,
-        usage: None,
+        asked: Vec::new(),
         details: Some(json!({"readFiles":["b"],"modifiedFiles":[]})),
         from_hook: None,
         system_message: Some(SystemMessage {
@@ -365,7 +365,7 @@ fn compacted_projection_matches_pi_node_fixture() {
             summary: "summary-1".into(),
             first_kept_entry_id: "00000004".into(),
             tokens_before: 33,
-            usage: None,
+            asked: Vec::new(),
             details: None,
             from_hook: None,
             system_message: Some(SystemMessage {

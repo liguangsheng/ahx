@@ -139,6 +139,7 @@ async fn turn_results_and_compaction_failures_are_restored() {
     let failure = EntryPayload::CompactionFailure {
         reason: ahx_core::CompactionReason::Overflow,
         error_message: "Context overflow recovery failed: HTTP 400".into(),
+        asked: Vec::new(),
     };
     app.main.show_entries(&[
         entry("a", None, EntryPayload::Message(user("hello"))),
@@ -177,6 +178,27 @@ fn plugin_messages_are_shown_live_and_restored_unless_hidden() {
     }
 }
 
+/// 写摘要也要请求模型，没写成的那次同样计费。
+#[test]
+fn compactions_are_counted_in_the_total() {
+    let mut app = test_support::app();
+    for (done, input) in [(false, 300), (true, 500)] {
+        let mut event = compacted(ahx_core::CompactionReason::Threshold, done, false);
+        if let AgentEvent::CompactionFinished { asked, .. } = &mut event {
+            asked.push(ahx_core::ReplyUsage {
+                usage: Usage {
+                    input,
+                    output: 10,
+                    ..Usage::default()
+                },
+                ..Default::default()
+            });
+        }
+        app.apply_event(event);
+    }
+    assert_eq!((app.spending.input, app.spending.output), (800, 20));
+}
+
 fn compacted(reason: ahx_core::CompactionReason, done: bool, will_retry: bool) -> AgentEvent {
     AgentEvent::CompactionFinished {
         reason,
@@ -185,12 +207,12 @@ fn compacted(reason: ahx_core::CompactionReason, done: bool, will_retry: bool) -
             first_kept_entry_id: "00000001".into(),
             tokens_before: 20_000,
             estimated_tokens_after: 5_000,
-            usage: Usage::default(),
             details: serde_json::Value::Null,
         }),
         aborted: false,
         will_retry,
         error_message: None,
+        asked: Vec::new(),
         entries: Vec::new(),
     }
 }

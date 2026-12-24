@@ -1,10 +1,10 @@
 //! 登记处：并行、排队、说话、停下、报告送给谁。
 
 use ahx_core::{
-    Agent, AgentConfig, AgentEvent, AssistantMessage, CancellationToken, CompletionRequest,
-    ContentBlock, CustomMessage, Message, Model, ModelError, StopReason, TextSink, Tool, ToolCall,
-    ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnResult, Usage,
-    async_trait,
+    Agent, AgentConfig, AgentEvent, AssistantMessage, CancellationToken, CompactionSettings,
+    CompletionRequest, ContentBlock, CustomMessage, Message, Model, ModelError, StopReason,
+    TextSink, Tool, ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry,
+    TurnResult, Usage, async_trait,
 };
 use ahx_crew::{
     Crew, Ending, Hired, Order, Recruiter, Report, Sent, Spoken, Step, Stopper, Ticket, Tools,
@@ -20,7 +20,7 @@ use tokio::sync::Semaphore;
 
 /// 按任务的内容表现不同的模型：
 /// `hold` 等到放行才回答，`tool` 先用一次工具、放行后再回答，`fail` 用过工具后出错，
-/// `panic` 崩溃，其余直接回答。之后又听到别的话时回答 `heard <话>`。
+/// `panic` 崩溃，`full` 回答完上下文就满了，其余直接回答。之后又听到别的话时回答 `heard <话>`。
 struct Scripted {
     task: String,
     gate: Arc<Semaphore>,
@@ -79,6 +79,7 @@ impl Model for Scripted {
             model: Some("scripted".into()),
             content,
             usage: Usage {
+                input: if last == "full" { 1_000_000 } else { 0 },
                 output: 7,
                 ..Usage::default()
             },
@@ -144,8 +145,15 @@ impl Recruiter for Office {
             task: order.task.clone(),
             gate: self.gate.clone().unwrap(),
         };
+        let config = AgentConfig {
+            compaction: CompactionSettings {
+                keep_recent_tokens: 0,
+                ..CompactionSettings::default()
+            },
+            ..AgentConfig::default()
+        };
         Ok(Hired {
-            agent: Agent::new(model, tools, AgentConfig::default()),
+            agent: Agent::new(model, tools, config),
             model: None,
             transcript: Some("/sessions/x.jsonl".into()),
         })
@@ -353,6 +361,12 @@ async fn reports_back_with_progress_on_the_way() {
     assert!(rig.crew.take_replies().is_empty());
     assert!(rig.crew.list().is_empty());
     assert_eq!(*rig.office.closed.lock().unwrap(), ["Completed"]);
+
+    // 压缩也要请求模型，同样算。
+    rig.start("full").report().await;
+    let used = rig.crew.take_replies();
+    let used: Vec<u64> = used.iter().map(|reply| reply.usage.input).collect();
+    assert_eq!(used, [1_000_000, 0]);
 }
 
 #[tokio::test]

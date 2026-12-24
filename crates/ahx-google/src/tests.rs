@@ -1,7 +1,8 @@
 use super::*;
 use ahx_core::{
     AssistantMessage, CompletionRequest, ContentBlock, Message, ModelError, StopReason,
-    ThinkingLevel, ThinkingSettings, ToolCall, ToolDefinition, ToolResultMessage, UserMessage,
+    ThinkingLevel, ThinkingSettings, ToolCall, ToolDefinition, ToolResultMessage, Usage,
+    UserMessage,
 };
 use serde_json::{Value, json};
 use std::{
@@ -231,6 +232,8 @@ async fn pi_node_request_history_and_scripted_stream_fixture_match() {
     assert!(matches!(&response.content[2], ContentBlock::ToolCall(call)
         if call.id == "call_current" && call.arguments == json!({"pattern":"hello"})
             && call.thought_signature.as_deref() == Some("ZnVuY3Rpb24=")));
+    let last = deltas.pop();
+    assert_eq!(last, Some(ahx_core::StreamDelta::Usage(response.usage)));
     assert_eq!(deltas.len(), 3);
 }
 
@@ -282,6 +285,8 @@ fn maps_finish_reasons_and_rejects_invalid_thought_signatures() {
 struct Answered {
     reply: Result<AssistantMessage, ModelError>,
     deltas: Vec<ahx_core::StreamDelta>,
+    /// 流里最后报的用量。
+    used: Option<Usage>,
     request: CapturedRequest,
 }
 
@@ -292,13 +297,17 @@ async fn answered(stream: bool, content_type: &str, body: Vec<u8>) -> Answered {
     config.stream = stream;
     let adapter = Google::new(config).unwrap();
     let messages = history();
-    let mut deltas = Vec::new();
+    let (mut deltas, mut used) = (Vec::new(), None);
     let reply = adapter
-        .complete_with_deltas(request(&messages, &[]), &mut |delta| deltas.push(delta))
+        .complete_with_deltas(request(&messages, &[]), &mut |delta| match delta {
+            ahx_core::StreamDelta::Usage(usage) => used = Some(usage),
+            delta => deltas.push(delta),
+        })
         .await;
     Answered {
         reply,
         deltas,
+        used,
         request: captured.recv().unwrap(),
     }
 }
@@ -331,6 +340,7 @@ async fn a_whole_reply_reads_the_same_as_a_streamed_one() {
     ] {
         let answered = answered(stream, content_type, body).await;
         assert_eq!(answered.reply.unwrap(), expected, "{stream} {content_type}");
+        assert_eq!(answered.used.as_ref(), Some(&expected.usage));
         if content_type != "text/event-stream" {
             assert_eq!(
                 answered.deltas,
@@ -352,6 +362,21 @@ async fn a_whole_reply_reads_the_same_as_a_streamed_one() {
             format!("POST /v1beta/models/gemini-3-flash-preview:{method} HTTP/1.1")
         );
         assert_eq!(answered.request.body, streamed.request.body);
+    }
+}
+
+/// 被拦下的回复同样计费；不认识的结束原因也不耽误报用量。
+#[tokio::test]
+async fn a_reply_that_was_stopped_says_what_it_used() {
+    for reason in ["SAFETY", "SOMETHING_NEW"] {
+        let chunk = json!({
+            "candidates":[{"index":0, "finishReason":reason}],
+            "usageMetadata":{"promptTokenCount":90, "totalTokenCount":90}
+        });
+        let body = format!("data: {chunk}\n\n").into_bytes();
+        let stopped = answered(true, "text/event-stream", body).await;
+        assert!(stopped.reply.is_err(), "{reason}");
+        assert_eq!(stopped.used.unwrap().total_tokens, 90, "{reason}");
     }
 }
 

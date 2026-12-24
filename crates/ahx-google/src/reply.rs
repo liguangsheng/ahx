@@ -58,6 +58,10 @@ impl Reply {
         on_delta: &mut ahx_core::DeltaSink<'_>,
     ) -> Result<(), ModelError> {
         self.received_chunks += 1;
+        if let Some(usage) = chunk.get("usageMetadata") {
+            self.message.usage = parse_usage(usage);
+            on_delta(StreamDelta::Usage(self.message.usage.clone()));
+        }
         if let Some(feedback) = chunk.get("promptFeedback")
             && let Some(reason) = feedback.get("blockReason").and_then(Value::as_str)
         {
@@ -94,9 +98,6 @@ impl Reply {
             {
                 self.message.stop_reason = StopReason::ToolUse;
             }
-        }
-        if let Some(usage) = chunk.get("usageMetadata") {
-            self.message.usage = parse_usage(usage);
         }
         Ok(())
     }

@@ -176,6 +176,7 @@ impl Reply {
         }
         if let Some(usage) = chunk.usage {
             self.usage = usage.into();
+            on_delta(StreamDelta::Usage(self.usage.clone()));
         }
         let Some(choice) = chunk.choices.into_iter().find(|choice| choice.index == 0) else {
             return Ok(());
@@ -370,11 +371,21 @@ mod tests {
             }
             (reply.finish().unwrap(), deltas)
         };
+        let used = StreamDelta::Usage(Usage {
+            input: 70,
+            output: 10,
+            cache_read: 30,
+            cache_write: 0,
+            total_tokens: 110,
+        });
         let (whole, deltas) = read(&[whole]);
-        assert_eq!(whole, read(&streamed).0);
+        let (expected, streamed) = read(&streamed);
+        assert_eq!(whole, expected);
+        assert_eq!(streamed.last(), Some(&used));
         assert_eq!(
             deltas,
             [
+                used,
                 StreamDelta::Thinking("thinking".into()),
                 StreamDelta::Text("hello".into()),
             ]

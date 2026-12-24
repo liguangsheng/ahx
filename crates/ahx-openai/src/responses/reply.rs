@@ -126,7 +126,7 @@ impl Reply {
                 })?;
                 let response: Response = serde_json::from_str(raw.get())
                     .map_err(|error| ModelError::Response(error.to_string()))?;
-                self.finish_response(response)?;
+                self.finish_response(response, on_delta)?;
             }
             "error" => {
                 let code = event.code.as_deref().unwrap_or("unknown");
@@ -141,7 +141,10 @@ impl Reply {
                     .as_deref()
                     .and_then(|raw| serde_json::from_str::<Response>(raw.get()).ok());
                 let message = response
-                    .and_then(|response| response.error)
+                    .and_then(|response| {
+                        self.report_usage(response.usage, on_delta);
+                        response.error
+                    })
                     .map(|error| {
                         format!(
                             "{}: {}",
@@ -190,7 +193,7 @@ impl Reply {
                 _ => {}
             }
         }
-        self.finish_response(response)
+        self.finish_response(response, on_delta)
     }
 
     pub(super) fn finish(self) -> Result<AssistantMessage, ModelError> {
@@ -364,27 +367,37 @@ impl Reply {
         Ok(())
     }
 
-    fn finish_response(&mut self, response: Response) -> Result<(), ModelError> {
+    fn report_usage(&mut self, usage: Option<wire::Usage>, on_delta: &mut ahx_core::DeltaSink<'_>) {
+        let Some(usage) = usage else {
+            return;
+        };
+        let details = usage.input_tokens_details;
+        let cache_read = details
+            .as_ref()
+            .and_then(|details| details.cached_tokens)
+            .unwrap_or_default();
+        let cache_write = details
+            .as_ref()
+            .and_then(|details| details.cache_write_tokens)
+            .unwrap_or_default();
+        let input = usage.input_tokens.unwrap_or_default();
+        self.message.usage = Usage {
+            input: input.saturating_sub(cache_read).saturating_sub(cache_write),
+            output: usage.output_tokens.unwrap_or_default(),
+            cache_read,
+            cache_write,
+            total_tokens: usage.total_tokens.unwrap_or_default(),
+        };
+        on_delta(StreamDelta::Usage(self.message.usage.clone()));
+    }
+
+    fn finish_response(
+        &mut self,
+        response: Response,
+        on_delta: &mut ahx_core::DeltaSink<'_>,
+    ) -> Result<(), ModelError> {
         self.backfill_reasoning_signatures(&response.output);
-        if let Some(usage) = response.usage {
-            let details = usage.input_tokens_details;
-            let cache_read = details
-                .as_ref()
-                .and_then(|details| details.cached_tokens)
-                .unwrap_or_default();
-            let cache_write = details
-                .as_ref()
-                .and_then(|details| details.cache_write_tokens)
-                .unwrap_or_default();
-            let input = usage.input_tokens.unwrap_or_default();
-            self.message.usage = Usage {
-                input: input.saturating_sub(cache_read).saturating_sub(cache_write),
-                output: usage.output_tokens.unwrap_or_default(),
-                cache_read,
-                cache_write,
-                total_tokens: usage.total_tokens.unwrap_or_default(),
-            };
-        }
+        self.report_usage(response.usage, on_delta);
         let reason = response
             .incomplete_details
             .and_then(|details| details.reason);

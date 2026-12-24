@@ -202,6 +202,7 @@ impl Conversation {
                 error_message,
                 entries,
                 will_retry,
+                ..
             } => {
                 self.compacting = None;
                 let manual = reason == CompactionReason::Manual;

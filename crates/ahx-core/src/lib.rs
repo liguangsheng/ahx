@@ -29,8 +29,8 @@ pub use tokio_util::sync::CancellationToken;
 pub use types::{
     AgentConfig, AgentEvent, AssistantMessage, BashExecutionMessage, CompletionRequest,
     ContentBlock, ContextUsage, CustomMessage, DEFAULT_CONTEXT_WINDOW, Entry, EntryPayload,
-    ImageContent, Message, RetryConfig, RetryStrategy, SessionId, StopReason, StreamDelta,
-    SystemMessage, ThinkingFormat, ThinkingLevel, ThinkingSettings, ToolCall, ToolContext,
-    ToolDefinition, ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage, new_entry_id,
-    now_iso8601, now_unix_ms,
+    ImageContent, Message, ReplyUsage, RetryConfig, RetryStrategy, SessionId, StopReason,
+    StreamDelta, SystemMessage, ThinkingFormat, ThinkingLevel, ThinkingSettings, ToolCall,
+    ToolContext, ToolDefinition, ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage,
+    new_entry_id, now_iso8601, now_unix_ms,
 };

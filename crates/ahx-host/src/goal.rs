@@ -1,7 +1,8 @@
 //! 目标要知道的别处的事：花了多少钱、几点了、后台有什么在跑。
 
 use crate::{Questions, models::Catalog, session};
-use ahx_crew::{Crew, Progress, Reply};
+use ahx_core::ReplyUsage;
+use ahx_crew::{Crew, Progress};
 use ahx_goal::{Running, Surroundings};
 use ahx_tools::jobs::{Job, Jobs};
 use std::{sync::Arc, time::Duration};
@@ -14,7 +15,7 @@ pub(crate) struct Around {
 }
 
 impl Surroundings for Around {
-    fn price(&self, reply: &Reply) -> Option<f64> {
+    fn price(&self, reply: &ReplyUsage) -> Option<f64> {
         let (provider, model) = (reply.provider.as_ref()?, reply.model.as_ref()?);
         self.catalog.price(provider, model, &reply.usage)
     }
@@ -68,7 +69,7 @@ mod tests {
             crew: Crew::default(),
             jobs: Jobs::default(),
         };
-        let reply = |model: Option<&str>| Reply {
+        let reply = |model: Option<&str>| ReplyUsage {
             provider: Some("p".into()),
             model: model.map(str::to_owned),
             usage: Usage {

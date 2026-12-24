@@ -3,12 +3,12 @@ mod ending;
 mod log;
 mod subagent;
 
-pub use directory::{ReplyUsage, SavedBranch, SavedModel};
+pub use directory::{SavedBranch, SavedModel};
 pub use ending::{CANCELLED, DONE, FAILED, STOPPED, local_timestamp, record_ending};
 pub(crate) use ending::{ROUND_LIMIT, TRUNCATED, local_time, record};
 pub use log::SessionLog;
 
-use ahx_core::{Entry, EntryPayload, Message};
+use ahx_core::{Entry, EntryPayload, Message, ReplyUsage};
 use anyhow::Context;
 use directory::{Directory, Head, copy_all, field};
 use log::Lines;
@@ -349,8 +349,9 @@ pub(crate) fn entry_value(entry: &Entry) -> Value {
             value["summary"] = json!(compaction.summary);
             value["firstKeptEntryId"] = json!(compaction.first_kept_entry_id);
             value["tokensBefore"] = json!(compaction.tokens_before);
-            if let Some(usage) = &compaction.usage {
-                value["usage"] = usage_value(usage);
+            if !compaction.asked.is_empty() {
+                value["usage"] = usage_value(&combined(&compaction.asked));
+                value["asked"] = asked_value(&compaction.asked);
             }
             if let Some(details) = &compaction.details {
                 value["details"] = details.clone();
@@ -374,10 +375,14 @@ pub(crate) fn entry_value(entry: &Entry) -> Value {
         EntryPayload::CompactionFailure {
             reason,
             error_message,
+            asked,
         } => {
             value["type"] = json!("compaction_failure");
             value["reason"] = json!(reason.as_str());
             value["errorMessage"] = json!(error_message);
+            if !asked.is_empty() {
+                value["asked"] = asked_value(asked);
+            }
         }
         EntryPayload::TurnStatus {
             outcome,
@@ -551,23 +556,41 @@ fn read_usage(usage: &Value) -> ahx_core::Usage {
     }
 }
 
-fn parse_usage(value: &Value) -> Option<ahx_core::Usage> {
-    Some(ahx_core::Usage {
-        cache_read: value
-            .get("cacheRead")
-            .and_then(Value::as_u64)
-            .unwrap_or_default(),
-        cache_write: value
-            .get("cacheWrite")
-            .and_then(Value::as_u64)
-            .unwrap_or_default(),
-        input: value.get("input")?.as_u64()?,
-        output: value.get("output")?.as_u64()?,
-        total_tokens: value
-            .get("totalTokens")
-            .and_then(Value::as_u64)
-            .unwrap_or_default(),
-    })
+/// 几条回复一共用了多少。只用来显示：费用按每次请求的大小算，不能照它算。
+pub(crate) fn combined(replies: &[ReplyUsage]) -> ahx_core::Usage {
+    let mut total = ahx_core::Usage::default();
+    for reply in replies {
+        total += &reply.usage;
+    }
+    total
+}
+
+/// 压缩时收到的各条回复。早先的会话只有合计，没写是哪个模型。
+fn read_asked(entry: &Value) -> Vec<ReplyUsage> {
+    let read = |reply: &Value| ReplyUsage {
+        provider: reply["provider"].as_str().map(str::to_owned),
+        model: reply["model"].as_str().map(str::to_owned),
+        usage: read_usage(&reply["usage"]),
+    };
+    match entry["asked"].as_array() {
+        Some(asked) => asked.iter().map(read).collect(),
+        None if entry["usage"].is_object() => vec![ReplyUsage {
+            usage: read_usage(&entry["usage"]),
+            ..ReplyUsage::default()
+        }],
+        None => Vec::new(),
+    }
+}
+
+fn asked_value(asked: &[ReplyUsage]) -> Value {
+    let value = |reply: &ReplyUsage| {
+        json!({
+            "provider": reply.provider,
+            "model": reply.model,
+            "usage": usage_value(&reply.usage),
+        })
+    };
+    asked.iter().map(value).collect()
 }
 
 fn parse_entry(value: &Value) -> Option<Entry> {
@@ -614,7 +637,7 @@ fn parse_entry(value: &Value) -> Option<Entry> {
             summary: value.get("summary")?.as_str()?.to_owned(),
             first_kept_entry_id: value.get("firstKeptEntryId")?.as_str()?.to_owned(),
             tokens_before: value.get("tokensBefore")?.as_u64()?,
-            usage: value.get("usage").and_then(parse_usage),
+            asked: read_asked(value),
             details: value.get("details").cloned(),
             from_hook: value.get("fromHook").and_then(Value::as_bool),
             system_message: value.get("systemMessage").and_then(|message| {
@@ -631,6 +654,7 @@ fn parse_entry(value: &Value) -> Option<Entry> {
         "compaction_failure" => EntryPayload::CompactionFailure {
             reason: value.get("reason")?.as_str()?.parse().ok()?,
             error_message: value.get("errorMessage")?.as_str()?.to_owned(),
+            asked: read_asked(value),
         },
         "turn_status" => EntryPayload::TurnStatus {
             outcome: value.get("outcome")?.as_str()?.to_owned(),
@@ -1085,6 +1109,7 @@ mod tests {
                 EntryPayload::CompactionFailure {
                     reason,
                     error_message: "Auto-compaction failed: HTTP 400: rejected".into(),
+                    asked: Vec::new(),
                 },
             );
             original.timestamp_ms = 0;
@@ -1416,6 +1441,81 @@ mod tests {
         );
     }
 
+    /// 价格可能按一次请求的大小分档，所以逐条记，读回来都算进合计。
+    #[test]
+    fn what_a_compaction_asked_for_is_kept_one_by_one() {
+        let used = |model: &str, input| ReplyUsage {
+            provider: Some("p".into()),
+            model: Some(model.into()),
+            usage: ahx_core::Usage {
+                input,
+                output: 10,
+                total_tokens: input + 10,
+                ..ahx_core::Usage::default()
+            },
+        };
+        let mut compaction = entry(
+            "00000001",
+            None,
+            EntryPayload::Compaction(ahx_core::CompactionEntry {
+                summary: "checkpoint".into(),
+                first_kept_entry_id: "00000001".into(),
+                tokens_before: 1_000,
+                asked: vec![used("a", 100), used("b", 200)],
+                details: None,
+                from_hook: None,
+                system_message: None,
+            }),
+        );
+        compaction.timestamp_ms = 0;
+        let failure = entry(
+            "00000002",
+            Some("00000001"),
+            EntryPayload::CompactionFailure {
+                reason: ahx_core::CompactionReason::Threshold,
+                error_message: "empty".into(),
+                asked: vec![used("a", 300)],
+            },
+        );
+
+        let mut value = entry_value(&compaction);
+        assert_eq!(value["usage"]["input"], 300, "合计同 Pi 的写法");
+        assert_eq!(value["usage"]["totalTokens"], 320);
+        assert_eq!(parse_entry(&value).unwrap(), compaction);
+
+        let root = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(root.path(), root.path(), None);
+        let (_, log) = store.create(uuid::Uuid::now_v7());
+        log.append(&compaction);
+        log.append(&failure);
+        log.append(&entry(
+            "00000003",
+            Some("00000002"),
+            EntryPayload::Message(Message::Assistant(ahx_core::AssistantMessage {
+                api: None,
+                provider: Some("p".into()),
+                model: Some("a".into()),
+                content: Vec::new(),
+                usage: used("a", 400).usage,
+                stop_reason: ahx_core::StopReason::Stop,
+                error_message: None,
+            })),
+        ));
+        let replies = store.open(log.path().unwrap()).unwrap().replies();
+        let expected = [("a", 100), ("b", 200), ("a", 300), ("a", 400)];
+        assert_eq!(replies, expected.map(|(model, input)| used(model, input)));
+
+        // 早先的会话只有合计，没写是哪个模型。
+        value.as_object_mut().unwrap().remove("asked");
+        let EntryPayload::Compaction(old) = parse_entry(&value).unwrap().payload else {
+            panic!("compaction");
+        };
+        let [total] = old.asked.as_slice() else {
+            panic!("{:?}", old.asked);
+        };
+        assert_eq!((total.usage.input, &total.model), (300, &None));
+    }
+
     #[test]
     fn fork_branch_copies_only_selected_path_and_rechains_parents() {
         let root = tempfile::tempdir().unwrap();
@@ -1523,14 +1623,7 @@ mod tests {
                     summary: "checkpoint".into(),
                     first_kept_entry_id: "00000004".into(),
                     tokens_before: 32_000,
-                    usage: Some(ahx_core::Usage {
-                        cache_read: 0,
-                        cache_write: 0,
-
-                        input: 100,
-                        output: 20,
-                        total_tokens: 120,
-                    }),
+                    asked: Vec::new(),
                     details: Some(json!({"readFiles":["README.md"],"modifiedFiles":[]})),
                     from_hook: None,
                     system_message: Some(ahx_core::SystemMessage {

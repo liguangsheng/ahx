@@ -11,8 +11,8 @@ pub use spoken::Spoken;
 pub use ticket::{Step, Ticket};
 
 use ahx_core::{
-    Agent, AgentEvent, AgentQueue, AssistantMessage, CancellationToken, CustomMessage, Receipt,
-    ThinkingLevel, TurnResult, Usage, new_entry_id,
+    Agent, AgentEvent, AgentQueue, CancellationToken, CustomMessage, Receipt, ReplyUsage,
+    ThinkingLevel, TurnResult, new_entry_id,
 };
 use serde_json::Value;
 use std::{
@@ -186,24 +186,6 @@ pub enum Sent {
 /// 报告怎么写成给派活的一方的通知。
 pub type Notice = fn(&Report) -> CustomMessage;
 
-/// 不在主会话里的一条回复用了多少，例如子代理的。
-#[derive(Clone, Debug)]
-pub struct Reply {
-    pub provider: Option<String>,
-    pub model: Option<String>,
-    pub usage: Usage,
-}
-
-impl From<&AssistantMessage> for Reply {
-    fn from(reply: &AssistantMessage) -> Self {
-        Self {
-            provider: reply.provider.clone(),
-            model: reply.model.clone(),
-            usage: reply.usage.clone(),
-        }
-    }
-}
-
 /// 正在跑和排队的子代理。克隆出来的几份是同一批。
 #[derive(Clone)]
 pub struct Crew(Arc<Shared>);
@@ -218,7 +200,7 @@ struct Shared {
     /// 送出去的报告，派活的一方读到之前留着。
     reported: Mutex<Vec<Unread>>,
     /// 等界面取走，计入合计。
-    replies: Mutex<Vec<Reply>>,
+    replies: Mutex<Vec<ReplyUsage>>,
 }
 
 /// 结束时先交报告，再从名单里去掉。
@@ -280,7 +262,7 @@ impl Crew {
     }
 
     /// 取走上次之后各条回复的用量。
-    pub fn take_replies(&self) -> Vec<Reply> {
+    pub fn take_replies(&self) -> Vec<ReplyUsage> {
         std::mem::take(&mut *self.0.replies.lock().expect("crew poisoned"))
     }
 }

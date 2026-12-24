@@ -2,8 +2,7 @@
 //! 状态由它们重建，界面也照着它们画。
 
 use crate::audit::Audit;
-use ahx_core::{CustomMessage, Usage};
-use ahx_crew::Reply;
+use ahx_core::{CustomMessage, ReplyUsage, Usage};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -62,7 +61,7 @@ pub(crate) struct Note {
     /// 评估说达成之后的复核。
     pub(crate) audit: Option<Audit>,
     /// 为评估另发的请求。
-    pub(crate) asked: Vec<Reply>,
+    pub(crate) asked: Vec<ReplyUsage>,
     /// 用户的原话，只有设下目标时有。
     pub(crate) text: Option<String>,
 }
@@ -170,7 +169,7 @@ impl Note {
                 cost: saved.cost,
             },
             audit: saved.audit,
-            asked: saved.asked.into_iter().map(Reply::from).collect(),
+            asked: saved.asked.into_iter().map(ReplyUsage::from).collect(),
             text: saved.text,
         })
     }
@@ -186,8 +185,8 @@ impl Spent {
     }
 }
 
-impl From<&Reply> for SavedReply {
-    fn from(reply: &Reply) -> Self {
+impl From<&ReplyUsage> for SavedReply {
+    fn from(reply: &ReplyUsage) -> Self {
         let usage = &reply.usage;
         Self {
             provider: reply.provider.clone(),
@@ -203,7 +202,7 @@ impl From<&Reply> for SavedReply {
     }
 }
 
-impl From<SavedReply> for Reply {
+impl From<SavedReply> for ReplyUsage {
     fn from(saved: SavedReply) -> Self {
         let usage = saved.usage;
         Self {
@@ -239,7 +238,7 @@ mod tests {
             },
         );
         note.reason = "two tests still fail".into();
-        note.asked.push(Reply {
+        note.asked.push(ReplyUsage {
             provider: Some("main".into()),
             model: Some("big".into()),
             usage: Usage {

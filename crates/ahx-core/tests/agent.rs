@@ -1,9 +1,10 @@
 use ahx_core::{
     Agent, AgentConfig, AgentEvent, AssistantMessage, Branch, CancellationToken, CompactionReason,
     CompactionSettings, CompletionRequest, ContentBlock, EntryPayload, Message, Model, ModelError,
-    Plugin, PluginManifest, RegistryError, RetryConfig, RetryStrategy, StopReason, TextSink,
-    ThinkingFormat, ThinkingLevel, ThinkingSettings, Tool, ToolCall, ToolContext, ToolDefinition,
-    ToolError, ToolOutput, ToolRegistry, TurnEndReason, Usage, async_trait, project_entries,
+    Plugin, PluginManifest, RegistryError, ReplyUsage, RetryConfig, RetryStrategy, StopReason,
+    TextSink, ThinkingFormat, ThinkingLevel, ThinkingSettings, Tool, ToolCall, ToolContext,
+    ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnEndReason, Usage, async_trait,
+    project_entries,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -386,7 +387,7 @@ async fn text_only_model_can_resume_after_an_old_image_was_compacted() {
                 summary: "Earlier image showed a chart.".into(),
                 first_kept_entry_id: "kept001".into(),
                 tokens_before: 30_000,
-                usage: None,
+                asked: Vec::new(),
                 details: None,
                 from_hook: Some(false),
                 system_message: None,
@@ -1783,8 +1784,8 @@ async fn overflow_recovery_is_available_again_after_a_successful_reply() {
 
 #[tokio::test]
 async fn reply_cut_off_by_a_full_window_is_recovered_by_compaction() {
-    // 空回复按失败处理，不计入合计；写出了内容的计入。
-    for (content, total) in [("", (1, 0)), ("cut", (2, 1_000))] {
+    // 空回复按失败处理，不算一次请求，但同样计费。
+    for (content, total) in [("", (1, 1_000)), ("cut", (2, 1_000))] {
         let mut cut = response_with_usage(content, vec![], 1_000, 0);
         cut.stop_reason = StopReason::Length;
         let script = scripted_with_context(
@@ -1848,10 +1849,69 @@ async fn failed_compaction_is_recorded_outside_the_model_context() {
         EntryPayload::CompactionFailure {
             reason: CompactionReason::Manual,
             error_message: "Compaction failed: model API error: HTTP 400: rejected".into(),
+            asked: Vec::new(),
         }
     );
     assert_eq!(project_entries(agent.entries()), context);
     assert_eq!(agent.context_usage(), usage);
+}
+
+/// 网关偶尔给一条空回复，或者只有思考。照它压缩的话，之前的历史就全没了。
+#[tokio::test]
+async fn an_empty_summary_never_replaces_the_history() {
+    let silent = || response_with_usage("", vec![], 90, 1);
+    let mut thinking = response_with_usage("", vec![], 80, 2);
+    thinking.content.push(ContentBlock::Thinking {
+        thinking: "hm".into(),
+        thinking_signature: None,
+        redacted: false,
+    });
+    let used = |asked: &[ReplyUsage]| -> Vec<u64> {
+        asked.iter().map(|reply| reply.usage.total_tokens).collect()
+    };
+
+    let script = scripted(vec![
+        Ok(response("old reply", vec![])),
+        Ok(silent()),
+        Ok(thinking),
+        // 没有用量的不用记。
+        Ok(response("", vec![])),
+        Ok(response_with_usage("checkpoint", vec![], 90, 10)),
+    ]);
+    let mut agent = compacting_agent(&script, RetryStrategy::All, Default::default());
+    agent
+        .run_turn("old request", CancellationToken::new(), |_| {})
+        .await;
+    let mut finished = Vec::new();
+    let result = agent.compact(None, CancellationToken::new(), |event| {
+        if matches!(event, AgentEvent::CompactionFinished { .. }) {
+            finished = event.replies();
+        }
+    });
+    let result = result.await.unwrap();
+    assert!(result.summary.contains("checkpoint"));
+    let EntryPayload::Compaction(compaction) = &agent.entries().last().unwrap().payload else {
+        panic!("compacted");
+    };
+    // 没用上的也计费，各记各的。
+    assert_eq!(used(&compaction.asked), [91, 82, 100]);
+    assert_eq!(finished, compaction.asked);
+
+    // 不重试时算压缩失败，历史原样留着。
+    let script = scripted(vec![Ok(response("old reply", vec![])), Ok(silent())]);
+    let mut agent = compacting_agent(&script, RetryStrategy::Partial, Default::default());
+    agent
+        .run_turn("old request", CancellationToken::new(), |_| {})
+        .await;
+    let context = project_entries(agent.entries());
+    let result = agent.compact(None, CancellationToken::new(), |_| {}).await;
+    assert!(result.unwrap_err().contains("empty summary"));
+    assert_eq!(project_entries(agent.entries()), context);
+    let EntryPayload::CompactionFailure { asked, .. } = &agent.entries().last().unwrap().payload
+    else {
+        panic!("recorded");
+    };
+    assert_eq!(used(asked), [91]);
 }
 
 #[tokio::test]

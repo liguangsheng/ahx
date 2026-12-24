@@ -173,6 +173,8 @@ pub enum EntryPayload {
     CompactionFailure {
         reason: crate::CompactionReason,
         error_message: String,
+        /// 见 [`crate::CompactionEntry::asked`]。
+        asked: Vec<ReplyUsage>,
     },
     /// 仅用于界面历史展示；上下文投影和消息历史都必须忽略它。
     TurnStatus {
@@ -442,6 +444,8 @@ impl AssistantMessage {
 pub enum StreamDelta {
     Thinking(String),
     Text(String),
+    /// 到这时为止用了多少，一知道就报。断在半路的回复同样计费，只有靠它才知道花了多少。
+    Usage(Usage),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -532,6 +536,24 @@ impl AddAssign<&Usage> for Usage {
         self.cache_read += other.cache_read;
         self.cache_write += other.cache_write;
         self.total_tokens += other.total_tokens;
+    }
+}
+
+/// 一条回复用了多少，以及按哪个模型算钱。价格可能按一次请求的大小分档，所以逐条记，不要先加起来。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ReplyUsage {
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub usage: Usage,
+}
+
+impl From<&AssistantMessage> for ReplyUsage {
+    fn from(reply: &AssistantMessage) -> Self {
+        Self {
+            provider: reply.provider.clone(),
+            model: reply.model.clone(),
+            usage: reply.usage.clone(),
+        }
     }
 }
 
@@ -707,6 +729,8 @@ pub enum AgentEvent {
         aborted: bool,
         will_retry: bool,
         error_message: Option<String>,
+        /// 见 [`crate::CompactionEntry::asked`]；没有做成的也算。
+        asked: Vec<ReplyUsage>,
         /// 压缩后还在上下文里的条目；没有压缩成功时为空。
         entries: Vec<Entry>,
     },
@@ -770,6 +794,19 @@ pub enum AgentEvent {
     },
 }
 
+impl AgentEvent {
+    /// 发生这件事时，模型的哪些回复要计费。
+    pub fn replies(&self) -> Vec<ReplyUsage> {
+        match self {
+            Self::MessageAdded {
+                message: Message::Assistant(reply),
+            } => vec![reply.into()],
+            Self::CompactionFinished { asked, .. } => asked.clone(),
+            _ => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod thinking_tests {
     use super::*;
@@ -804,7 +841,8 @@ mod thinking_tests {
     }
 }
 
-/// 一轮的结果。`usage` 和 `rounds` 是整轮的合计，含插话之前和压缩之前的部分。
+/// 一轮的结果。`usage` 和 `rounds` 是整轮的合计，含插话之前和压缩之前的部分；
+/// `usage` 也含没用上的回复，不含压缩自己的请求。
 #[derive(Clone, Debug)]
 pub struct TurnResult {
     pub response: String,

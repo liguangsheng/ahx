@@ -1,9 +1,12 @@
 use super::CompactionError;
 use crate::{
     AgentEvent, AssistantMessage, CancellationToken, CompactionReason, CompletionRequest, Message,
-    Model, RetryConfig, StopReason, ThinkingLevel, Usage, UserMessage,
+    Model, ModelError, ReplyUsage, RetryConfig, StopReason, ThinkingLevel, UserMessage,
+    model::ask_aside,
     retry::{self, CallFailure, RetrySchedule},
 };
+
+const EMPTY: &str = "the model returned an empty summary";
 
 pub(crate) struct SummaryOptions {
     pub turn_prefix: bool,
@@ -12,14 +15,16 @@ pub(crate) struct SummaryOptions {
     pub session_id: crate::SessionId,
 }
 
+/// `asked` 里记下收到的每条回复，没用上的也计费。
 pub(crate) async fn summarize(
     model: &dyn Model,
     prompt: &str,
     options: SummaryOptions,
     retry: &RetryConfig,
     cancellation: &CancellationToken,
+    asked: &mut Vec<ReplyUsage>,
     emit: &mut (impl FnMut(AgentEvent) + Send),
-) -> Result<(String, Usage), CompactionError> {
+) -> Result<String, CompactionError> {
     let messages = [Message::User(UserMessage {
         content: prompt.to_owned(),
     })];
@@ -41,17 +46,16 @@ pub(crate) async fn summarize(
             max_output_tokens: Some(max_output_tokens),
             session_id: Some(options.session_id.to_string()),
         };
-        let mut on_text = |_: &str| {};
         let response = tokio::select! {
             biased;
             _ = cancellation.cancelled() => {
                 if retries.attempt() > 0 { emit(AgentEvent::SummarizationRetryFinished); }
                 return Err(CompactionError::Cancelled);
             }
-            response = model.complete(request, &mut on_text) => response,
+            response = ask_aside(model, request, |used| asked.push(used)) => response,
         };
         let failure = match &response {
-            Ok(reply) => CallFailure::from_reply(reply),
+            Ok(reply) => CallFailure::from_reply(reply).or_else(|| said_nothing(reply)),
             Err(error) => Some(CallFailure::from_error(error)),
         };
         if let Some(failure) = &failure
@@ -95,10 +99,17 @@ fn summary_output_limit(model: &dyn Model, prompt: &str) -> u64 {
     ceiling.min(room.max(1)) as u64
 }
 
+/// 正常结束，却一个字也没有写。照这样压缩，之前的历史就换成了一片空白，所以重发，同平常的空回复。
+fn said_nothing(reply: &AssistantMessage) -> Option<CallFailure> {
+    let ended = matches!(reply.stop_reason, StopReason::Stop | StopReason::ToolUse);
+    let silent = reply.tool_calls().next().is_none() && reply.text().trim().is_empty();
+    (ended && silent).then(|| CallFailure::from_error(&ModelError::Response(EMPTY.into())))
+}
+
 fn validate_response(
     response: AssistantMessage,
     turn_prefix: bool,
-) -> Result<(String, Usage), CompactionError> {
+) -> Result<String, CompactionError> {
     let label = if turn_prefix {
         "Turn prefix summarization"
     } else {
@@ -133,7 +144,10 @@ fn validate_response(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    Ok((text, response.usage))
+    if text.trim().is_empty() {
+        return Err(CompactionError::Failed(format!("{label} failed: {EMPTY}")));
+    }
+    Ok(text)
 }
 
 #[cfg(test)]

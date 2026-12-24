@@ -153,7 +153,12 @@ impl Reply {
         Ok(())
     }
 
-    pub(super) fn message_delta(&mut self, delta: &Value, usage: &Value) {
+    pub(super) fn message_delta(
+        &mut self,
+        delta: &Value,
+        usage: &Value,
+        on_delta: &mut dyn FnMut(StreamDelta),
+    ) {
         self.stop_reason = match delta["stop_reason"].as_str() {
             Some("end_turn" | "stop_sequence" | "pause_turn") => Some(StopReason::Stop),
             Some("max_tokens") => Some(StopReason::Length),
@@ -188,11 +193,6 @@ impl Reply {
         {
             self.usage.cache_write = value;
         }
-        self.usage.total_tokens = self
-            .usage
-            .input
-            .saturating_add(self.usage.output)
-            .saturating_add(self.usage.cache_read)
-            .saturating_add(self.usage.cache_write);
+        self.report_usage(on_delta);
     }
 }

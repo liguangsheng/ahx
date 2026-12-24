@@ -1,7 +1,7 @@
 use super::*;
 use ahx_core::{
     ContentBlock, ImageContent, Message, ModelError, StopReason, ThinkingLevel, ToolDefinition,
-    UserMessage,
+    Usage, UserMessage,
 };
 use serde_json::{Value, json};
 use std::{
@@ -186,9 +186,18 @@ async fn request_and_stream_match_pi_node_fixture() {
     assert_eq!(
         deltas,
         [
+            // 开头就知道输入有多少。
+            StreamDelta::Usage(Usage {
+                input: 5,
+                output: 0,
+                cache_read: 2,
+                cache_write: 1,
+                total_tokens: 8,
+            }),
             StreamDelta::Text("hello".into()),
             StreamDelta::Thinking("consider ".into()),
-            StreamDelta::Thinking("carefully".into())
+            StreamDelta::Thinking("carefully".into()),
+            StreamDelta::Usage(message.usage),
         ]
     );
 }
@@ -532,6 +541,8 @@ fn request_defaults_and_tool_id_sanitization_match_pi() {
 struct Answered {
     reply: Result<ahx_core::AssistantMessage, ModelError>,
     deltas: Vec<StreamDelta>,
+    /// 流里最后报的用量。
+    used: Option<Usage>,
     request: Value,
 }
 
@@ -549,13 +560,17 @@ async fn answered(stream: bool, content_type: &str, body: Vec<u8>) -> Answered {
         description: "A tool".into(),
         parameters: json!({"type":"object"}),
     });
-    let mut deltas = Vec::new();
+    let (mut deltas, mut used) = (Vec::new(), None);
     let reply = adapter
-        .complete_with_deltas(request(&messages, &tools), &mut |delta| deltas.push(delta))
+        .complete_with_deltas(request(&messages, &tools), &mut |delta| match delta {
+            StreamDelta::Usage(usage) => used = Some(usage),
+            delta => deltas.push(delta),
+        })
         .await;
     Answered {
         reply,
         deltas,
+        used,
         request: captured.recv().unwrap().body,
     }
 }
@@ -590,6 +605,7 @@ async fn a_whole_reply_reads_the_same_as_a_streamed_one() {
     ] {
         let answered = answered(stream, content_type, body).await;
         assert_eq!(answered.reply.unwrap(), expected, "{stream} {content_type}");
+        assert_eq!(answered.used.as_ref(), Some(&expected.usage));
         if content_type != "text/event-stream" {
             assert_eq!(
                 answered.deltas,
@@ -629,9 +645,23 @@ async fn a_whole_reply_reports_length_and_refusals() {
     assert_eq!(reply.stop_reason, StopReason::Length);
     assert_eq!(reply.usage.total_tokens, 3);
 
+    // 拒绝回答的也计费。
     let refused = answered(false, "application/json", body("refusal")).await;
     let error = refused.reply.unwrap_err();
     assert!(matches!(&error, ModelError::Api(message) if message == "not allowed"));
+    assert_eq!(refused.used.unwrap().total_tokens, 3);
+}
+
+/// 断在半路的回复同样计费，用了多少在流里报过。
+#[tokio::test]
+async fn a_reply_cut_off_has_said_what_it_used() {
+    let whole = String::from_utf8(sse_body(false)).unwrap();
+    let begun: String = whole.split_inclusive("\n\n").take(3).collect();
+    let cut = answered(true, "text/event-stream", begun.into_bytes()).await;
+    assert!(cut.reply.is_err());
+    assert_eq!(cut.deltas, [StreamDelta::Text("hello".into())]);
+    let used = cut.used.unwrap();
+    assert_eq!((used.input, used.cache_read, used.total_tokens), (5, 2, 8));
 }
 
 #[tokio::test]

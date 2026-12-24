@@ -60,7 +60,7 @@ fn compaction(first_kept: &str) -> EntryPayload {
         summary: "checkpoint".into(),
         first_kept_entry_id: first_kept.into(),
         tokens_before: 1000,
-        usage: None,
+        asked: Vec::new(),
         details: None,
         from_hook: Some(false),
         system_message: Some(SystemMessage {
