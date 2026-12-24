@@ -17,7 +17,7 @@ cargo run --release -- \
 cargo run -- --base-url http://127.0.0.1:8000/v1 --model local-model
 ```
 
-内置工具有 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls`，插件提供 `todo`（见[任务计划](#任务计划)）、`ask_user_question`（见[向用户提问](#向用户提问)）、`agent`（见[子代理](#子代理)）和 `bash_background`（见[后台命令](#后台命令)）。默认工具与 Pi 相同：`read`、`bash`、`edit`、`write`。启用其余工具、或去掉默认工具时，用工具选择：
+内置工具有 `read`、`bash`、`edit`、`write`、`grep`、`find`、`ls`，插件提供 `todo`（见[任务计划](#任务计划)）、`ask_user_question`（见[向用户提问](#向用户提问)）、`agent`（见[子代理](#子代理)）、`bash_background`（见[后台命令](#后台命令)），以及 `web_search` 和 `web_fetch`（见[联网](#联网)）。默认工具与 Pi 相同：`read`、`bash`、`edit`、`write`。启用其余工具、或去掉默认工具时，用工具选择：
 
 ```sh
 ahx --tools '+grep,+find'  # 在默认选择上加入 grep 和 find

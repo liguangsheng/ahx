@@ -66,7 +66,6 @@ dependencies = [
  "futures",
  "httpdate",
  "reqwest",
- "serde",
  "serde_json",
  "tokio",
 ]
@@ -91,7 +90,6 @@ dependencies = [
  "ahx-tools",
  "ahx-view",
  "serde_json",
- "tempfile",
  "tokio",
 ]
 
@@ -134,7 +132,6 @@ dependencies = [
  "ahx-crew",
  "ahx-view",
  "async-trait",
- "futures",
  "serde",
  "serde_json",
  "tokio",
@@ -147,11 +144,9 @@ dependencies = [
  "ahx-core",
  "ahx-search",
  "ahx-sse",
- "async-trait",
  "futures",
  "httpdate",
  "reqwest",
- "serde",
  "serde_json",
  "tokio",
 ]
