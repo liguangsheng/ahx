@@ -1,7 +1,10 @@
 mod driver;
 mod edit_diff;
+mod rules;
 mod search;
 mod tools;
+
+pub use rules::{FileRules, Revision};
 
 use ahx_core::Tool;
 use driver::Workspace;
@@ -14,9 +17,9 @@ pub struct FileTools {
 }
 
 impl FileTools {
-    pub fn new(root: impl AsRef<Path>) -> io::Result<Self> {
+    pub fn new(root: impl AsRef<Path>, rules: Option<Arc<dyn FileRules>>) -> io::Result<Self> {
         Ok(Self {
-            workspace: Arc::new(Workspace::open(root.as_ref())?),
+            workspace: Arc::new(Workspace::open(root.as_ref(), rules)?),
         })
     }
 

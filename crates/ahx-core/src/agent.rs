@@ -165,6 +165,7 @@ impl Agent {
             compacted,
         };
         self.plugins.load_branch(crate::History {
+            session: self.session_id,
             earlier,
             context: &self.entries,
         });
@@ -216,7 +217,7 @@ impl Agent {
 
     /// 基础提示词，接上插件的说明和追加段。
     fn compose_system_prompt(&self, base: &str) -> String {
-        let plugins = self.plugins.system_prompts(self.session_id);
+        let plugins = self.plugins.system_prompts();
         std::iter::once(base)
             .chain(plugins.iter().map(String::as_str))
             .chain(self.config.append_system_prompt.as_deref())
@@ -453,8 +454,6 @@ impl Agent {
             });
         match result {
             Ok(mut result) => {
-                // 前面的缓存反正作废了，趁这时让插件更新自己那一段。
-                self.refresh_system_prompt();
                 let system_message = Some(SystemMessage {
                     content: self.system_prompt.clone(),
                 });

@@ -95,6 +95,7 @@ fn save_plan(plan: &str) -> AssistantMessage {
 /// 状态随工具结果的 details 存盘，从活动分支恢复；压缩后补发一次。
 #[derive(Clone, Default)]
 struct Plan {
+    session: Arc<Mutex<SessionId>>,
     current: Arc<Mutex<Option<String>>>,
     boundaries: Arc<Mutex<Vec<Boundary>>>,
 }
@@ -136,6 +137,7 @@ impl Plugin for Plan {
     }
 
     fn load_branch(&self, history: History<'_>) {
+        *self.session.lock().unwrap() = history.session;
         *self.current.lock().unwrap() =
             history.iter().rev().find_map(|entry| match &entry.payload {
                 EntryPayload::Message(Message::ToolResult(result))
@@ -231,7 +233,9 @@ impl Rig {
         self.script.lock().unwrap().requests.clone()
     }
 
+    /// 插件恢复出来的计划；它知道的会话总是现在这一个。
     fn current(&self) -> Option<String> {
+        assert_eq!(*self.plan.session.lock().unwrap(), self.agent.session_id());
         self.plan.current.lock().unwrap().clone()
     }
 

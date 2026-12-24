@@ -637,19 +637,21 @@ Describe only what you can see. Quote text exactly.
 
 ### 持久记忆
 
-偏好、约定和决定可以跨会话留下来。默认关闭，在 `settings.json` 里写放在哪个目录就是打开，相对路径基于 AHX 配置目录：
+偏好、约定和决定可以跨会话留下来，机制同 Claude Code 的 auto memory。默认关闭，在 `settings.json` 里写放在哪个目录就是打开，相对路径基于 AHX 配置目录：
 
 ```json
 { "memory": "~/.agents/memory" }
 ```
 
-- 每个项目一个目录，例如 `/home/me/Projects/spore` 的在 `~/.agents/memory/-home-me-Projects-spore/memory/`。项目取往上最近的 Git 仓库根目录，没有仓库时就是工作目录；换个项目读不到。
-- 一条记忆一个 Markdown 文件，`MEMORY.md` 是唯一的索引。格式同 Claude Code。
-- 没有专门的工具。索引原文和写法放在系统提示词末尾，模型用 `read`、`write`、`edit` 自己查和记；超过 20000 字符的部分截掉，没有登记进索引的文件会点名。
-- 索引在会话开始、续接、换分支或模型，以及压缩之后读。平时不重读：系统提示词一变，整段对话的缓存就作废；模型刚写下的它本来就知道。别的会话写的，要等到下次读才看得到。
-- 子代理不带记忆。
+- 每个项目一个目录，例如 `/home/me/Projects/spore` 的在 `~/.agents/memory/-home-me-Projects-spore/memory/`。项目取往上最近的 Git 仓库根目录，worktree 算主仓库的，没有仓库时就是工作目录；换个项目读不到。
+- 一条记忆一个 Markdown 文件，`MEMORY.md` 是索引，一条一行。目录结构和格式都同 Claude Code，写成 `~/.claude/projects` 就和它共用一份。
+- 没有专门的工具，模型用 `read`、`write`、`edit` 自己记、自己查。怎么记写在系统提示词里，固定不变；索引放在第一句话之前，正文要用时才读。
+- 索引最多放前 200 行或 25000 个字符。写索引时到了八成就提醒模型收短，超过时告诉它后面的看不到，启动时也会告诉你。
+- 索引在别处改过，下一句话之前告诉模型去掉和加上了哪几行，续接时也一样；没变就什么都不加，前面的缓存一直用得上。压缩之后重新放一份。
+- 写一条记忆时自动记下来自哪个会话、什么时候改的。整个覆盖一个文件之前要先读过现在这一版，免得丢掉别的会话写的；满 2 天没改过的，读到时提醒先核实。这些只管 `read`、`write`、`edit`，用命令改的不管。
+- 子代理看得到索引，不带怎么记的说明。
 
-写给模型的话和目录都与用户给 Pi 写的扩展 `persistent-memory` 相同，两边可以共用一个目录；扩展是每次发话前都读，这里不是。对照样本用 `node scripts/pi_memory_fixtures.mjs <扩展目录> <Pi 的 node_modules 目录>` 重新生成。
+与 Claude Code 不同的地方：默认关闭；没有后台自动提取、按相关性召回和定期整理，这几样都要另发模型请求；索引变得太多时重放整份，不逐行说；子代理没有各自的记忆目录。
 
 ## 无界面运行
 
@@ -710,7 +712,7 @@ plugins/ahx-ask       ask_user_question 工具：把拿不准的地方列成选�
 plugins/ahx-agent     agent 工具：把一件事交给子代理做
 plugins/ahx-background  bash_background 工具：长命令放到后台跑
 plugins/ahx-goal      /goal：一直做下去，直到条件满足
-plugins/ahx-memory    持久记忆：把按项目分开的笔记索引放进系统提示词
+plugins/ahx-memory    持久记忆：把按项目分开的笔记索引送进对话
 ```
 
 `plugins/` 只放去掉后不影响基本使用的功能，`/plugins` 列出的也只有它们；读写文件和执行命令属于基本功能，放在 `crates/`。
@@ -758,18 +760,20 @@ registry.register_plugin(MyPlugin)?;
 
 | 方法 | 何时调用 | 用途 |
 | --- | --- | --- |
-| `load_branch(History)` | 会话开始后，以及每次 `/tree` 切换分支后 | 从活动分支重建状态。把状态放进工具结果的 `details`，切换、续接和分叉后都能恢复。给出的是上下文里的条目，以及更早的、插件工具的结果；其余压缩掉的内容不在里面 |
+| `load_branch(History)` | 会话开始后，以及每次 `/tree` 切换分支后 | 从活动分支重建状态。把状态放进工具结果的 `details`，切换、续接和分叉后都能恢复。给出的是会话编号、上下文里的条目，以及更早的、插件工具的结果；其余压缩掉的内容不在里面 |
 | `kinds()` | 取分支时 | 自己写进会话的消息也要用来重建状态时，返回它们的来源标识，更早的也会给出 |
 | `on_entry(&Entry)` | 会话里新写了一条 | 接着 `load_branch` 往下更新状态 |
-| `system_prompt(SessionId)` | 拼系统提示词时：会话开始和续接、换分支或模型，以及压缩之后 | 返回的一段接在系统提示词后面。平时不会再问，免得内容一变，整段对话的缓存就作废；可以读小文件，例子见 `plugins/ahx-memory` |
+| `system_prompt()` | 拼系统提示词时 | 返回的一段接在系统提示词后面。写固定不变的话：它一变，整段对话的缓存就作废；会变的内容用 `on_boundary` 送 |
 | `on_boundary(&Boundary)` | 每次请求模型之前 | 返回的消息写入会话，排在用户的话之前，随这次请求发出 |
 | `before_stop(&Stop)` | 模型停下来，一轮就要结束时 | 返回可以停，或者带着一条消息接着跑。可以用 `Stop::ask` 接着现在的对话另问模型，问和答都不进历史 |
 
-除了 `before_stop`，都是同步调用，除 `system_prompt` 外只应读写内存；插件和它的工具通过 `Arc` 共用状态。`before_stop` 可以等，但用户说了话、后台有了结果或者中断时，它的 future 会直接丢掉，要收尾的靠 `Drop`；例子见 `plugins/ahx-goal`。插件消息对模型是一条 user 消息。
+除了 `before_stop`，都是同步调用，只应读写内存，最多读一个小文件，例如 `plugins/ahx-memory` 读索引；插件和它的工具通过 `Arc` 共用状态。`before_stop` 可以等，但用户说了话、后台有了结果或者中断时，它的 future 会直接丢掉，要收尾的靠 `Drop`；例子见 `plugins/ahx-goal`。插件消息对模型是一条 user 消息。
 
 后台的事有了结果时，用 `AgentQueue::post` 送进对话：Agent 正在跑时随下一次请求送达，排在用户的话之前；空闲时界面用 `Agent::run_queued` 为它起一轮。不值得为它起一轮的用 `leave`：随下一次请求送达，空闲时界面用 `Agent::settle_notices` 先把它记进会话。例子见 `crates/ahx-crew` 和 `crates/ahx-tools/src/shell/jobs.rs`。
 
 插件要向用户提问时，在构造时接收一个 `ahx_question::Questions`，工具执行时用它的 `ask` 提问并等待回答，本轮中断时停止等待；例子见 `plugins/ahx-ask`。这个通道由宿主创建，另一份交给界面取问题、交答案；没有界面时宿主不提供这样的工具。`ahx-core` 不经手提问。
+
+有些文件读写时另有规矩的，实现 `ahx_tools::FileRules`，由宿主在建文件工具时交进去：可以在读到的结果后面接一句话，改掉要写进去的内容，或者不让写。文件工具不认识具体的插件；例子见 `plugins/ahx-memory`。
 
 工具调用在对话流里默认一步一行，写名字、参数和输出的第一行，展开后列出全部。插件想换一种写法时，提供一个 `ahx_view::ToolView`：输入一次调用的参数和结果，返回一条 `Record`，里面是几行文字和每段文字的作用，返回 `None` 时不显示。`Record` 还要说明这条记录是普通的一步、执行了一条命令、单独的一件事、正在等用户、用户的答复，还是对前面这些事的旁注；前两种做完后和前后的步骤并成一行，其余一直显示，旁注单独成段，左边画插件给的记号。晚到的结果也用它画：插件写进会话的消息，来源标识和工具名相同时，当作一次没有参数的调用。宿主在 `tool_view` 里按工具名登记；折行、对齐和颜色由界面决定，界面不认识具体的插件。例子见 `plugins/ahx-todo/src/record.rs`。
 

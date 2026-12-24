@@ -1,15 +1,17 @@
+use ahx_core::SessionId;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs,
     io::{self, Error, ErrorKind},
     path::{Component, Path, PathBuf},
-    sync::{Mutex, Weak},
+    sync::{Arc, Mutex, Weak},
 };
 use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
 use super::edit_diff::{self, EditBlock};
+use super::rules::{FileRules, Revision, remarked};
 use crate::truncate;
 
 const READ_MAX_LINES: usize = truncate::MAX_LINES;
@@ -29,7 +31,7 @@ pub(super) struct ReadResult {
 }
 
 pub(super) struct WriteResult {
-    pub(super) path: String,
+    pub(super) content: String,
     /// 覆盖了已有的文本文件时，写改了哪里。
     pub(super) details: Option<Value>,
 }
@@ -43,15 +45,17 @@ pub(super) struct Workspace {
     root: PathBuf,
     home: Option<PathBuf>,
     mutation_queues: Mutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>,
+    rules: Option<Arc<dyn FileRules>>,
 }
 
 impl Workspace {
-    pub(super) fn open(root: &Path) -> io::Result<Self> {
+    pub(super) fn open(root: &Path, rules: Option<Arc<dyn FileRules>>) -> io::Result<Self> {
         let root = root.canonicalize()?;
         Ok(Self {
             root,
             home: dirs::home_dir(),
             mutation_queues: Mutex::new(HashMap::new()),
+            rules,
         })
     }
 
@@ -160,6 +164,7 @@ impl Workspace {
 
     pub(super) fn read(
         &self,
+        session: SessionId,
         path: &Path,
         offset: Option<f64>,
         limit: Option<f64>,
@@ -231,18 +236,28 @@ impl Workspace {
         } else {
             truncation.content.clone()
         };
+        let whole = selected.len() == text.len() && !truncation.truncated;
+        let remark = self.rules.as_deref().and_then(|rules| {
+            let text = whole.then_some(text.as_str());
+            rules.on_read(session, &resolved, text)
+        });
         let details = truncation
             .truncated
             .then(|| json!({"truncation": truncation}));
         Ok(ReadResult {
-            content,
+            content: remarked(content, remark),
             image: None,
             truncation: details,
         })
     }
 
     /// 编辑单个文件的多段替换。匹配一律针对原文，全部成功才写盘；BOM 与未触碰行的换行风格保留。
-    pub(super) fn edit(&self, path: &Path, edits: &[EditBlock]) -> io::Result<EditResult> {
+    pub(super) fn edit(
+        &self,
+        session: SessionId,
+        path: &Path,
+        edits: &[EditBlock],
+    ) -> io::Result<EditResult> {
         let resolved = self.resolve(path)?;
         let display = path.to_string_lossy();
         access_for_edit(&resolved).map_err(|error| edit_access_error(&display, error))?;
@@ -265,29 +280,53 @@ impl Workspace {
         } else {
             edit_diff::apply_replacements_to_original(content, &applied.replacements)
         };
-        fs::write(&resolved, format!("{bom}{final_content}"))?;
+        let revision = self.revise(session, &resolved, format!("{bom}{final_content}"), false)?;
+        fs::write(&resolved, revision.text)?;
+        let content = format!(
+            "Successfully replaced {} block(s) in {display}.",
+            edits.len()
+        );
         Ok(EditResult {
-            content: format!(
-                "Successfully replaced {} block(s) in {display}.",
-                edits.len()
-            ),
+            content: remarked(content, revision.remark),
             details,
         })
     }
 
     /// 同 Pi 的 write：自动建父目录，存在则覆盖；错误带 syscall 与绝对路径。
-    pub(super) fn write(&self, path: &Path, content: &str) -> io::Result<WriteResult> {
+    pub(super) fn write(
+        &self,
+        session: SessionId,
+        path: &Path,
+        content: String,
+    ) -> io::Result<WriteResult> {
         let resolved = self.resolve(path)?;
+        let revision = self.revise(session, &resolved, content, true)?;
         if let Some(parent) = resolved.parent() {
             fs::create_dir_all(parent).map_err(|error| node_fs_error(error, "mkdir", parent))?;
         }
         let details = existing_text(&resolved)
-            .and_then(|old| edit_diff::generate_overwrite_diff(&old, content));
-        fs::write(&resolved, content).map_err(|error| node_fs_error(error, "open", &resolved))?;
+            .and_then(|old| edit_diff::generate_overwrite_diff(&old, &revision.text));
+        fs::write(&resolved, revision.text)
+            .map_err(|error| node_fs_error(error, "open", &resolved))?;
+        let content = format!("Successfully wrote to {}", path.to_string_lossy());
         Ok(WriteResult {
-            path: path.to_string_lossy().into_owned(),
+            content: remarked(content, revision.remark),
             details,
         })
+    }
+
+    /// 问过规矩之后，真正要写进去的内容。
+    fn revise(
+        &self,
+        session: SessionId,
+        path: &Path,
+        text: String,
+        whole: bool,
+    ) -> io::Result<Revision> {
+        let rules = self.rules.as_deref();
+        let revision = rules.map(|rules| rules.on_write(session, path, &text, whole));
+        let revision = revision.transpose().map_err(Error::other)?.flatten();
+        Ok(revision.unwrap_or(Revision { text, remark: None }))
     }
 }
 
@@ -510,7 +549,7 @@ mod tests {
         let second_path = root.path().join("second.txt");
         fs::write(&first_path, "first").unwrap();
         fs::write(&second_path, "second").unwrap();
-        let workspace = Workspace::open(root.path()).unwrap();
+        let workspace = Workspace::open(root.path(), None).unwrap();
         let first_queue = workspace.mutation_queue(&first_path).unwrap();
         let alias_queue = workspace
             .mutation_queue(&root.path().join("nested/../first.txt"))
@@ -541,7 +580,10 @@ mod tests {
             root: root.path().to_path_buf(),
             home: Some(home.path().to_path_buf()),
             mutation_queues: Mutex::new(HashMap::new()),
+            rules: None,
         };
+
+        let session = SessionId::nil();
 
         assert_eq!(
             workspace
@@ -550,12 +592,15 @@ mod tests {
             root.path().join("file.txt")
         );
         assert_eq!(
-            workspace.read(&absolute, None, None).unwrap().content,
+            workspace
+                .read(session, &absolute, None, None)
+                .unwrap()
+                .content,
             "outside"
         );
         assert_eq!(
             workspace
-                .read(Path::new("~/home.txt"), None, None)
+                .read(session, Path::new("~/home.txt"), None, None)
                 .unwrap()
                 .content,
             "home"

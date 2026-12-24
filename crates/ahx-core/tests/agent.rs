@@ -1,10 +1,10 @@
 use ahx_core::{
     Agent, AgentConfig, AgentEvent, AssistantMessage, Branch, CancellationToken, CompactionReason,
     CompactionSettings, CompletionRequest, ContentBlock, EntryPayload, Message, Model, ModelError,
-    Plugin, PluginManifest, RegistryError, ReplyUsage, RetryConfig, RetryStrategy, SessionId,
-    StopReason, TextSink, ThinkingFormat, ThinkingLevel, ThinkingSettings, Tool, ToolCall,
-    ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnEndReason, Usage,
-    async_trait, project_entries,
+    Plugin, PluginManifest, RegistryError, ReplyUsage, RetryConfig, RetryStrategy, StopReason,
+    TextSink, ThinkingFormat, ThinkingLevel, ThinkingSettings, Tool, ToolCall, ToolContext,
+    ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnEndReason, Usage, async_trait,
+    project_entries,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -818,7 +818,7 @@ impl Plugin for TestPlugin {
         vec![Box::new(EchoTool)]
     }
 
-    fn system_prompt(&self, _: SessionId) -> Option<String> {
+    fn system_prompt(&self) -> Option<String> {
         Some("PLUGIN-GUIDANCE".into())
     }
 }
@@ -2002,96 +2002,6 @@ async fn system_prompt_is_base_then_plugin_then_append() {
     assert_eq!(agent.history().len(), 2);
     assert!(matches!(&agent.history()[0], Message::User(user) if user.content == "hi"));
     assert!(matches!(&agent.history()[1], Message::Assistant(_)));
-}
-
-/// 会变的说明，写着是哪个会话的。
-struct Changing(Arc<Mutex<String>>);
-
-impl Plugin for Changing {
-    fn manifest(&self) -> PluginManifest {
-        PluginManifest {
-            name: "changing".into(),
-            version: "0.1.0".into(),
-            description: "test".into(),
-        }
-    }
-
-    fn tools(&self) -> Vec<Box<dyn Tool>> {
-        Vec::new()
-    }
-
-    fn system_prompt(&self, session: SessionId) -> Option<String> {
-        let text = self.0.lock().unwrap();
-        Some(if text.is_empty() {
-            String::new()
-        } else {
-            format!("{text} {session}")
-        })
-    }
-}
-
-/// 说明变了也不马上换：前面的缓存会作废。压缩、换会话时才重新问。
-#[tokio::test]
-async fn plugin_guidance_is_renewed_when_the_cache_is_lost_anyway() {
-    // 压缩时历史和这一轮的开头分两次写。
-    let script = scripted((0..6).map(|_| Ok(response("done", vec![]))).collect());
-    let text = Arc::new(Mutex::new("ONE".to_owned()));
-    let mut registry = ToolRegistry::new();
-    registry
-        .register_plugin(Changing(Arc::clone(&text)))
-        .unwrap();
-    let config = AgentConfig {
-        compaction: CompactionSettings {
-            keep_recent_tokens: 0,
-            ..CompactionSettings::default()
-        },
-        ..AgentConfig::default()
-    };
-    let model = MockModel {
-        script: Arc::clone(&script),
-    };
-    let mut agent = Agent::new(model, registry, config);
-    agent.set_system_prompt_renderer(|_| "BASE".into());
-    agent.begin_session();
-    let first = agent.session_id();
-    let sent = || {
-        script
-            .lock()
-            .unwrap()
-            .system_prompts
-            .last()
-            .unwrap()
-            .clone()
-    };
-
-    let quiet = |_: AgentEvent| {};
-    agent.run_turn("a", CancellationToken::new(), quiet).await;
-    assert_eq!(sent(), format!("BASE\n\nONE {first}"));
-    *text.lock().unwrap() = "TWO".into();
-    agent.run_turn("b", CancellationToken::new(), quiet).await;
-    assert_eq!(sent(), format!("BASE\n\nONE {first}"));
-
-    agent
-        .compact(None, CancellationToken::new(), quiet)
-        .await
-        .unwrap();
-    let renewed = format!("BASE\n\nTWO {first}");
-    let last = &agent.entries().last().unwrap().payload;
-    let EntryPayload::Compaction(compaction) = last else {
-        panic!("{last:?}");
-    };
-    // 压缩记下的就是之后用的。
-    assert_eq!(compaction.system_message.as_ref().unwrap().content, renewed);
-    agent.run_turn("c", CancellationToken::new(), quiet).await;
-    assert_eq!(sent(), renewed);
-
-    let second = uuid::Uuid::now_v7();
-    text.lock().unwrap().clear();
-    agent.replace_session(second, Branch::default());
-    agent.begin_session();
-    *text.lock().unwrap() = "THREE".into();
-    agent.run_turn("d", CancellationToken::new(), quiet).await;
-    assert_eq!(sent(), "BASE", "没有话说时不留空行");
 }
 
 #[tokio::test]

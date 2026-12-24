@@ -25,7 +25,7 @@ use ahx_core::{AgentConfig, ToolRegistry};
 use ahx_crew::Crew;
 use ahx_goal::Goal;
 use ahx_memory::Memory;
-use ahx_tools::{FileTools, jobs::Jobs};
+use ahx_tools::{FileRules, FileTools, jobs::Jobs};
 use anyhow::{Context, Result, bail};
 use config::{Overrides, Reference, Settings};
 use models::{Catalog, Tuning};
@@ -190,7 +190,7 @@ pub struct PreparedHost {
     pub skills: Vec<String>,
     /// 从角色文件载入的角色。
     pub roles: Vec<String>,
-    /// 技能和角色文件里的问题。
+    /// 技能、角色和记忆文件里的问题。
     pub file_warnings: Vec<String>,
     pub no_motion: bool,
     /// 上下文快满时会自动压缩。
@@ -536,6 +536,7 @@ pub async fn prepare(
         memory,
         ..
     } = toolset;
+    file_warnings.extend(memory.as_ref().and_then(Memory::problem));
     let prompt_template = prompt::render(&prompt, &registry, &workspace, &loaded_skills.skills);
     let system_prompt = prompt_template.render(Some(&model));
     let requested_thinking_level = runtime_thinking;
@@ -608,6 +609,7 @@ pub async fn prepare(
             shell: shell.clone(),
             tools: subagent_tools,
             goal: goal.clone(),
+            memory: memory.clone(),
         },
         session_log.clone(),
     );
@@ -705,7 +707,12 @@ fn toolset(
     choice: &Choice<'_>,
     interactive: bool,
 ) -> Result<Toolset> {
-    let files = FileTools::new(&config.workspace)?;
+    let memory = config.memory.as_deref();
+    let memory = memory.map(|root| Memory::new(root, &config.workspace));
+    let rules = memory
+        .clone()
+        .map(|memory| Arc::new(memory) as Arc<dyn FileRules>);
+    let files = FileTools::new(&config.workspace, rules)?;
     let questions = Questions::default();
     let jobs = Jobs::default();
     let crew = Crew::default();
@@ -725,10 +732,8 @@ fn toolset(
     registry.register_plugin(ahx_ask::AskPlugin::new(questions.clone()))?;
     registry.register_plugin(BackgroundPlugin::new(jobs.clone(), shell))?;
     registry.register_plugin(goal.clone())?;
-    let memory = config.memory.clone();
-    let memory = memory.map(|root| Memory::new(root, &config.workspace));
     if let Some(memory) = &memory {
-        registry.register_plugin(memory.clone())?;
+        registry.register_plugin(memory.plugin())?;
     }
 
     let mut names = registry.names().to_vec();

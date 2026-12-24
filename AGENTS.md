@@ -51,6 +51,13 @@
 - 为评估另发的请求记在消息的 `details.asked` 里，压缩的记在条目的 `asked` 里，读会话算合计时都要算上（`Directory::replies`）。
 - 记录里的数字是写好时取的，放进会话之前可能又压缩过。所以平时接着自己的数往下加，只有从历史重建时才以记录为准。
 
+## 持久记忆
+
+- 插件是 `plugins/ahx-memory`，机制照 Claude Code，没有工具。系统提示词里只放固定的说明，索引从 `on_boundary` 送：放进系统提示词的话，索引一变，整段对话的缓存就作废。
+- 文件工具不认识记忆。读到旧的要提醒、没读过不让覆盖、写入时补来历，这些由插件实现 `ahx_tools::FileRules`，host 建 `FileTools` 时交进去。
+- 看过什么按会话编号记（`History::session` 和 `ToolContext::session_id`）：文件工具是主会话和子代理共用的，混在一起的话，子代理读过的主会话也算读过。压缩和换分支之后清空，那时它已经看不到了。
+- 核对 Claude Code 的行为要抓它实际发出的请求：文档写索引最多载入 25KB，实际按字符数算。
+
 ## 对齐 Pi
 
 - 行为、措辞和画面以本机安装的源码为准，不凭印象：Pi 在 `~/.pi/agent/install/releases/`，扩展在 `~/.pi/agent/npm/node_modules/`。对话流、输入框和状态栏的画法例外，是自己定的，见 `README.md` 的“全屏工作台”。

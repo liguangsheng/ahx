@@ -80,6 +80,8 @@ pub enum Stopping {
 /// 插件看得到的活动分支。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct History<'a> {
+    /// 哪个会话的；同 [`ToolContext::session_id`]。
+    pub session: SessionId,
     /// 已经压缩掉的那一段里，插件留下的条目，见 [`ToolRegistry::plugin_marks`]；
     /// 那一段的其余内容不在里面。
     pub earlier: &'a [Entry],
@@ -94,7 +96,8 @@ impl<'a> History<'a> {
     }
 }
 
-/// 插件和它的工具共用一份内部状态。除了 `before_stop`，都在 Agent 任务上同步调用，只应读写内存。
+/// 插件和它的工具共用一份内部状态。除了 `before_stop`，都在 Agent 任务上同步调用，只应读写内存，
+/// 最多读一个小文件。
 #[async_trait]
 pub trait Plugin: Send + Sync {
     fn manifest(&self) -> PluginManifest;
@@ -106,9 +109,9 @@ pub trait Plugin: Send + Sync {
         Vec::new()
     }
 
-    /// 接在系统提示词后面的一段。只在拼系统提示词时问：会话开始和续接、换分支或模型，以及压缩时；
-    /// 平时不问，免得内容一变，整段对话的缓存就作废。
-    fn system_prompt(&self, _: SessionId) -> Option<String> {
+    /// 接在系统提示词后面的一段。写固定不变的话：它一变，整段对话的缓存就作废；
+    /// 会变的内容从 `on_boundary` 送进对话。
+    fn system_prompt(&self) -> Option<String> {
         None
     }
 
@@ -139,10 +142,10 @@ impl Plugins {
         self.0.iter().map(|plugin| plugin.manifest()).collect()
     }
 
-    pub(crate) fn system_prompts(&self, session: SessionId) -> Vec<String> {
+    pub(crate) fn system_prompts(&self) -> Vec<String> {
         let prompts = self.0.iter();
         prompts
-            .filter_map(|plugin| plugin.system_prompt(session))
+            .filter_map(|plugin| plugin.system_prompt())
             .collect()
     }
 

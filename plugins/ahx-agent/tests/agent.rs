@@ -540,7 +540,7 @@ async fn missed_reports_are_delivered_with_the_next_request() {
     // 派出它的那次调用已经压缩掉的，早就有了交代。
     rig.plugin.load_branch(History {
         earlier: &entries,
-        context: &[],
+        ..History::default()
     });
     assert!(rig.boundary(false).is_empty());
 }
@@ -562,6 +562,7 @@ async fn compaction_reminds_the_model_what_is_still_running() {
     let history = History {
         earlier: &[result(&output)],
         context: &context,
+        ..History::default()
     };
     rig.plugin.load_branch(history);
     assert!(rig.boundary(false).is_empty(), "还在跑，不用补");

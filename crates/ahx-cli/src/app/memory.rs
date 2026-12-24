@@ -78,7 +78,7 @@ mod tests {
         assert!(last_notice(&app).starts_with("没有打开持久记忆"));
 
         let root = tempfile::tempdir().unwrap();
-        let memory = Memory::new(root.path().join("notes"), root.path());
+        let memory = Memory::new(&root.path().join("notes"), root.path());
         let directory = memory.directory().to_owned();
         app.memory = Some(memory);
         let screen = shown(&mut app, "/memory").await;

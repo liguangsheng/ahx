@@ -1,12 +1,16 @@
-use ahx_core::ToolRegistry;
-use ahx_tools::FileTools;
+use ahx_core::{SessionId, ToolRegistry};
+use ahx_tools::{FileRules, FileTools, Revision};
 use serde_json::json;
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
 use tempfile::tempdir;
 
 fn registry(root: &std::path::Path) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     registry
-        .register_tools(FileTools::new(root).unwrap().tools())
+        .register_tools(FileTools::new(root, None).unwrap().tools())
         .unwrap();
     registry
 }
@@ -864,6 +868,119 @@ async fn workspace_tools_accept_absolute_and_symlink_paths() {
             .unwrap();
         assert_eq!(linked.content, "secret");
     }
+}
+
+/// 管着名叫 `kept.md` 的文件：不能是空的，写进去时末尾多一行。问过它什么都记下来。
+#[derive(Default)]
+struct Kept(Mutex<Vec<String>>);
+
+impl Kept {
+    fn asked(&self, session: SessionId, path: &Path, what: String) -> bool {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        assert!(path.is_absolute() && session == SessionId::max());
+        self.0.lock().unwrap().push(format!("{name} {what}"));
+        name == "kept.md"
+    }
+
+    fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+impl FileRules for Kept {
+    fn on_read(&self, session: SessionId, path: &Path, text: Option<&str>) -> Option<String> {
+        let kept = self.asked(session, path, format!("{text:?}"));
+        kept.then(|| "Read with care.".into())
+    }
+
+    fn on_write(
+        &self,
+        session: SessionId,
+        path: &Path,
+        text: &str,
+        whole: bool,
+    ) -> Result<Option<Revision>, String> {
+        if !self.asked(session, path, format!("{text:?} {whole}")) {
+            return Ok(None);
+        }
+        if text.is_empty() {
+            return Err("It cannot be empty".into());
+        }
+        Ok(Some(Revision {
+            text: format!("{text}kept\n"),
+            remark: Some("One line was added.".into()),
+        }))
+    }
+}
+
+#[tokio::test]
+async fn rules_see_what_is_read_and_change_what_is_written() {
+    let root = tempdir().unwrap();
+    let kept = Arc::new(Kept::default());
+    let files = FileTools::new(root.path(), Some(Arc::clone(&kept) as _)).unwrap();
+    let mut registry = ToolRegistry::new();
+    registry.register_tools(files.tools()).unwrap();
+    let context = || ahx_core::ToolContext::new(SessionId::max(), root.path().to_path_buf());
+    let run = async |name: &str, input| registry.get(name).unwrap().execute(input, context()).await;
+    let on_disk = |path: &str| std::fs::read_to_string(root.path().join(path)).unwrap();
+
+    let input = json!({"path":"kept.md", "content":"one\ntwo\n"});
+    let written = run("write", input).await.unwrap();
+    assert_eq!(
+        written.content,
+        "Successfully wrote to kept.md\n\n[One line was added.]"
+    );
+    assert_eq!(on_disk("kept.md"), "one\ntwo\nkept\n");
+    assert_eq!(kept.take(), [r#"kept.md "one\ntwo\n" true"#]);
+
+    let read = run("read", json!({"path":"kept.md"})).await.unwrap();
+    assert_eq!(read.content, "one\ntwo\nkept\n\n\n[Read with care.]");
+    for part in [
+        json!({"path":"kept.md", "limit":1}),
+        json!({"path":"kept.md", "offset":2}),
+    ] {
+        let read = run("read", part).await.unwrap();
+        assert!(read.content.ends_with("\n\n[Read with care.]"));
+    }
+    let seen = [
+        r#"kept.md Some("one\ntwo\nkept\n")"#,
+        "kept.md None",
+        "kept.md None",
+    ];
+    assert_eq!(kept.take(), seen);
+
+    // 改动里只有模型改的；它看到的行数不受影响。
+    let edits = json!([{"oldText":"one", "newText":"ONE"}]);
+    let edited = run("edit", json!({"path":"kept.md", "edits":edits}))
+        .await
+        .unwrap();
+    assert!(
+        edited
+            .content
+            .ends_with("in kept.md.\n\n[One line was added.]")
+    );
+    let diff = edited.details.unwrap()["diff"].as_str().unwrap().to_owned();
+    assert!(diff.contains("ONE") && !diff.contains("+4"), "{diff}");
+    assert_eq!(on_disk("kept.md"), "ONE\ntwo\nkept\nkept\n");
+    assert_eq!(kept.take(), [r#"kept.md "ONE\ntwo\nkept\n" false"#]);
+
+    // 整个覆盖时，和真正写进去的比。
+    let input = json!({"path":"kept.md", "content":"ONE\ntwo\n"});
+    let diff = run("write", input).await.unwrap().details.unwrap()["diff"].clone();
+    assert_eq!(diff, " 1 ONE\n 2 two\n 3 kept\n-4 kept");
+
+    for path in ["kept.md", "new/kept.md"] {
+        let refused = run("write", json!({"path":path, "content":""})).await;
+        assert_eq!(refused.unwrap_err().to_string(), "It cannot be empty");
+    }
+    assert_eq!(on_disk("kept.md"), "ONE\ntwo\nkept\n");
+    assert!(!root.path().join("new").exists());
+
+    let input = json!({"path":"other.md", "content":""});
+    let written = run("write", input).await.unwrap();
+    assert_eq!(written.content, "Successfully wrote to other.md");
+    let read = run("read", json!({"path":"other.md"})).await.unwrap();
+    assert_eq!(read.content, "");
 }
 
 fn context() -> ahx_core::ToolContext {

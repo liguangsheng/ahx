@@ -19,6 +19,7 @@ use ahx_core::{
 };
 use ahx_crew::{Crew, Ending, Hired, Order, Progress, Recruiter, Report, Sent, Stopper, Tools};
 use ahx_goal::Goal;
+use ahx_memory::Memory;
 use ahx_tools::{FileTools, Shell};
 use anyhow::Context;
 use serde_json::json;
@@ -131,6 +132,8 @@ pub(crate) struct Kit {
     pub(crate) tools: Vec<String>,
     /// 主会话的目标：子代理花的也算在里面。
     pub(crate) goal: Goal,
+    /// 子代理也看得到记着什么。
+    pub(crate) memory: Option<Memory>,
 }
 
 struct Office {
@@ -246,11 +249,14 @@ impl Office {
         })
     }
 
-    /// `names` 里主会话也开着的工具，加上压缩后重发任务的插件。
+    /// `names` 里主会话也开着的工具，加上记忆的索引，和压缩后重发任务的插件。
     fn registry(&self, names: &[String], log: &SessionLog) -> anyhow::Result<ToolRegistry> {
         let mut registry = ToolRegistry::new();
         registry.register_tools(self.kit.files.tools())?;
         registry.register_tools(self.kit.shell.tools())?;
+        if let Some(memory) = &self.kit.memory {
+            registry.register_plugin(memory.for_subagent())?;
+        }
         registry.register_plugin(Briefing(log.clone()))?;
         registry.retain_ordered(names);
         Ok(registry)

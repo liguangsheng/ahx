@@ -1,111 +1,205 @@
-//! 持久记忆：索引什么时候进系统提示词，什么时候更新。
+//! 持久记忆：发给模型的请求里，怎么记和记着什么各在哪里，什么时候会变。
 
 // 其余的由别的测试用。
 #[allow(dead_code)]
 mod support;
 
-use ahx_host::{CancellationToken, PreparedHost};
+use ahx_host::{CancellationToken, PreparedHost, StartupOptions};
 use serde_json::{Value, json};
-use std::fs;
+use std::{fs, path::PathBuf};
 use support::{Answer, Rig, from_subagent, said, system, turn};
 
 /// 在设置里打开；写成相对路径，基于配置目录，那里不是临时的，所以这里写完整的。
-fn remembering(rig: &Rig) {
+fn remembering(rig: &Rig) -> PathBuf {
     let path = rig.options().config_path.unwrap();
     let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    settings["memory"] = json!(path.with_file_name("notes"));
+    let notes = path.with_file_name("notes");
+    settings["memory"] = json!(notes);
     fs::write(path, settings.to_string()).unwrap();
+    notes
 }
 
-fn index(host: &PreparedHost, text: &str) {
+fn put(host: &PreparedHost, name: &str, text: &str) {
     let directory = host.memory.as_ref().unwrap().directory();
     fs::create_dir_all(directory).unwrap();
-    fs::write(directory.join("MEMORY.md"), text).unwrap();
+    fs::write(directory.join(name), text).unwrap();
 }
 
-/// 主会话最近一次请求的系统提示词。
-fn prompt(rig: &Rig) -> String {
-    let requests = rig.requests();
-    let mut own = requests.iter().filter(|body| !from_subagent(body));
-    system(own.next_back().unwrap()).to_owned()
+/// 主会话最近一次请求。
+fn request(rig: &Rig) -> Value {
+    let mut requests = rig.requests();
+    requests.retain(|body| !from_subagent(body));
+    requests.pop().unwrap()
 }
 
-/// 平时不更新：系统提示词一变，整段对话的缓存就作废。
+/// 用户说的话，和自动送的话。
+fn heard(body: &Value) -> Vec<String> {
+    let mut heard = said(body);
+    heard.retain(|(role, _)| role == "user");
+    heard.into_iter().map(|(_, text)| text).collect()
+}
+
+/// 前面的一字不差，缓存还能用。
+fn extends(later: &Value, earlier: &Value) -> bool {
+    let messages = |body: &Value| body["messages"].as_array().unwrap().clone();
+    later["tools"] == earlier["tools"] && messages(later).starts_with(&messages(earlier))
+}
+
 #[tokio::test]
-async fn the_index_is_read_again_only_when_the_cache_is_lost_anyway() {
+async fn the_index_comes_before_the_user_and_never_changes_what_was_sent() {
     let rig = Rig::new(|_| Answer::Say("done".into()));
     remembering(&rig);
     let mut host = rig.open(rig.options()).await;
+    put(&host, "MEMORY.md", "- [一](one.md)\n- [二](two.md)\n");
     turn(&mut host, "hi").await;
-    let first = prompt(&rig);
-    let session = host.agent.session_id();
-    assert!(first.contains("还没有 MEMORY.md"), "{first}");
-    assert!(first.contains(&format!("originSessionId: {session}\n")));
-    assert!(first.trim_end().ends_with("</persistent_memory>"));
+    let first = request(&rig);
+    let directory = host.memory.as_ref().unwrap().directory().display();
+    assert!(system(&first).contains(&format!("Markdown files in {directory}")));
+    assert!(!system(&first).contains("one.md"));
+    let words = heard(&first);
+    assert!(words[0].ends_with("\n\n- [一](one.md)\n- [二](two.md)"));
+    assert_eq!(words[1..], ["hi"]);
 
-    index(&host, "- [一](one.md)\n");
     turn(&mut host, "again").await;
-    assert_eq!(prompt(&rig), first);
+    assert_eq!(heard(&request(&rig))[1..], ["hi", "again"]);
+    put(&host, "MEMORY.md", "- [一](one.md)\n");
+    turn(&mut host, "third").await;
+    let third = request(&rig);
+    let words = heard(&third);
+    assert!(words[3].ends_with("\n\nNo longer in it:\n- [二](two.md)"));
+    assert_eq!(words[4..], ["third"]);
+    assert!(extends(&third, &first));
 
+    // 续接：没变就接着原来的，变了也只加在后面。
+    let path = host.session_log.path().unwrap().display().to_string();
+    let options = || StartupOptions {
+        session: Some(path.clone()),
+        ..rig.options()
+    };
+    drop(host);
+    let mut host = rig.open(options()).await;
+    turn(&mut host, "resumed").await;
+    let resumed = request(&rig);
+    assert_eq!(heard(&resumed)[4..], ["third", "resumed"]);
+    assert!(extends(&resumed, &third));
+    put(&host, "MEMORY.md", "- [一](one.md)\n- [三](three.md)\n");
+    drop(host);
+    let mut host = rig.open(options()).await;
+    turn(&mut host, "resumed again").await;
+    let later = request(&rig);
+    let words = heard(&later);
+    assert!(words[6].ends_with("\n\nNew in it:\n- [三](three.md)"));
+    assert_eq!(words[7..], ["resumed again"]);
+    assert!(extends(&later, &resumed));
+
+    // 压缩：前面的本来就要重算，整份重放一遍。
     let compacting = host
         .agent
         .compact(None, CancellationToken::new(), |_| {})
         .await;
     compacting.unwrap();
     turn(&mut host, "after compaction").await;
-    let renewed = prompt(&rig);
-    assert!(renewed.contains("memory/one.md)\n"), "{renewed}");
-    // 其余的一字不差。
-    let before = |prompt: &str| {
-        prompt
-            .split("<persistent_memory>")
-            .next()
-            .unwrap()
-            .to_owned()
+    let compacted = request(&rig);
+    let words = heard(&compacted);
+    let [.., index, last] = words.as_slice() else {
+        panic!("{words:?}");
     };
-    assert_eq!(before(&renewed), before(&first));
-
-    // 续接时再读一次；没有变就和原来一样，用得上缓存。
-    let path = host.session_log.path().unwrap().display().to_string();
-    drop(host);
-    let options = || ahx_host::StartupOptions {
-        session: Some(path.clone()),
-        ..rig.options()
-    };
-    let mut host = rig.open(options()).await;
-    turn(&mut host, "resumed").await;
-    assert_eq!(prompt(&rig), renewed);
-    index(&host, "- [二](two.md)\n");
-    drop(host);
-    let mut host = rig.open(options()).await;
-    turn(&mut host, "resumed again").await;
-    assert!(prompt(&rig).contains("memory/two.md)\n"));
+    assert!(index.ends_with("\n\n- [一](one.md)\n- [三](three.md)"));
+    assert_eq!(last, "after compaction");
+    assert_eq!(system(&compacted), system(&first));
 }
 
-/// 子代理不带：用得到的由派活的一方写进任务。没打开时谁都没有。
+/// 模型用自己的工具记：来历自动补上，写完不再告诉它一遍；没读过的不让覆盖。
 #[tokio::test]
-async fn subagents_and_other_sessions_do_not_carry_it() {
+async fn the_model_keeps_notes_with_its_own_tools() {
+    let rig = Rig::new(|body| {
+        let messages = body["messages"].as_array().unwrap();
+        let last = messages.last().unwrap();
+        let text = last["content"].as_str().unwrap_or_default();
+        // 用户的话就是要调用的工具和参数。
+        match text.split_once(' ') {
+            Some((name, input)) if last["role"] == "user" => {
+                let name = ["write", "read"].into_iter().find(|tool| *tool == name);
+                Answer::Call(vec![(name.unwrap(), serde_json::from_str(input).unwrap())])
+            }
+            _ => Answer::Say("done".into()),
+        }
+    });
+    remembering(&rig);
+    let mut host = rig.open(rig.options()).await;
+    let directory = host.memory.as_ref().unwrap().directory().to_owned();
+    let session = host.agent.session_id();
+    let result = async |host: &mut PreparedHost, tool: &str, input: Value| {
+        turn(host, &format!("{tool} {input}")).await;
+        let (role, text) = said(&request(&rig)).pop().unwrap();
+        assert_eq!(role, "tool");
+        text
+    };
+
+    let note = directory.join("db.md");
+    let text = "---\nname: db\ndescription: 连真库\nmetadata:\n  type: feedback\n---\n正文\n";
+    let input = json!({"path":note, "content":text});
+    result(&mut host, "write", input.clone()).await;
+    let written = fs::read_to_string(&note).unwrap();
+    assert!(written.contains(&format!("  originSessionId: {session}\n")));
+    let index = directory.join("MEMORY.md");
+    let line = json!({"path":index, "content":"- [连真库](db.md)\n"});
+    result(&mut host, "write", line).await;
+    let read = result(&mut host, "read", json!({"path":note})).await;
+    assert_eq!(read, written);
+    let words = heard(&request(&rig));
+    assert!(words.iter().all(|text| !text.starts_with("[memory]")));
+
+    // 别的会话改过：要先读。
+    put(&host, "db.md", "别人写的");
+    let refused = result(&mut host, "write", input).await;
+    assert!(refused.contains("Read it first"), "{refused}");
+    assert_eq!(fs::read_to_string(&note).unwrap(), "别人写的");
+}
+
+/// 子代理看得到记着什么，不带怎么记。没打开时谁都没有。
+#[tokio::test]
+async fn subagents_see_the_index_only() {
     let task = json!({"description":"Look", "prompt":"look around", "run_in_background":false});
     let answer = move |body: &Value| match said(body).last() {
         _ if from_subagent(body) => Answer::Say("Looked.".into()),
-        Some((role, _)) if role == "user" => Answer::Call(vec![("agent", task.clone())]),
+        Some((role, text)) if role == "user" && text == "go" => {
+            Answer::Call(vec![("agent", task.clone())])
+        }
         _ => Answer::Say("done".into()),
     };
     let rig = Rig::new(answer.clone());
     remembering(&rig);
     let mut host = rig.open(rig.options()).await;
+    put(&host, "MEMORY.md", "- [一](one.md)\n");
     turn(&mut host, "go").await;
-    assert!(prompt(&rig).contains("<persistent_memory>"));
+    assert!(system(&request(&rig)).contains("<memory>"));
     let delegated = rig.delegated();
-    assert!(!delegated.is_empty());
-    let mut carried = delegated
-        .iter()
-        .filter(|body| system(body).contains("memory"));
-    assert!(carried.next().is_none());
+    let words = heard(&delegated[0]);
+    assert!(words[0].starts_with("[memory]\n") && words[0].ends_with("\n\n- [一](one.md)"));
+    assert_eq!(words[1..], ["look around"]);
+    assert!(!system(&delegated[0]).contains("<memory>"));
 
     let plain = Rig::new(answer);
     let mut host = plain.open(plain.options()).await;
     assert!(host.memory.is_none());
     turn(&mut host, "go").await;
-    assert!(!prompt(&plain).contains("memory"));
+    assert_eq!(plain.delegated().len(), 1);
+    assert!(!json!(plain.requests()).to_string().contains("memory"));
+}
+
+#[tokio::test]
+async fn an_unusable_directory_is_reported_at_startup() {
+    let rig = Rig::new(|_| Answer::Say("done".into()));
+    let notes = remembering(&rig);
+    assert!(rig.open(rig.options()).await.file_warnings.is_empty());
+    fs::write(&notes, "不是目录").unwrap();
+    let mut host = rig.open(rig.options()).await;
+    let warnings = &host.file_warnings;
+    assert!(
+        warnings.len() == 1 && warnings[0].contains(notes.to_str().unwrap()),
+        "{warnings:?}"
+    );
+    turn(&mut host, "hi").await;
+    assert_eq!(heard(&request(&rig)), ["hi"]);
 }

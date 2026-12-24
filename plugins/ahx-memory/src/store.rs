@@ -1,19 +1,19 @@
-//! 记忆放在哪里、怎么读。一条一个 Markdown 文件，`MEMORY.md` 是唯一的索引；目录和格式同 Pi 的扩展。
+//! 记忆放在哪里、怎么读。一条一个 Markdown 文件，`MEMORY.md` 是唯一的索引；目录和格式同 Claude Code。
 
+use crate::front;
 use std::{
     fs, io,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
-const INDEX: &str = "MEMORY.md";
-const KINDS: [&str; 4] = ["user", "feedback", "project", "reference"];
+pub(crate) const INDEX: &str = "MEMORY.md";
 
 /// 一条记忆。
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entry {
     /// 文件名去掉 `.md`，例如 `sync-to-win`。
     pub slug: String,
-    /// `user`、`feedback`、`project` 或 `reference`。
+    /// `user`、`feedback`、`project` 或 `reference`；没写时为空，说明也一样。
     pub kind: String,
     pub description: String,
     /// 在 `MEMORY.md` 里登记过；没登记的，别的会话不知道有它。
@@ -23,74 +23,104 @@ pub struct Entry {
 
 /// 一个项目的记忆。
 pub(crate) struct Store {
-    pub(crate) project: PathBuf,
     pub(crate) directory: PathBuf,
 }
 
-#[derive(Default)]
-pub(crate) struct Contents {
-    /// `MEMORY.md` 的原文；还没有这个文件时为 None。
-    pub(crate) index: Option<String>,
-    /// 按名字排。
-    pub(crate) entries: Vec<Entry>,
+/// 记忆目录里的一个文件。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Page {
+    Index,
+    Note,
 }
 
 impl Store {
-    /// 项目取 `workspace` 往上最近的 Git 根目录，没有时就是它自己：同一个项目的子目录共用一套。
     pub(crate) fn new(root: &Path, workspace: &Path) -> Self {
-        // 结尾的 `/` 去掉，不然目录名会多一个 `-`。
-        let workspace: PathBuf = workspace.components().collect();
-        let mut above = workspace.ancestors();
-        let project = above.find(|directory| directory.join(".git").exists());
-        let project = project.unwrap_or(&workspace).to_path_buf();
-        let directory = root.join(escape(&project)).join("memory");
-        Self { project, directory }
+        let directory = root.join(escape(&project(workspace))).join("memory");
+        Self { directory }
     }
 
-    pub(crate) fn read(&self) -> io::Result<Contents> {
+    /// `path` 是不是这里的一页；别的文件返回 None。
+    pub(crate) fn page(&self, path: &Path) -> Option<Page> {
+        let name = path.file_name()?.to_str()?;
+        if !name.ends_with(".md") {
+            return None;
+        }
+        let parent = path.parent()?;
+        // 可能是经过符号链接来的。
+        let same = || Some(parent.canonicalize().ok()? == self.directory.canonicalize().ok()?);
+        let here = parent == self.directory || same().unwrap_or(false);
+        here.then_some(if name == INDEX {
+            Page::Index
+        } else {
+            Page::Note
+        })
+    }
+
+    /// `MEMORY.md` 的原文；还没有这个文件时为 None。
+    pub(crate) fn index(&self) -> io::Result<Option<String>> {
         let index = existing(fs::read(self.directory.join(INDEX)))?;
-        let index = index.map(|index| String::from_utf8_lossy(&index).into_owned());
+        Ok(index.map(|index| String::from_utf8_lossy(&index).into_owned()))
+    }
+
+    /// 按名字排。
+    pub(crate) fn entries(&self) -> io::Result<Vec<Entry>> {
+        let index = self.index()?.unwrap_or_default();
         let mut entries = Vec::new();
         let files = existing(fs::read_dir(&self.directory))?;
         for file in files.into_iter().flatten() {
             let file = file?;
             let name = file.file_name();
-            let slug = name.to_str().and_then(|name| name.strip_suffix(".md"));
-            let Some(slug) = slug.filter(|slug| is_slug(slug) && file.path().is_file()) else {
+            let Some(name) = name.to_str().filter(|_| file.path().is_file()) else {
+                continue;
+            };
+            let slug = name.strip_suffix(".md").filter(|_| name != INDEX);
+            let Some(slug) = slug else {
                 continue;
             };
             // 别的会话可能刚删掉它。
             let Some(text) = existing(fs::read(file.path()))? else {
                 continue;
             };
-            let text = String::from_utf8_lossy(&text);
-            let indexed = index.as_deref();
-            let indexed = indexed.is_some_and(|index| index.contains(&format!("{slug}.md")));
-            entries.extend(parse(slug, &text, indexed));
+            let note = front::parse(&String::from_utf8_lossy(&text));
+            entries.push(Entry {
+                slug: slug.to_owned(),
+                kind: note.kind,
+                description: note.description,
+                indexed: index.contains(&format!("({name})")),
+                body: note.body,
+            });
         }
         entries.sort_by(|a, b| a.slug.cmp(&b.slug));
-        Ok(Contents { index, entries })
+        Ok(entries)
     }
+}
 
-    /// 索引里的相对链接补成绝对路径，模型可以直接读。
-    pub(crate) fn absolute_links(&self, index: &str) -> String {
-        let mut text = String::with_capacity(index.len());
-        let mut rest = index;
-        while let Some(at) = rest.find("](") {
-            let (before, link) = rest.split_at(at + 2);
-            text.push_str(before);
-            let end = link.find(|c: char| c == ')' || c.is_whitespace());
-            let target = &link[..end.unwrap_or(link.len())];
-            let closed = link[target.len()..].starts_with(')');
-            if closed && target.ends_with(".md") && target.len() > 3 && !target.contains("://") {
-                text.push_str(&join(&self.directory, target).display().to_string());
-            } else {
-                text.push_str(target);
-            }
-            rest = &link[target.len()..];
-        }
-        text + rest
+/// 往上最近的 Git 仓库根目录，没有时就是 `workspace` 自己：同一个仓库的子目录和 worktree 共用一套。
+fn project(workspace: &Path) -> PathBuf {
+    // 结尾的 `/` 去掉，不然目录名会多一个 `-`。
+    let workspace: PathBuf = workspace.components().collect();
+    let mut above = workspace.ancestors();
+    match above.find(|directory| directory.join(".git").exists()) {
+        Some(root) => main_checkout(root).unwrap_or_else(|| root.to_path_buf()),
+        None => workspace,
     }
+}
+
+/// `root` 是 worktree 时，它的主仓库。worktree 的 `.git` 是一个文件，
+/// 例如写着 `gitdir: /repo/.git/worktrees/name`；子模块的指向 `modules`，仍然各算各的。
+fn main_checkout(root: &Path) -> Option<PathBuf> {
+    let link = fs::read_to_string(root.join(".git")).ok()?;
+    let own = root.join(link.strip_prefix("gitdir:")?.trim());
+    let own = own.canonicalize().ok()?;
+    let worktrees = own.parent().filter(|path| path.ends_with("worktrees"))?;
+    let git = worktrees.parent()?;
+    // 裸仓库没有自己的工作目录，就用它本身。
+    let main = if git.ends_with(".git") {
+        git.parent()?
+    } else {
+        git
+    };
+    Some(main.to_path_buf())
 }
 
 /// 还没有时为 None，不算出错。
@@ -110,64 +140,6 @@ fn escape(path: &Path) -> String {
         c => "-".repeat(c.len_utf16()),
     };
     path.to_string_lossy().chars().map(replace).collect()
-}
-
-/// 小写字母和数字，中间可以有 `.`、`_`、`-`。
-fn is_slug(name: &str) -> bool {
-    let mut parts = name.split(['.', '_', '-']);
-    parts.all(|part| {
-        let plain = |c: u8| c.is_ascii_lowercase() || c.is_ascii_digit();
-        !part.is_empty() && part.bytes().all(plain)
-    })
-}
-
-/// 接上相对路径，`./` 和 `../` 都化掉。
-fn join(directory: &Path, target: &str) -> PathBuf {
-    let mut path = directory.to_path_buf();
-    for part in Path::new(target).components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                path.pop();
-            }
-            part => path.push(part),
-        }
-    }
-    path
-}
-
-/// 开头两行 `---` 之间是说明，之后是正文。说明里没有认得的类型，或者正文是空的，不算一条。
-fn parse(slug: &str, text: &str, indexed: bool) -> Option<Entry> {
-    let text = text.replace("\r\n", "\n");
-    let (head, body) = text.strip_prefix("---\n")?.split_once("\n---\n")?;
-    let titled = |line: &&str| {
-        let rest = line.strip_prefix("metadata:");
-        rest.is_none_or(|rest| !rest.trim().is_empty())
-    };
-    let nested = head.lines().skip_while(titled).skip(1);
-    let nested = nested.take_while(|line| line.is_empty() || line.starts_with([' ', '\t']));
-    let kind = Some(value(nested.map(str::trim_start), "type"));
-    let kind = kind.filter(|kind| !kind.is_empty());
-    let entry = Entry {
-        slug: slug.to_owned(),
-        // 早先的写在最外层。
-        kind: kind.unwrap_or_else(|| value(head.lines(), "type")),
-        description: value(head.lines(), "description"),
-        indexed,
-        body: body.trim().to_owned(),
-    };
-    let valid = KINDS.contains(&entry.kind.as_str()) && !entry.body.is_empty();
-    valid.then_some(entry)
-}
-
-/// `键: 值` 里的值，去掉两头的引号；没有这一行时为空。
-fn value<'a>(mut lines: impl Iterator<Item = &'a str>, key: &str) -> String {
-    let found = lines.find_map(|line| line.strip_prefix(key)?.strip_prefix(':'));
-    let found = found.unwrap_or_default().trim();
-    serde_json::from_str(found).unwrap_or_else(|_| {
-        let found = found.strip_prefix(['"', '\'']).unwrap_or(found);
-        found.strip_suffix(['"', '\'']).unwrap_or(found).to_owned()
-    })
 }
 
 /// 名字、说明或正文里有这些词的，有得多的在前；没给词时全都要。

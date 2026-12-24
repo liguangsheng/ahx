@@ -191,9 +191,9 @@ name = "ahx-memory"
 version = "0.1.0"
 dependencies = [
  "ahx-core",
+ "ahx-tools",
  "serde_json",
  "tempfile",
- "uuid",
 ]
 
 [[package]]

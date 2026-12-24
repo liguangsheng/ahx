@@ -301,7 +301,7 @@ impl Tool for FileTool {
 
     async fn execute(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
         let workspace = Arc::clone(&self.workspace);
-        let action = self.action;
+        let (action, session) = (self.action, context.session_id);
         let mutation_guard = match action {
             Action::Edit => {
                 let prepared = prepare_edit_arguments(input.clone());
@@ -321,7 +321,7 @@ impl Tool for FileTool {
                     let input = prepare_edit_arguments(input);
                     let (path, edits) = parse_edit_arguments(&input)?;
                     workspace
-                        .edit(&path, &edits)
+                        .edit(session, &path, &edits)
                         .map(edit_output)
                         .map_err(|error| ToolError::Direct(error.to_string()))
                 }
@@ -358,7 +358,7 @@ impl Tool for FileTool {
                         limit,
                     } = parse(input)?;
                     workspace
-                        .read(&path, offset, limit)
+                        .read(session, &path, offset, limit)
                         .map(read_output)
                         .map_err(|error| ToolError::Direct(error.to_string()))
                 }
@@ -392,7 +392,7 @@ impl Tool for FileTool {
                 Action::Write => {
                     let Write { path, content } = parse(input)?;
                     workspace
-                        .write(&path, &content)
+                        .write(session, &path, content)
                         .map(write_output)
                         .map_err(|error| ToolError::Direct(error.to_string()))
                 }
@@ -454,7 +454,7 @@ fn edit_output(result: EditResult) -> ToolOutput {
 
 fn write_output(result: WriteResult) -> ToolOutput {
     ToolOutput {
-        content: format!("Successfully wrote to {}", result.path),
+        content: result.content,
         images: Vec::new(),
         details: result.details,
     }
@@ -469,7 +469,7 @@ mod tests {
     #[tokio::test]
     async fn write_waits_for_the_shared_file_mutation_queue() {
         let root = tempdir().unwrap();
-        let workspace = Arc::new(Workspace::open(root.path()).unwrap());
+        let workspace = Arc::new(Workspace::open(root.path(), None).unwrap());
         let path = root.path().join("shared.txt");
         let queue = workspace.mutation_queue(&path).unwrap();
         let held = queue.lock_owned().await;
@@ -498,7 +498,7 @@ mod tests {
     #[tokio::test]
     async fn cancelled_write_waiting_for_file_lock_does_not_mutate_file() {
         let root = tempdir().unwrap();
-        let workspace = Arc::new(Workspace::open(root.path()).unwrap());
+        let workspace = Arc::new(Workspace::open(root.path(), None).unwrap());
         let path = root.path().join("shared.txt");
         let queue = workspace.mutation_queue(&path).unwrap();
         let held = queue.lock_owned().await;

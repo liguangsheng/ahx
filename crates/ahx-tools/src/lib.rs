@@ -4,6 +4,6 @@ mod files;
 mod shell;
 mod truncate;
 
-pub use files::FileTools;
+pub use files::{FileRules, FileTools, Revision};
 pub use shell::{BashRun, Shell, jobs};
 pub use truncate::format_size;
