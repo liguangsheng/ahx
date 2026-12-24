@@ -15,6 +15,8 @@
 
 - 同一个模型 ID 可以有几种配法：协议、是否流式、参数都写在模型上。所以不要拿 provider 加 ID 去认：手上是 `Config` 用 `Catalog::of`，会话里记着的用 `Catalog::locate`，要记进会话用 `ModelEntry::record`。
 - 适配器的回复有流式和整条 JSON 两种，读出来的 `AssistantMessage` 要完全一样。支持新的内容块或用量字段时两边都加，四个适配器都有对照测试 `a_whole_reply_reads_the_same_as_a_streamed_one`。
+- 历史里带回去的东西，例如推理的密文和编号，服务端可能不认，原样重发永远好不了。怎么改由适配器自己记着（`responses/replay.rs`、`Anthropic::move_images`），改过之后报成可重试的错误，重发仍归 core 的 `retry.rs`；没有可改的了就照原样报错，不然会一直重发。
+- 错误文本里留着服务端的错误码：判断是不是超长只看文本，有的网关说明是中文。
 
 ## 子代理
 

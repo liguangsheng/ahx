@@ -249,7 +249,7 @@ fn adaptive_models_start_at_low_and_can_turn_thinking_off() {
             thinking_level,
             ..request(&messages, &[])
         };
-        request::body(&config, request)
+        request::body(&config, request, false)
     };
     assert_eq!(
         body(ThinkingLevel::Minimal)["output_config"]["effort"],
@@ -270,7 +270,11 @@ fn image_user_content_uses_anthropic_base64_blocks() {
             data: "aGVsbG8=".into(),
         }],
     }];
-    let body = request::body(&config("http://127.0.0.1".into()), request(&messages, &[]));
+    let body = request::body(
+        &config("http://127.0.0.1".into()),
+        request(&messages, &[]),
+        false,
+    );
     assert_eq!(
         body["messages"][0]["content"][0],
         json!({"type":"text", "text":"inspect"})
@@ -296,7 +300,11 @@ fn image_tool_result_is_attached_to_anthropic_tool_result() {
             data: "aGVsbG8=".into(),
         }],
     }];
-    let body = request::body(&config("http://127.0.0.1".into()), request(&messages, &[]));
+    let body = request::body(
+        &config("http://127.0.0.1".into()),
+        request(&messages, &[]),
+        false,
+    );
     let tool_result = &body["messages"][0]["content"][0];
     assert_eq!(tool_result["type"], "tool_result");
     assert_eq!(tool_result["tool_use_id"], "toolu_image");
@@ -378,7 +386,7 @@ fn history_messages_match_pi_node_tool_result_request_fixture() {
     ))
     .unwrap();
     assert_eq!(
-        request::body(&config, request(&messages, &tools)),
+        request::body(&config, request(&messages, &tools), false),
         fixture["request"]
     );
 }
@@ -494,7 +502,7 @@ fn request_defaults_and_tool_id_sanitization_match_pi() {
     let messages = [Message::User(UserMessage {
         content: "hi".into(),
     })];
-    let body = request::body(&config, request(&messages, &[]));
+    let body = request::body(&config, request(&messages, &[]), false);
     assert!(body.get("thinking").is_none());
     config.max_tokens = 4096;
     config.thinking.reasoning = true;
@@ -502,7 +510,7 @@ fn request_defaults_and_tool_id_sanitization_match_pi() {
         .thinking
         .level_map
         .insert(ThinkingLevel::Medium, Some("2048".into()));
-    let mapped = request::body(&config, request(&messages, &[]));
+    let mapped = request::body(&config, request(&messages, &[]), false);
     assert_eq!(mapped["thinking"]["budget_tokens"], 2048);
 
     let adapter = Anthropic::new(config).unwrap();
@@ -681,4 +689,84 @@ async fn timeouts_say_how_long_and_what_to_change() {
         assert!(error.to_string().contains(expected), "{error}");
         assert!(error.retry_info().is_some());
     }
+}
+
+/// 有的网关不收工具结果里的图片：改放到结果后面重发，之后都这样放。错误是真实遇到过的原文。
+#[tokio::test]
+async fn images_move_out_of_tool_results_when_refused() {
+    let image = |id: &str| Message::ToolResultWithImages {
+        result: ahx_core::ToolResultMessage {
+            tool_call_id: id.into(),
+            tool_name: "read".into(),
+            content: "Read image file [image/png]".into(),
+            details: None,
+            is_error: false,
+        },
+        images: vec![ImageContent {
+            mime_type: "image/png".into(),
+            data: "aGVsbG8=".into(),
+        }],
+    };
+    let messages = [image("call_1"), image("call_2")];
+    let text = "A tool_result may contain only text blocks: an image cannot travel inside one. Send the picture in a user message instead.";
+    let refusal = json!({"type":"error", "error":{"type":"invalid_request_error", "message":text}});
+    let adapter = |url| Anthropic::new(config(url)).unwrap();
+
+    let (url, captured) = serve(400, &[], refusal.to_string().into_bytes());
+    let mut refused = adapter(url);
+    let send = async |adapter: &Anthropic| {
+        adapter
+            .complete(request(&messages, &[]), &mut |_| {})
+            .await
+            .unwrap_err()
+    };
+    let error = send(&refused).await;
+    assert!(error.retry_info().is_some(), "{error}");
+    assert!(error.to_string().contains(text), "{error}");
+    let first = captured.recv().unwrap().body;
+    assert_eq!(first["messages"][0]["content"].as_array().unwrap().len(), 2);
+
+    // 换了地方还是不行，就是普通的错误。
+    let (url, captured) = serve(400, &[], refusal.to_string().into_bytes());
+    refused.endpoint = adapter(url).endpoint;
+    assert!(matches!(send(&refused).await, ModelError::Api(message) if message.ends_with(text)));
+    let content = &captured.recv().unwrap().body["messages"][0]["content"];
+    let blocks = content.as_array().unwrap().iter();
+    let kinds: Vec<_> = blocks
+        .map(|block| block["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["tool_result", "tool_result", "text", "image", "image"]
+    );
+    for result in &content.as_array().unwrap()[..2] {
+        let text = json!([{"type":"text", "text":"Read image file [image/png]"}]);
+        assert_eq!(result["content"], text);
+    }
+    assert_eq!(content[3]["source"]["data"], "aGVsbG8=");
+
+    // 没有图片可挪的，也是普通的错误。
+    let (url, _captured) = serve(400, &[], refusal.to_string().into_bytes());
+    let plain = [Message::User(UserMessage {
+        content: "hi".into(),
+    })];
+    let result = adapter(url)
+        .complete(request(&plain, &[]), &mut |_| {})
+        .await;
+    assert!(matches!(result, Err(ModelError::Api(_))));
+}
+
+/// 说明只有中文时，靠错误码认出是哪种错。
+#[test]
+fn the_error_code_is_kept() {
+    let adapter = Anthropic::new(config("http://127.0.0.1".into())).unwrap();
+    let body = json!({"error":{
+        "code":"session_turn_limit_exceeded", "message":"当前会话模型已回复 100 轮，达到上限。"
+    }});
+    let error = adapter.request_error(400, None, body.to_string());
+    let expected = "HTTP 400 session_turn_limit_exceeded: 当前会话模型已回复 100 轮，达到上限。";
+    assert!(
+        matches!(&error, ModelError::Api(text) if text == expected),
+        "{error}"
+    );
 }

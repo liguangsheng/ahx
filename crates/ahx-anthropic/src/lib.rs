@@ -2,15 +2,18 @@ mod reply;
 mod request;
 
 use ahx_core::{
-    AssistantMessage, CompletionRequest, DeltaSink, Model, ModelError, StopReason, StreamDelta,
-    ThinkingSettings, Usage, async_trait,
+    AssistantMessage, CompletionRequest, DeltaSink, Message, Model, ModelError, StopReason,
+    StreamDelta, ThinkingSettings, Usage, async_trait,
 };
 use eventsource_stream::{EventStreamError, Eventsource};
 use futures::TryStreamExt;
 use reply::Reply;
 use reqwest::{Client, Url, header};
 use serde_json::Value;
-use std::time::Duration;
+use std::{
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
@@ -45,6 +48,8 @@ pub struct Anthropic {
     client: Client,
     endpoint: Url,
     config: AnthropicConfig,
+    /// 对方说过不收工具结果里的图片，以后都放在结果后面。
+    images_apart: AtomicBool,
 }
 
 impl Anthropic {
@@ -82,11 +87,37 @@ impl Anthropic {
             client,
             endpoint,
             config,
+            images_apart: AtomicBool::new(false),
         })
     }
 
     fn body(&self, request: CompletionRequest<'_>) -> Value {
-        request::body(&self.config, request)
+        let images_apart = self.images_apart.load(Ordering::Relaxed);
+        request::body(&self.config, request, images_apart)
+    }
+
+    /// 有的网关不收工具结果里的图片。它这么说时记下来，以后换个地方放，重发就好；别的错误不变。例如：
+    ///
+    /// ```text
+    /// A tool_result may contain only text blocks: an image cannot travel inside one.
+    /// ```
+    fn move_images(&self, error: ModelError, messages: &[Message]) -> ModelError {
+        let (ModelError::Api(message) | ModelError::RetryableApi { message, .. }) = &error else {
+            return error;
+        };
+        let says = |part| message.contains(part);
+        let refused = says("tool_result") && says("only text") && says("image");
+        let carried = messages
+            .iter()
+            .any(|message| matches!(message, Message::ToolResultWithImages { .. }));
+        if !refused || !carried || self.images_apart.swap(true, Ordering::Relaxed) {
+            return error;
+        }
+        ModelError::RetryableApi {
+            message: format!("{message} (trying again with the images after the tool results)"),
+            status: None,
+            retry_after_ms: None,
+        }
     }
 
     /// 超时说明哪一种、多少秒，例如 "timed out waiting for stream data after 300s (idle timeout)"。
@@ -127,7 +158,12 @@ impl Anthropic {
             .as_str()
             .or_else(|| parsed["message"].as_str())
             .unwrap_or(&body);
-        let message = format!("HTTP {status}: {detail}");
+        // 有的网关说明只有中文，靠错误码才看得出是哪种错。
+        let code = match parsed["error"]["code"].as_str() {
+            Some(code) if !code.is_empty() && !detail.contains(code) => format!(" {code}"),
+            _ => String::new(),
+        };
+        let message = format!("HTTP {status}{code}: {detail}");
         let overflow = ahx_core::is_context_overflow(
             &AssistantMessage {
                 api: Some("anthropic-messages".into()),
@@ -215,6 +251,18 @@ impl Model for Anthropic {
     }
 
     async fn complete_with_deltas(
+        &self,
+        request: CompletionRequest<'_>,
+        on_delta: &mut DeltaSink<'_>,
+    ) -> Result<AssistantMessage, ModelError> {
+        let messages = request.messages;
+        let result = self.send(request, on_delta).await;
+        result.map_err(|error| self.move_images(error, messages))
+    }
+}
+
+impl Anthropic {
+    async fn send(
         &self,
         request: CompletionRequest<'_>,
         on_delta: &mut DeltaSink<'_>,

@@ -1,25 +1,30 @@
+mod replay;
 mod reply;
 mod request;
 
 use ahx_core::{
-    AssistantMessage, CompletionRequest, Model, ModelError, TextSink, ThinkingSettings, async_trait,
+    AssistantMessage, CompletionRequest, Message, Model, ModelError, TextSink, ThinkingSettings,
+    async_trait,
 };
 use eventsource_stream::{EventStreamError, Eventsource};
 use futures::TryStreamExt;
+use replay::Refused;
 use reply::Reply;
 use reqwest::header::{self, HeaderName, HeaderValue};
 use reqwest::{Client, Url, redirect};
 use serde_json::Value;
 
 use super::{
-    CONNECT_TIMEOUT, OpenAiConfig, content_type, provider_error, quota_error, retry_after_ms,
-    unfinished_reply,
+    CONNECT_TIMEOUT, OpenAiConfig, content_type, error_code, provider_error, quota_error,
+    retry_after_ms, unfinished_reply,
 };
 
 pub struct OpenAiResponses {
     client: Client,
     endpoint: Url,
     config: OpenAiConfig,
+    /// 历史里对方不认的旧推理和编号，以后不再带。
+    refused: Refused,
 }
 
 impl OpenAiResponses {
@@ -50,6 +55,7 @@ impl OpenAiResponses {
             client,
             endpoint,
             config,
+            refused: Refused::default(),
         })
     }
 
@@ -80,6 +86,87 @@ impl OpenAiResponses {
             },
             retry_after_ms: None,
         }
+    }
+
+    /// 对方不认历史里的旧推理和编号时记下来，以后不再带，重发就好；别的错误不变。
+    fn leave_out_stale(&self, error: ModelError, messages: &[Message]) -> ModelError {
+        let (ModelError::Api(message) | ModelError::RetryableApi { message, .. }) = &error else {
+            return error;
+        };
+        if !replay::is_stale(message) || !self.refused.learn(messages) {
+            return error;
+        }
+        ModelError::RetryableApi {
+            message: format!(
+                "{message} (trying again without the reasoning and item IDs of earlier replies)"
+            ),
+            status: None,
+            retry_after_ms: None,
+        }
+    }
+
+    async fn send(
+        &self,
+        request: CompletionRequest<'_>,
+        on_delta: &mut ahx_core::DeltaSink<'_>,
+    ) -> Result<AssistantMessage, ModelError> {
+        let body =
+            request::body(&self.config, &request, &self.refused).map_err(ModelError::Request)?;
+        let mut post = self
+            .client
+            .post(self.endpoint.clone())
+            .header(header::ACCEPT, "application/json")
+            .json(&body);
+        if let Some(key) = &self.config.api_key {
+            post = post.bearer_auth(key);
+        }
+        if let Some(session_id) = request.session_id.as_deref()
+            && let Ok(value) = HeaderValue::from_bytes(session_id.as_bytes())
+        {
+            post = post.header(HeaderName::from_static("x-client-request-id"), value);
+        }
+        let response = post
+            .headers(self.config.headers.clone())
+            .send()
+            .await
+            .map_err(|error| self.transport(error, Phase::Headers))?;
+        let status = response.status();
+        if !status.is_success() {
+            let retry_after = retry_after_ms(response.headers().get(header::RETRY_AFTER));
+            let text = response
+                .text()
+                .await
+                .map_err(|error| self.transport(error, Phase::Body))?;
+            return Err(http_error(status.as_u16(), &text, retry_after));
+        }
+        let mut reply = Reply::new(&self.config);
+        let content_type = content_type(&response);
+        if !content_type.starts_with("text/event-stream") {
+            // 有的网关不理会 `stream`，要流式也直接给整条回复。
+            if self.config.stream && !content_type.starts_with("application/json") {
+                return Err(ModelError::Response(
+                    "expected a text/event-stream response".into(),
+                ));
+            }
+            let text = response
+                .text()
+                .await
+                .map_err(|error| self.transport(error, Phase::Body))?;
+            reply.push_whole(&text, on_delta)?;
+            return reply.finish();
+        }
+
+        let mut stream = response.bytes_stream().eventsource();
+        while let Some(event) = stream.try_next().await.map_err(|error| match error {
+            EventStreamError::Transport(error) => self.transport(error, Phase::Stream),
+            other => ModelError::Response(other.to_string()),
+        })? {
+            if event.data.trim() == "[DONE]" {
+                break;
+            }
+            reply.push(&event.data, on_delta)?;
+        }
+        reply.finish()
     }
 }
 
@@ -149,62 +236,9 @@ impl Model for OpenAiResponses {
         request: CompletionRequest<'_>,
         on_delta: &mut ahx_core::DeltaSink<'_>,
     ) -> Result<AssistantMessage, ModelError> {
-        let body = request::body(&self.config, &request).map_err(ModelError::Request)?;
-        let mut post = self
-            .client
-            .post(self.endpoint.clone())
-            .header(header::ACCEPT, "application/json")
-            .json(&body);
-        if let Some(key) = &self.config.api_key {
-            post = post.bearer_auth(key);
-        }
-        if let Some(session_id) = request.session_id.as_deref()
-            && let Ok(value) = HeaderValue::from_bytes(session_id.as_bytes())
-        {
-            post = post.header(HeaderName::from_static("x-client-request-id"), value);
-        }
-        let response = post
-            .headers(self.config.headers.clone())
-            .send()
-            .await
-            .map_err(|error| self.transport(error, Phase::Headers))?;
-        let status = response.status();
-        if !status.is_success() {
-            let retry_after = retry_after_ms(response.headers().get(header::RETRY_AFTER));
-            let text = response
-                .text()
-                .await
-                .map_err(|error| self.transport(error, Phase::Body))?;
-            return Err(http_error(status.as_u16(), &text, retry_after));
-        }
-        let mut reply = Reply::new(&self.config);
-        let content_type = content_type(&response);
-        if !content_type.starts_with("text/event-stream") {
-            // 有的网关不理会 `stream`，要流式也直接给整条回复。
-            if self.config.stream && !content_type.starts_with("application/json") {
-                return Err(ModelError::Response(
-                    "expected a text/event-stream response".into(),
-                ));
-            }
-            let text = response
-                .text()
-                .await
-                .map_err(|error| self.transport(error, Phase::Body))?;
-            reply.push_whole(&text, on_delta)?;
-            return reply.finish();
-        }
-
-        let mut stream = response.bytes_stream().eventsource();
-        while let Some(event) = stream.try_next().await.map_err(|error| match error {
-            EventStreamError::Transport(error) => self.transport(error, Phase::Stream),
-            other => ModelError::Response(other.to_string()),
-        })? {
-            if event.data.trim() == "[DONE]" {
-                break;
-            }
-            reply.push(&event.data, on_delta)?;
-        }
-        reply.finish()
+        let messages = request.messages;
+        let result = self.send(request, on_delta).await;
+        result.map_err(|error| self.leave_out_stale(error, messages))
     }
 }
 
@@ -216,7 +250,10 @@ fn http_error(status: u16, body: &str, retry_after_ms: Option<u64>) -> ModelErro
     let classification = format!("{} {body}", detail.unwrap_or_default());
     let message = detail.map_or_else(
         || format!("HTTP {status}: {body}"),
-        |detail| format!("HTTP {status}: {detail}"),
+        |detail| {
+            let code = error_code(&value["error"], detail);
+            format!("HTTP {status}{code}: {detail}")
+        },
     );
     provider_error(
         Some(status),

@@ -177,7 +177,7 @@ fn responses_developer_messages_match_pi_fixture() {
             .as_str()
             .unwrap_or("System instruction.");
         request.thinking_level = case["thinking"].as_str().unwrap_or("high").parse().unwrap();
-        let body = request::body(&config, &request).unwrap();
+        let body = request::body(&config, &request, &Refused::default()).unwrap();
         assert_eq!(body["input"], case["expected"], "{}", case["name"]);
     }
 }
@@ -191,7 +191,12 @@ fn image_user_content_uses_responses_input_image() {
             data: "aGVsbG8=".into(),
         }],
     }];
-    let body = request::body(&config("http://127.0.0.1".into()), &request(&messages, &[])).unwrap();
+    let body = request::body(
+        &config("http://127.0.0.1".into()),
+        &request(&messages, &[]),
+        &Refused::default(),
+    )
+    .unwrap();
     assert_eq!(
         body["input"][1]["content"][0],
         json!({"type":"input_text", "text":"inspect"})
@@ -220,6 +225,7 @@ fn image_tool_result_is_forwarded_as_a_follow_up_input_image() {
     let body = request::body(
         &config("http://127.0.0.1/v1".into()),
         &request(&messages, &[]),
+        &Refused::default(),
     )
     .unwrap();
     assert_eq!(body["input"][1]["type"], "function_call_output");
@@ -467,5 +473,141 @@ async fn unusable_whole_replies_say_what_came_back() {
         let error = reply.unwrap_err();
         assert!(error.to_string().contains(reason), "{body}: {error}");
         assert_eq!(retryable(&error), retries, "{body}: {error}");
+    }
+}
+
+/// 依次用 `answers` 回答，每次一个连接；返回收到的请求体。
+fn serve_each(answers: Vec<(u16, Vec<u8>)>) -> (String, Receiver<Value>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        for (status, answer) in answers {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                match line.to_ascii_lowercase().split_once(':') {
+                    Some(("content-length", value)) => length = value.trim().parse().unwrap(),
+                    None if line == "\r\n" => break,
+                    _ => {}
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+            sender.send(serde_json::from_slice(&body).unwrap()).ok();
+            let kind = if status == 200 {
+                "text/event-stream"
+            } else {
+                "application/json"
+            };
+            let head = format!(
+                "HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                answer.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&answer).unwrap();
+        }
+    });
+    (url, receiver)
+}
+
+fn refusal(message: &str) -> (u16, Vec<u8>) {
+    let error = json!({"error":{"message":message, "type":"invalid_request_error", "code":null}});
+    (400, error.to_string().into_bytes())
+}
+
+/// 网关换了上游，历史里旧的推理和编号对方不认：去掉再发，之后也不再带。错误都是真实遇到过的原文。
+#[tokio::test]
+async fn items_the_server_refuses_are_left_out_from_then_on() {
+    for text in [
+        "OpenAI Responses bad request: The encrypted content for item rs_09fee1c3 could not be verified. Reason: Encrypted content could not be decrypted or parsed. [trace_id=80ae7f99]",
+        "OpenAI Responses bad request: The requested item was created under a different *** OpenAI resource. Use the same resource that created the item to access it. [trace_id=003daf93]",
+        "OpenAI Responses bad request: Invalid 'input[73].id': 'item_0cab39c1'. Expected an ID that begins with 'msg'. [hub-] [trace_id=102e0096]",
+        "Item with id 'rs_old' not found. Items are not persisted when `store` is set to false.",
+        "Item 'msg_old' of type 'message' was provided without its required 'reasoning' item: 'rs_old'.",
+    ] {
+        let (url, captured) = serve_each(vec![refusal(text), (200, sse_body()), (200, sse_body())]);
+        let mut config = config(url);
+        config.provider = Some("openai".into());
+        let adapter = OpenAiResponses::new(config).unwrap();
+        let mut messages = history();
+        let send = async |messages: &[Message]| {
+            adapter.complete(request(messages, &[]), &mut |_| {}).await
+        };
+
+        let error = send(&messages).await.unwrap_err();
+        assert!(error.retry_info().is_some(), "{error}");
+        assert!(error.to_string().contains(text), "{error}");
+        let refused = captured.recv().unwrap();
+        assert!(refused.to_string().contains("enc_old"));
+
+        let reply = send(&messages).await.unwrap();
+        let accepted = captured.recv().unwrap();
+        for stale in ["enc_old", "rs_old", "msg_old", "fc_prev"] {
+            assert!(refused.to_string().contains(stale), "{stale} {refused}");
+            assert!(!accepted.to_string().contains(stale), "{stale} {accepted}");
+        }
+        // 说过的话、调用和结果都还在，只是少了推理那一项。
+        let kept = |body: &Value| {
+            let mut items = body["input"].as_array().unwrap().clone();
+            items.retain(|item| item["type"] != "reasoning");
+            for item in &mut items {
+                item.as_object_mut().unwrap().remove("id");
+            }
+            items
+        };
+        assert_eq!(kept(&accepted), kept(&refused));
+
+        // 之后得到的新推理照常带回去。
+        messages.push(Message::Assistant(reply));
+        send(&messages).await.unwrap();
+        let later = captured.recv().unwrap().to_string();
+        assert!(!later.contains("enc_old") && later.contains("\"type\":\"reasoning\""));
+    }
+}
+
+/// 没有什么可去掉的，或者去掉之后还是不行，就是普通的错误：不说重发能好。
+#[tokio::test]
+async fn a_refusal_that_cannot_be_helped_stays_an_error() {
+    let text = "The encrypted content for item rs_old could not be verified.";
+    let (url, _captured) = serve_each(vec![refusal(text), refusal(text), refusal("bad tools")]);
+    let adapter = OpenAiResponses::new(config(url)).unwrap();
+    let messages = history();
+    let mut errors = Vec::new();
+    for _ in 0..3 {
+        let result = adapter.complete(request(&messages, &[]), &mut |_| {}).await;
+        errors.push(result.unwrap_err());
+    }
+    assert!(errors[0].retry_info().is_some());
+    assert!(matches!(&errors[1], ModelError::Api(message) if message.ends_with(text)));
+    assert!(matches!(&errors[2], ModelError::Api(message) if message == "HTTP 400: bad tools"));
+}
+
+/// 说明只有中文时，靠错误码认出是哪种错。
+#[tokio::test]
+async fn the_error_code_is_kept() {
+    for (code, message, expected) in [
+        (
+            "session_turn_limit_exceeded",
+            "当前会话模型已回复 100 轮，达到上限。",
+            "HTTP 400 session_turn_limit_exceeded: 当前会话模型已回复 100 轮，达到上限。",
+        ),
+        (
+            "context_length_exceeded",
+            "这个会话已经超过上限。",
+            "HTTP 400 context_length_exceeded: 这个会话已经超过上限。",
+        ),
+        // 说明里已经写着的不重复。
+        ("bad_tool", "bad_tool: read", "HTTP 400: bad_tool: read"),
+    ] {
+        let body = json!({"error":{"code":code, "message":message}}).to_string();
+        let error = http_error(400, &body, None);
+        assert!(
+            matches!(&error, ModelError::Api(text) if text == expected),
+            "{error}"
+        );
     }
 }

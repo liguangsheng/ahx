@@ -1,8 +1,13 @@
 use crate::AnthropicConfig;
-use ahx_core::{CompletionRequest, Message, ThinkingLevel};
+use ahx_core::{CompletionRequest, ImageContent, Message, ThinkingLevel};
 use serde_json::{Value, json};
 
-pub(crate) fn body(config: &AnthropicConfig, request: CompletionRequest<'_>) -> Value {
+/// `images_apart`：对方不收工具结果里的图片，要放在全部结果的后面。
+pub(crate) fn body(
+    config: &AnthropicConfig,
+    request: CompletionRequest<'_>,
+    images_apart: bool,
+) -> Value {
     let mut messages = Vec::new();
     let mut index = 0;
 
@@ -16,12 +21,7 @@ pub(crate) fn body(config: &AnthropicConfig, request: CompletionRequest<'_>) -> 
                 if !content.trim().is_empty() {
                     blocks.push(json!({"type":"text", "text":content}));
                 }
-                blocks.extend(images.iter().map(|image| {
-                    json!({
-                        "type":"image",
-                        "source":{"type":"base64", "media_type":image.mime_type, "data":image.data}
-                    })
-                }));
+                blocks.extend(images.iter().map(image_block));
                 messages.push(json!({"role":"user", "content":blocks}));
             }
             Message::Assistant(assistant) => {
@@ -32,6 +32,7 @@ pub(crate) fn body(config: &AnthropicConfig, request: CompletionRequest<'_>) -> 
             }
             Message::ToolResult(_) | Message::ToolResultWithImages { .. } => {
                 let mut content = Vec::new();
+                let mut apart = Vec::new();
                 while let Some(message) = request.messages.get(index) {
                     match message {
                         Message::ToolResult(result) => {
@@ -45,10 +46,12 @@ pub(crate) fn body(config: &AnthropicConfig, request: CompletionRequest<'_>) -> 
                         }
                         Message::ToolResultWithImages { result, images } => {
                             let mut blocks = vec![json!({"type":"text", "text":result.content})];
-                            blocks.extend(images.iter().map(|image| json!({
-                                "type":"image",
-                                "source":{"type":"base64", "media_type":image.mime_type, "data":image.data}
-                            })));
+                            let place = if images_apart {
+                                &mut apart
+                            } else {
+                                &mut blocks
+                            };
+                            place.extend(images.iter().map(image_block));
                             content.push(json!({
                                 "type":"tool_result",
                                 "tool_use_id":result.tool_call_id,
@@ -59,6 +62,11 @@ pub(crate) fn body(config: &AnthropicConfig, request: CompletionRequest<'_>) -> 
                         }
                         _ => break,
                     }
+                }
+                if !apart.is_empty() {
+                    let note = "Attached image(s) from tool result:";
+                    content.push(json!({"type":"text", "text":note}));
+                    content.append(&mut apart);
                 }
                 messages.push(json!({"role":"user", "content":content}));
                 continue;
@@ -208,6 +216,13 @@ pub(crate) fn legacy_input_schema(parameters: &Value) -> Value {
         }
     }
     schema
+}
+
+fn image_block(image: &ImageContent) -> Value {
+    json!({
+        "type":"image",
+        "source":{"type":"base64", "media_type":image.mime_type, "data":image.data}
+    })
 }
 
 fn assistant_content(message: &ahx_core::AssistantMessage) -> Vec<Value> {

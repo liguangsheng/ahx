@@ -1,7 +1,7 @@
 use ahx_core::{AssistantMessage, CompletionRequest, Message, ThinkingLevel};
 use serde_json::{Value, json};
 
-use super::super::OpenAiConfig;
+use super::{super::OpenAiConfig, replay::Refused};
 
 pub(super) fn normalize_tool_call_id(
     id: &str,
@@ -51,6 +51,7 @@ fn normalize_id_part(part: &str) -> String {
 pub(super) fn body(
     config: &OpenAiConfig,
     request: &CompletionRequest<'_>,
+    refused: &Refused,
 ) -> Result<Value, String> {
     let mut input = Vec::new();
     let instruction_role = config.instruction_role(true);
@@ -99,9 +100,12 @@ pub(super) fn body(
                 for block in &assistant.content {
                     match block {
                         ahx_core::ContentBlock::Thinking { thinking_signature: Some(signature), .. } => {
-                            input.push(serde_json::from_str(signature).map_err(|error| {
+                            let item: Value = serde_json::from_str(signature).map_err(|error| {
                                 format!("invalid Responses reasoning signature: {error}")
-                            })?);
+                            })?;
+                            if !item["id"].as_str().is_some_and(|id| refused.has(id)) {
+                                input.push(item);
+                            }
                         }
                         ahx_core::ContentBlock::Thinking { .. } => {}
                         ahx_core::ContentBlock::Text { text, text_signature } => {
@@ -115,6 +119,7 @@ pub(super) fn body(
                             let id = signature
                                 .as_ref()
                                 .map(|(id, _)| id.as_str())
+                                .filter(|id| !refused.has(id))
                                 .unwrap_or(&fallback);
                             let id = normalize_message_id(id);
                             let mut item = json!({
@@ -133,7 +138,7 @@ pub(super) fn body(
                             let item_id = if different_model || !openai_tool_provider(provider) {
                                 None
                             } else {
-                                item_id.filter(|id| id.starts_with("fc_"))
+                                item_id.filter(|id| id.starts_with("fc_") && !refused.has(id))
                             };
                             let mut item = json!({
                                 "type":"function_call", "call_id":call_id,
@@ -247,7 +252,7 @@ fn reasoning_effort(config: &OpenAiConfig, level: ThinkingLevel) -> Option<Strin
     }
 }
 
-fn parse_text_signature(signature: Option<&str>) -> Option<(String, Option<String>)> {
+pub(super) fn parse_text_signature(signature: Option<&str>) -> Option<(String, Option<String>)> {
     let signature = signature?;
     if signature.starts_with('{')
         && let Ok(value) = serde_json::from_str::<Value>(signature)
@@ -284,7 +289,7 @@ fn openai_tool_provider(provider: &str) -> bool {
     matches!(provider, "openai" | "openai-codex" | "opencode")
 }
 
-fn split_tool_call_id(id: &str) -> (&str, Option<&str>) {
+pub(super) fn split_tool_call_id(id: &str) -> (&str, Option<&str>) {
     let mut parts = id.split('|');
     (parts.next().unwrap_or(id), parts.next())
 }
@@ -319,7 +324,7 @@ mod tests {
             max_output_tokens: None,
             session_id: Some("x".repeat(80)),
         };
-        let body = body(&config, &request).unwrap();
+        let body = body(&config, &request, &Refused::default()).unwrap();
         assert_eq!(
             body["prompt_cache_key"].as_str().unwrap().chars().count(),
             64

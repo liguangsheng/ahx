@@ -49,6 +49,15 @@ fn quota_error(text: &str) -> bool {
     .any(|pattern| text.contains(pattern))
 }
 
+/// 错误码，写在说明前面；没有，或者说明里已经有了时为空。有的网关说明只有中文，靠它才看得出是哪种错。
+fn error_code(error: &Value, detail: &str) -> String {
+    let code = error["code"].as_str().unwrap_or_default();
+    match code.is_empty() || detail.contains(code) {
+        true => String::new(),
+        false => format!(" {code}"),
+    }
+}
+
 fn provider_error(status: Option<u16>, message: String, retry_after_ms: Option<u64>) -> ModelError {
     let context_overflow = ahx_core::is_context_overflow(
         &AssistantMessage {
@@ -570,14 +579,13 @@ impl Model for OpenAiCompatible {
             let error: Value = serde_json::from_str(&body).unwrap_or_default();
             let detail = error["error"]["message"].as_str().unwrap_or_default();
             let classification = format!("{detail} {body}");
-            let message = format!(
-                "HTTP {status}: {}",
-                if detail.is_empty() {
-                    body
-                } else {
-                    detail.to_owned()
+            let message = match detail {
+                "" => format!("HTTP {status}: {body}"),
+                detail => {
+                    let code = error_code(&error["error"], detail);
+                    format!("HTTP {status}{code}: {detail}")
                 }
-            );
+            };
             return Err(provider_error(
                 Some(status.as_u16()),
                 if quota_error(&classification) {

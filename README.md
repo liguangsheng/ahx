@@ -266,6 +266,14 @@ Claude 4.6 及以后的模型自己决定想多久，按 effort 档位调节：�
 
 `maxRetries` 是首次请求之外的重试次数；`intervalSeconds` 是每次重试前等待的秒数。服务端的 `Retry-After` 会与该间隔取较大值，并受 `maxDelayMs` 限制（默认 60 秒；当固定间隔更长时上限随之增加）。`partial` 会重试 HTTP 408、409、429、500、502、503、504、520、524、525、529，以及网络错误、流中断、超时，和网关的 `gateway_queue_full`、`upstream_error`；认证、参数、额度/账单耗尽等其他错误不会重试。`all` 会重试这些错误，可能重复请求无效认证或额度错误。上下文溢出在任何策略下都不重发原请求：启用上下文压缩时先压缩再继续，压缩后仍溢出则报错。压缩的摘要请求使用同一套策略。失败 assistant 会保留在日志中，但不会进入下一次请求上下文。重试等待可被 Esc 或 SIGINT 取消；全屏界面显示状态，打印模式写 stderr，JSON 模式发 `auto_retry_start` / `auto_retry_end` 事件。
 
+有几种错误原样重发多少次都一样，因为每次都带着同一段历史。遇到它们时先改再发，不用管：
+
+- Responses 接口说旧推理的密文验不过，或者历史里的编号它不认（多半是网关换了上游）：之后不再带这些，说过的话和工具的结果都还在。改过之后，服务端的缓存要重新建立一次。
+- Anthropic 接口的网关不收工具结果里的图片：之后把图片放在工具结果后面。
+- 上下文超长，或者网关限制一个会话里模型回复多少轮（`session_turn_limit_exceeded`）：压缩后接着跑。
+
+前两种改完后按 `retry` 重发，`strategy` 是 `none` 时要你再说一句话；第三种要打开自动压缩。Pi 没有前两种和轮次这一条。
+
 为兼容旧配置，`enabled`、`baseDelayMs` 和 `maxDelayMs` 仍可使用：`enabled: false` 等同于 `strategy: "none"`，旧的 `baseDelayMs` 配置保留指数退避；设置 `intervalSeconds` 时则使用固定间隔。
 
 `defaultTools` 对应 Pi 的 `defaultTools`，决定启动时的默认工具选择：

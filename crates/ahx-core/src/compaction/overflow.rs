@@ -32,6 +32,8 @@ static OVERFLOW: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"too many tokens",
         r"token limit exceeded",
         r"^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))",
+        // 有的网关限制一个会话里模型回复多少轮，压缩之后才放行。Pi 没有这一条。
+        r"session_turn_limit_exceeded",
     ].into_iter().map(|pattern| Regex::new(&format!("(?i){pattern}")).expect("Pi overflow pattern")).collect()
 });
 
@@ -147,6 +149,14 @@ mod tests {
             ),
             128_000,
         ));
+    }
+
+    /// 压缩才能解决的，不只是太长。
+    #[test]
+    fn a_session_turn_limit_counts_as_overflow() {
+        let text = "model API error: HTTP 400 session_turn_limit_exceeded: 当前会话模型已回复 100 轮，达到上限。";
+        let refused = message(StopReason::Error, Some(text), 0, 0);
+        assert!(is_context_overflow(&refused, 100));
     }
 
     #[test]
