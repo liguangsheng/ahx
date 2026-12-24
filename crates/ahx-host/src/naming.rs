@@ -199,7 +199,8 @@ async fn ask(
         session_id: None,
     };
     let reply = ask_aside(model, request, |used| asked.push(used)).await?;
-    if reply.stop_reason == StopReason::Error {
+    // 没给工具却要调用的，断在一半的，说的都不是名字。
+    if reply.stop_reason != StopReason::Stop {
         return Err(ModelError::Api(reply.error_message.unwrap_or_default()));
     }
     Ok(reply.text())
@@ -295,11 +296,11 @@ mod tests {
         }
     }
 
-    /// 没连上，和答了却出错的，都再试；答过的都计费。
+    /// 没连上，和没有好好答完的，都再试；答过的都计费。
     #[tokio::test(start_paused = true)]
     async fn failures_are_tried_twice_more() {
         let busy = || Err(ModelError::Api("busy".into()));
-        let broken = || Ok(reply("半句", StopReason::Error));
+        let broken = |reason| Ok(reply("半句", reason));
         let asked = async |replies: [Result<AssistantMessage, ModelError>; 3]| {
             let model = Scripted(Mutex::new(replies.into()));
             let (mut naming, start) = (Naming::default(), Instant::now());
@@ -307,9 +308,11 @@ mod tests {
             let took = start.elapsed().as_secs();
             (naming.name, naming.asked.len(), took)
         };
-        let named = asked([busy(), broken(), Ok(reply("会话树", StopReason::Stop))]).await;
+        let answer = Ok(reply("会话树", StopReason::Stop));
+        let named = asked([busy(), broken(StopReason::Error), answer]).await;
         assert_eq!(named, (Some("会话树".into()), 2, 25));
-        assert_eq!(asked([broken(), busy(), broken()]).await, (None, 2, 25));
+        let unnamed = [StopReason::ToolUse, StopReason::Length, StopReason::Error];
+        assert_eq!(asked(unnamed.map(broken)).await, (None, 3, 25));
     }
 
     /// 报过用量，但一直答不完。
