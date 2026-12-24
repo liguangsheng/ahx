@@ -7,9 +7,9 @@ use ahx_host::goals::Command;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GoalLine {
     pub(crate) condition: String,
-    /// 用时和轮数。
+    /// 用时和轮数；请求一直失败停着时，前面写几点再试。
     pub(crate) progress: Vec<String>,
-    /// 没有在跑，也没有在等后台的结果：等着用户说话。
+    /// 没有在跑，也没有在等后台的结果或者过一阵再试：等着用户说话。
     pub(crate) paused: bool,
 }
 
@@ -55,11 +55,15 @@ impl App {
     /// 更新写着目标的那一行；有变化时返回 true。
     pub(crate) fn poll_goal(&mut self) -> bool {
         let status = self.goal.as_ref().and_then(Goal::status);
-        let line = status.map(|status| GoalLine {
-            progress: status.progress(),
-            // 刚中断过时，后台的结果来了也先留着。
-            paused: !self.main.busy && (!status.waiting || self.quiet),
-            condition: status.condition,
+        let line = status.map(|status| {
+            let retry = status.retry.as_ref();
+            let retry = retry.map(|(at, _)| format!("trying again at {at}"));
+            GoalLine {
+                // 刚中断过时，后台的结果来了也先留着。
+                paused: !self.main.busy && retry.is_none() && (!status.waiting || self.quiet),
+                progress: retry.into_iter().chain(status.progress()).collect(),
+                condition: status.condition,
+            }
         });
         let changed = line != self.goal_line;
         self.goal_line = line;

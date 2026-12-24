@@ -4,6 +4,7 @@ use crate::{
     Running,
     audit::Outcome,
     note::{Event, Note, Spent},
+    state::Stall,
 };
 use std::time::Duration;
 
@@ -44,6 +45,10 @@ pub(crate) fn checked(note: &Note) -> String {
         Event::Paused => (
             "The goal is not met yet, but the automatic checks have stopped: ",
             "\n\nThe goal still applies. Go on with it when the user writes again, unless they ask for something else.",
+        ),
+        Event::Unchecked => (
+            "Whether the goal is met could not be checked, because requests to the model kept failing: ",
+            "\n\nIt will be tried again later.",
         ),
         _ if failed_audit(note) => (
             "The goal is not met yet. Another agent looked at the workspace and reported:\n\n",
@@ -98,6 +103,15 @@ pub(crate) fn check_in(condition: &str, waited: Duration, running: &[Running]) -
         "[goal check]\n{AUTOMATIC}\n\nGoal: {condition}\n\nIt has been waiting for {} for work in the background:\n{}\n\nSee how that is going. If it is stuck or no longer needed, stop it and continue toward the goal. If it is still making progress, say so in one sentence and end your turn; you will be told when it finishes.",
         lasting(waited),
         list(running)
+    )
+}
+
+/// 请求一直失败，停了一阵，现在再试。
+pub(crate) fn resumed(condition: &str, stall: &Stall) -> String {
+    format!(
+        "[goal check]\n{AUTOMATIC}\n\nGoal: {condition}\n\nRequests to the model kept failing, so the work stopped for {}. The last error was: {}\n\nGo on from where it was left.",
+        lasting(stall.pause),
+        stall.error
     )
 }
 

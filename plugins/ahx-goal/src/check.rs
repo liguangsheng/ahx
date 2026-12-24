@@ -5,7 +5,8 @@ use crate::{
     wording,
 };
 use ahx_core::{
-    AssistantMessage, Message, ReplyUsage, Stop, ToolCall, ToolResultMessage, UserMessage,
+    AssistantMessage, Message, ReplyUsage, Stop, ToolCall, ToolResultMessage, Unanswered,
+    UserMessage,
 };
 
 /// 回答不能用时，最多问几次。
@@ -16,7 +17,7 @@ pub(crate) async fn ask(
     stop: &Stop<'_>,
     question: String,
     count: impl Fn(ReplyUsage) + Send + Sync,
-) -> Result<Verdict, String> {
+) -> Result<Verdict, Unanswered> {
     let mut tail = vec![user(question)];
     for _ in 0..TRIES {
         let reply = stop.ask(&tail, &count).await?;
@@ -25,7 +26,11 @@ pub(crate) async fn ask(
         }
         tail.extend(correction(reply));
     }
-    Err(wording::NO_VERDICT.into())
+    // 答了，但不能用。
+    Err(Unanswered {
+        message: wording::NO_VERDICT.into(),
+        costly: true,
+    })
 }
 
 /// 不能用的回答，和指出哪里不对的话。工具不能关掉，也不能不发：那样前面的缓存就用不上了，

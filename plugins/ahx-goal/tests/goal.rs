@@ -26,7 +26,10 @@ enum Turn {
     Thinks,
     /// 用一次工具。
     Works,
+    /// 没有回复，不计费。
     Fails(&'static str),
+    /// 拒绝回答，照样计费。
+    Refuses,
     /// 做一件事，然后一直不回答。
     Hangs(Hook),
 }
@@ -74,7 +77,22 @@ impl Model for Mock {
             script.requests.push(messages.collect());
             script.turns.pop_front().expect("scripted turn")
         };
+        if matches!(turn, Turn::Refuses) {
+            return Ok(AssistantMessage {
+                api: None,
+                provider: None,
+                model: None,
+                content: Vec::new(),
+                usage: Usage {
+                    total_tokens: 1_000,
+                    ..Usage::default()
+                },
+                stop_reason: StopReason::Error,
+                error_message: Some("The model refused".into()),
+            });
+        }
         let (content, stop_reason) = match turn {
+            Turn::Refuses => unreachable!(),
             Turn::Says(text) => {
                 let text_signature = None;
                 let text = ContentBlock::Text {
@@ -266,6 +284,12 @@ impl Session {
         bench.script.lock().unwrap().turns.extend(turns);
         session.crew.set_recruiter(Arc::new(bench.clone()));
         (session, bench)
+    }
+
+    /// 一轮结束了，界面记下一条。
+    fn end(&mut self) {
+        let agent = &mut self.agent;
+        agent.record_turn_status("ended".into(), String::new(), 0, 0, 1);
     }
 
     fn then(&self, turns: impl IntoIterator<Item = Turn>) {
@@ -584,18 +608,144 @@ async fn a_reopened_session_counts_idle_checks_afresh() {
     assert_eq!(other.goal.outcome(), Some(Outcome::Met));
 }
 
+/// 过多久会再起一轮；一直没有时为 None。
+async fn wakes(session: &Session) -> Option<u64> {
+    let start = tokio::time::Instant::now();
+    while !session.queue.has_notices() {
+        if start.elapsed() > Duration::from_secs(48 * 60 * 60) {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+    Some(start.elapsed().as_secs() / 60)
+}
+
+/// 断线短的几分钟，长的几个小时，都会自己好。
+#[tokio::test(start_paused = true)]
+async fn an_outage_only_stops_the_goal_for_a_while() {
+    let mut session = Session::new();
+    session.goal.set("tests pass");
+    for minutes in [1, 5, 15, 30, 60, 60] {
+        session.then([Turn::Fails("HTTP 502: bad gateway")]);
+        session.run().await;
+        assert!(session.goal.status().unwrap().retry.is_none(), "还没结束");
+        session.end();
+        let (_, error) = session.goal.status().unwrap().retry.unwrap();
+        assert!(error.contains("HTTP 502"), "{error}");
+        assert_eq!(wakes(&session).await, Some(minutes));
+    }
+    session.then([Turn::Works, says("one"), not_yet("x")]);
+    let page: String = format!("HTTP 503: {}", "<br>".repeat(5_000));
+    session.then([Turn::Fails(page.leak())]);
+    session.run().await;
+    let told = &session.requests()[6];
+    let told = told.last().unwrap();
+    assert!(told.contains("stopped for 1h 0m"), "{told}");
+    assert!(told.contains("HTTP 502: bad gateway"), "{told}");
+    assert!(told.contains("Goal: tests pass"), "{told}");
+
+    // 好过一次，从头数；用户说了话，就不必再试。
+    session.end();
+    let (_, error) = session.goal.status().unwrap().retry.unwrap();
+    assert!(error.len() < 400, "{}", error.len());
+    assert_eq!(wakes(&session).await, Some(1));
+    session.then([Turn::Fails("offline")]);
+    session.run().await;
+    session.end();
+    session.then([says("Hello."), met("ok")]);
+    session.say("still there?").await;
+    session.end();
+    assert_eq!(session.goal.outcome(), Some(Outcome::Met));
+    assert_eq!(wakes(&session).await, None);
+}
+
+/// 断线时后台的结果接连送到，每次另起的一轮也失败：不算自己试过，间隔不变长。
+#[tokio::test(start_paused = true)]
+async fn other_turns_during_an_outage_do_not_stretch_the_pause() {
+    let mut session = Session::new();
+    session.goal.set("tests pass");
+    session.then([Turn::Fails("offline")]);
+    session.run().await;
+    session.end();
+    for _ in 0..4 {
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        session.queue.post(notice("a job finished"));
+        session.then([Turn::Fails("offline")]);
+        session.run().await;
+        session.end();
+    }
+    assert_eq!(wakes(&session).await, Some(1));
+    session.then([Turn::Fails("offline")]);
+    session.run().await;
+    session.end();
+    assert_eq!(wakes(&session).await, Some(5));
+}
+
+/// 干活的请求都好，只有评估一直失败：间隔照样拉长，不能每分钟白跑一轮。
+#[tokio::test(start_paused = true)]
+async fn a_check_that_fails_is_tried_again_less_and_less_often() {
+    let mut session = Session::new();
+    session.goal.set("tests pass");
+    for minutes in [1, 5, 15] {
+        session.then([says("Done."), Turn::Fails("offline")]);
+        let result = session.run().await;
+        assert_eq!(result.end_reason, TurnEndReason::Completed);
+        session.end();
+        assert_eq!(session.note_events().pop().unwrap(), "unchecked");
+        assert_eq!(wakes(&session).await, Some(minutes));
+    }
+    let Some(Outcome::Unmet(reason)) = session.goal.outcome() else {
+        panic!("not met");
+    };
+    assert!(reason.contains("offline"), "{reason}");
+    session.then([says("Done."), met("ok")]);
+    session.run().await;
+    assert_eq!(session.goal.outcome(), Some(Outcome::Met));
+}
+
+/// 每次都拒绝回答，再试只会接着花钱；用户自己停下的、续接回来的也不自己开始。
+#[tokio::test(start_paused = true)]
+async fn some_failures_wait_for_the_user() {
+    let mut refused = Session::new();
+    refused.goal.set("tests pass");
+    refused.then([Turn::Refuses]);
+    refused.run().await;
+    refused.end();
+    assert!(refused.goal.status().unwrap().retry.is_none());
+    assert_eq!(wakes(&refused).await, None);
+
+    let mut stopped = Session::new();
+    stopped.goal.set("tests pass");
+    let cancellation = CancellationToken::new();
+    let cancel = cancellation.clone();
+    stopped.then([Turn::Hangs(Box::new(move || cancel.cancel()))]);
+    let turn = stopped.agent.run_queued(cancellation, |_| {});
+    turn.await.unwrap();
+    stopped.end();
+    assert_eq!(wakes(&stopped).await, None);
+
+    let mut offline = Session::new();
+    offline.goal.set("tests pass");
+    offline.then([Turn::Fails("offline")]);
+    offline.run().await;
+    offline.end();
+    let reopened = offline.reopened();
+    assert!(reopened.goal.status().unwrap().retry.is_none());
+    assert_eq!(wakes(&reopened).await, None);
+}
+
 #[tokio::test]
 async fn a_failed_check_pauses_the_goal_until_the_user_speaks() {
     let mut session = Session::new();
     session.goal.set("tests pass");
-    session.then([says("Done."), Turn::Fails("insufficient_quota: no balance")]);
+    session.then([says("Done."), Turn::Refuses]);
     let result = session.run().await;
     assert_eq!(result.end_reason, TurnEndReason::Completed);
     assert_eq!(session.note_events(), ["set", "paused"]);
     let Some(Outcome::Unmet(reason)) = session.goal.outcome() else {
         panic!("not met");
     };
-    assert!(reason.contains("insufficient_quota"), "{reason}");
+    assert!(reason.contains("The model refused"), "{reason}");
 
     session.then([says("Again."), met("ok")]);
     session.say("I topped it up").await;
@@ -775,7 +925,7 @@ async fn a_new_goal_replaces_the_old_one() {
     session.run().await;
     assert_eq!(
         session.note_events()[5..],
-        ["cleared", "set", "not_yet", "paused"]
+        ["cleared", "set", "not_yet", "unchecked"]
     );
     for status in [session.goal.status(), session.reopened().goal.status()] {
         assert_eq!(status.unwrap().condition, "four");

@@ -18,6 +18,14 @@ pub struct Stop<'a> {
     asked: Mutex<Asked>,
 }
 
+/// 没有问成。
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Unanswered {
+    pub message: String,
+    /// 试过的几次多半都计了费，例如每次都拒绝回答：再问只会接着花钱。
+    pub costly: bool,
+}
+
 /// 另问模型的情况。
 #[derive(Clone, Debug, Default)]
 pub(super) struct Asked {
@@ -61,19 +69,21 @@ impl<'a> Stop<'a> {
         &self,
         tail: &[Message],
         count: impl Fn(ReplyUsage) + Send + Sync,
-    ) -> Result<AssistantMessage, String> {
+    ) -> Result<AssistantMessage, Unanswered> {
         let agent = self.agent;
         let mut messages = agent.context();
         messages.extend_from_slice(tail);
 
         let mut retries = RetrySchedule::new(&agent.config.retry);
-        let count = |used: ReplyUsage| {
-            self.asked.lock().expect("stop poisoned").usage += &used.usage;
-            count(used);
-        };
+        let mut billed = 0;
         loop {
             let request = agent.request(&messages);
-            let failure = match ask_aside(agent.model.as_ref(), request, &count).await {
+            let bill = |used: ReplyUsage| {
+                billed += 1;
+                self.asked.lock().expect("stop poisoned").usage += &used.usage;
+                count(used);
+            };
+            let failure = match ask_aside(agent.model.as_ref(), request, bill).await {
                 Err(error) => CallFailure::from_error(&error),
                 Ok(reply) => match reply_failure(&reply, agent.model.context_window()) {
                     Some(failure) => failure,
@@ -85,10 +95,11 @@ impl<'a> Stop<'a> {
             };
 
             let message = failure.message().to_owned();
+            let costly = billed * 2 > retries.attempt() + 1;
             let Some(delay_ms) = retries.next_delay_ms(&failure) else {
                 self.asked.lock().expect("stop poisoned").overflowed |= failure.is_overflow();
                 self.retried(&retries, Some(&message));
-                return Err(message);
+                return Err(Unanswered { message, costly });
             };
             self.emit(AgentEvent::RetryStarted {
                 attempt: retries.attempt(),
@@ -97,7 +108,7 @@ impl<'a> Stop<'a> {
                 error_message: message.clone(),
             });
             if !retry::wait(delay_ms, self.cancellation).await {
-                return Err(message);
+                return Err(Unanswered { message, costly });
             }
         }
     }

@@ -7,7 +7,7 @@ mod queue;
 mod retry;
 mod types;
 
-pub use agent::{Agent, EntryLog, Stop};
+pub use agent::{Agent, EntryLog, Stop, Unanswered};
 pub use async_trait::async_trait;
 pub use compaction::{
     CompactionEntry, CompactionPreparation, CompactionReason, CompactionResult, CompactionSettings,

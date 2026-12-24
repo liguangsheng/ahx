@@ -1,6 +1,6 @@
 mod stop;
 
-pub use stop::Stop;
+pub use stop::{Stop, Unanswered};
 
 use crate::{
     AgentConfig, AgentEvent, AgentQueue, AssistantMessage, Branch, CompletionRequest, ContextUsage,

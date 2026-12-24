@@ -19,7 +19,7 @@ pub use record::record;
 
 use ahx_core::{
     AgentQueue, Boundary, CustomMessage, Entry, History, Plugin, PluginManifest, Receipt,
-    ReplyUsage, Stop, Stopping, Tool, new_entry_id, now_unix_ms,
+    ReplyUsage, Stop, Stopping, Tool, Unanswered, new_entry_id, now_unix_ms,
 };
 use ahx_crew::Crew;
 use async_trait::async_trait;
@@ -87,7 +87,7 @@ struct Shared {
     asked: Mutex<Vec<ReplyUsage>>,
     /// 用户每去掉一次目标加一，正在做的评估随之放下。
     removed: watch::Sender<u64>,
-    /// 等后台等久了的闹钟。
+    /// 停着的时候，过多久再动：等后台等久了去看一眼，或者请求一直失败时再试。
     alarm: Mutex<Option<AbortHandle>>,
 }
 
@@ -102,18 +102,22 @@ pub struct Status {
     pub paused: Option<String>,
     /// 一轮已经结束，在等后台的事。
     pub waiting: bool,
+    /// 请求一直失败，几点自己再试，例如 "03:12"，以及最后的错误。
+    pub retry: Option<(String, String)>,
 }
 
 impl Status {
     /// 为什么停下、还差什么，每样一句。
     fn known(&self) -> Vec<String> {
         let last = if self.waiting { "Waiting" } else { "Not yet" };
+        let retry = self.retry.as_ref();
+        let retry = retry.map(|(at, error)| format!("Trying again at {at}: {error}"));
         let known = [("Paused", &self.paused), (last, &self.missing)];
         let known = known.into_iter().filter_map(|(name, reason)| {
             let reason = reason.as_ref()?;
             Some(format!("{name}: {reason}"))
         });
-        known.collect()
+        retry.into_iter().chain(known).collect()
     }
 
     /// 用时和评估过几次，例如 `2h 14m`、`12 turns`；还没评估过时只有用时。
@@ -228,7 +232,14 @@ impl Goal {
     pub fn status(&self) -> Option<Status> {
         let now = self.0.now();
         let goal = self.0.state().goal.clone()?;
+        let retry = goal.stall.as_ref().map(|stall| {
+            let at = self.0.around.local_time(stall.until);
+            // 只写几点几分。
+            let at = at.rsplit(' ').next().unwrap_or_default().to_owned();
+            (at, stall.error.clone())
+        });
         Some(Status {
+            retry,
             spent: goal.spent(now),
             waiting: goal.waiting && !self.0.around.running().is_empty(),
             missing: goal.missing,
@@ -241,7 +252,8 @@ impl Goal {
     pub fn outcome(&self) -> Option<Outcome> {
         let state = self.0.state();
         if let Some(goal) = &state.goal {
-            let known = goal.paused.iter().chain(&goal.missing);
+            let failed = goal.stall.as_ref().map(|stall| &stall.error);
+            let known = failed.into_iter().chain(&goal.paused).chain(&goal.missing);
             let known: Vec<&str> = known.map(String::as_str).collect();
             return Some(Outcome::Unmet(known.join("; ")));
         }
@@ -358,12 +370,14 @@ impl Shared {
         }
     }
 
-    /// 状态变了，看看闹钟还要不要。在等后台时上好，不等了就取消。
+    /// 状态变了，看看闹钟还要不要。在等后台，或者请求一直失败停着时上好，不等了就取消。
     fn wind(self: &Arc<Self>) {
         let state = self.state();
-        let waiting = state.goal.as_ref().filter(|goal| goal.waiting);
-        let delay = waiting.and_then(|goal| CHECK_INS.get(goal.check_ins));
-        let delay = delay.copied();
+        let delay = state.goal.as_ref().and_then(|goal| match &goal.stall {
+            Some(stall) => Some(stall.pause),
+            None if goal.waiting => CHECK_INS.get(goal.check_ins).copied(),
+            None => None,
+        });
         drop(state);
 
         let wound = self.alarm.lock().expect("goal poisoned").is_some();
@@ -374,6 +388,7 @@ impl Shared {
                     tokio::time::sleep(delay).await;
                     if let Some(shared) = shared.upgrade() {
                         shared.check_in(delay);
+                        shared.resume();
                     }
                 };
                 let handle = Handle::try_current();
@@ -407,17 +422,39 @@ impl Shared {
             queue.post(note.message(wording::check_in(&goal.condition, waited, &running)));
         }
     }
+
+    /// 停了一阵，再起一轮。
+    fn resume(&self) {
+        let now = self.now();
+        let state = self.state();
+        if let Some(goal) = &state.goal
+            && let Some(stall) = &goal.stall
+            && let Some(queue) = self.queue.get()
+        {
+            let spent = goal.spent(now);
+            let mut note = Note::new(Event::Resumed, &goal.id, &goal.condition, spent);
+            note.reason = wording::lasting(stall.pause);
+            queue.post(note.message(wording::resumed(&goal.condition, stall)));
+        }
+    }
 }
 
 /// 结论怎么算数：发生了什么、理由，以及停下来等用户时还差什么。
 fn settled(
-    verdict: Result<Verdict, String>,
+    verdict: Result<Verdict, Unanswered>,
     goal: &Active,
     running: &[Running],
 ) -> (Event, String, String) {
     let Verdict { event, reason } = match verdict {
         Ok(verdict) => verdict,
-        Err(error) => return (Event::Paused, error, String::new()),
+        Err(Unanswered { message, costly }) => {
+            let event = if costly {
+                Event::Paused
+            } else {
+                Event::Unchecked
+            };
+            return (event, message, String::new());
+        }
     };
     let event = match event {
         // 后台什么都没有，等也等不来。

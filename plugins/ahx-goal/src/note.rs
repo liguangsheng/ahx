@@ -28,6 +28,10 @@ pub(crate) enum Event {
     Impossible,
     /// 停下来等用户，目标还在。
     Paused,
+    /// 请求一直失败，没有评估成，过一阵自己再试。
+    Unchecked,
+    /// 停了一阵，自己再试。
+    Resumed,
     /// 等后台等得太久，让模型去看一眼。
     CheckIn,
     /// 压缩之后再说一遍目标。

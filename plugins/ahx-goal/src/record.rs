@@ -27,6 +27,7 @@ pub fn record(call: &Call<'_>) -> Option<Record> {
         Event::Checking => "checking".into(),
         Event::Auditing => "double-checking in a subagent".into(),
         Event::CheckIn => format!("for {}, taking a look", note.reason),
+        Event::Resumed => format!("after {}", note.reason),
         Event::Cleared => note.condition.clone(),
         _ => note.reason.clone(),
     };
@@ -104,6 +105,8 @@ fn look(event: Event) -> Option<(&'static str, Role, &'static str)> {
         Event::Limit => ("●", Role::Warning, "Goal stopped"),
         Event::Impossible => ("×", Role::Error, "Goal can’t be met"),
         Event::Paused => ("◎", Role::Warning, "Goal paused"),
+        Event::Unchecked => ("○", Role::Muted, "Check failed"),
+        Event::Resumed => ("○", Role::Muted, "Trying again"),
         Event::Cleared => ("◎", Role::Muted, "Goal removed"),
     })
 }

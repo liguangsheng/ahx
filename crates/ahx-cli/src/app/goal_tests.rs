@@ -5,10 +5,12 @@ use super::{
     *,
 };
 use crate::{
-    test_support::{Screen, chord, ctrl, last_notice, outline, press, submit, type_text},
+    test_support::{
+        Screen, assistant, chord, ctrl, last_notice, outline, press, submit, type_text,
+    },
     theme::Token,
 };
-use ahx_host::{CustomMessage, asked};
+use ahx_host::{CustomMessage, StopReason, asked};
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::Modifier;
 use serde_json::{Value, json};
@@ -239,6 +241,37 @@ async fn a_goal_set_while_busy_waits_in_the_queue() {
     press(&mut app, KeyCode::Esc).await;
     assert_eq!(app.main.editor.text(), "/goal tests pass");
     assert!(app.goal.as_ref().unwrap().status().is_none());
+}
+
+/// 断线时写几点自己再试，不算停下来等用户。
+#[tokio::test]
+async fn an_outage_is_not_a_pause() {
+    let (mut app, _root) = app(false).await;
+    record(&mut app, set("tests pass")).await;
+    let mut failed = assistant(Vec::new(), StopReason::Error);
+    failed.usage = Usage::default();
+    failed.error_message = Some("HTTP 502: bad gateway".into());
+    record(&mut app, Message::Assistant(failed)).await;
+    app.poll_goal();
+    assert!(app.goal_line.as_ref().unwrap().paused);
+    let mut agent = app.agent.lock().await;
+    agent.record_turn_status("Failed".into(), String::new(), 0, 0, 1);
+    drop(agent);
+    app.poll_goal();
+    assert!(!app.goal_line.as_ref().unwrap().paused);
+
+    app.theme = Theme::markers();
+    let screen = Screen::of(&mut app, 80, 20);
+    assert!(screen.contains(" ◎ tests pass · trying again at "));
+    let dim = app.theme.color(Token::Dim);
+    assert_eq!(screen.cell("trying again").fg, dim);
+    submit(&mut app, "/goal").await;
+    let screen = Screen::of(&mut app, 80, 20);
+    assert!(
+        screen.contains(": HTTP 502: bad gateway"),
+        "{}",
+        screen.text()
+    );
 }
 
 /// 在等后台时照样算在跑；刚按过 Esc，结果来了也先留着，就算停下了。

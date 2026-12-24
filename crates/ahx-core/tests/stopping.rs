@@ -257,7 +257,7 @@ impl Plugin for Judge {
                         reply.text(),
                         reply.model.as_deref().unwrap_or("nobody")
                     ),
-                    Err(error) => format!("failed: {error}"),
+                    Err(error) => format!("failed: {}", error.message),
                 };
                 Stopping::Allow(Some(note(answered)))
             }

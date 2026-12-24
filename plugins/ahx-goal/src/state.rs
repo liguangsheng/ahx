@@ -1,8 +1,23 @@
 //! 目标现在怎么样。跟着会话里的条目走：平时新写一条就接着算，续接和换分支时从头重算。
 
-use crate::note::{Event, Note, Spent};
-use ahx_core::{Entry, EntryPayload, Message, ReplyUsage};
+use crate::{
+    note::{Event, Note, Spent},
+    wording::cut,
+};
+use ahx_core::{AssistantMessage, Entry, EntryPayload, Message, ReplyUsage, StopReason, Usage};
 use std::time::Duration;
+
+/// 请求一直失败时停多久再试：第一次、第二次……之后都照最后一个。
+/// 真实的断线短的几分钟，长的四个多小时。
+const PAUSES: [Duration; 5] = [
+    Duration::from_secs(60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(15 * 60),
+    Duration::from_secs(30 * 60),
+    Duration::from_secs(60 * 60),
+];
+
+const MAX_ERROR: usize = 300;
 
 /// 一个时刻。等用户回答提问的时间不算在用时里，所以连同累计等过多久一起记。
 #[derive(Clone, Copy, Debug, Default)]
@@ -51,6 +66,36 @@ impl Clock {
     }
 }
 
+/// 连着失败的几次请求；成功一次就重新数。
+#[derive(Clone, Debug, Default)]
+struct Failing {
+    count: usize,
+    billed: usize,
+    error: String,
+}
+
+impl Failing {
+    fn add(&mut self, reply: &AssistantMessage) {
+        self.count += 1;
+        self.billed += usize::from(reply.usage != Usage::default());
+        self.error = reply.error_message.clone().unwrap_or_default();
+    }
+
+    /// 值得过一阵再试。多半都计了费的不算，例如每次都拒绝回答：再试只会接着花钱。
+    fn may_pass(&self) -> bool {
+        self.count > 0 && self.billed * 2 <= self.count
+    }
+}
+
+/// 请求一直失败，停下来了，过一阵自己再试。
+#[derive(Clone, Debug)]
+pub(crate) struct Stall {
+    pub(crate) error: String,
+    pub(crate) pause: Duration,
+    /// 到什么时候（Unix 毫秒）。
+    pub(crate) until: u64,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Active {
     pub(crate) id: String,
@@ -65,6 +110,11 @@ pub(crate) struct Active {
     pub(crate) waiting: bool,
     /// 用户上次说话之后，提醒过几次去看后台。
     pub(crate) check_ins: usize,
+    pub(crate) stall: Option<Stall>,
+    /// 用户上次说话、上次评估成了之后，这样自己再试过几次。后台的结果另起的一轮不算，
+    /// 不然断线时接连来几个，间隔一下就拉到最长。
+    resumes: usize,
+    failing: Failing,
     /// 最近一次压缩之后，上下文里有没有再写过目标是什么。
     pub(crate) told: bool,
     /// 连着几次说没达成，之间没有用过工具。
@@ -85,6 +135,9 @@ impl Active {
             paused: None,
             waiting: false,
             check_ins: 0,
+            stall: None,
+            resumes: 0,
+            failing: Failing::default(),
             told: true,
             idle_checks: 0,
             worked: false,
@@ -109,7 +162,18 @@ impl Active {
     /// 开始请求模型了。
     fn work(&mut self, now: Moment) {
         self.waiting = false;
+        self.stall = None;
         self.clock.start(now);
+    }
+
+    fn stop_for_a_while(&mut self, error: String, now: Moment) {
+        let pause = PAUSES[self.resumes.min(PAUSES.len() - 1)];
+        self.stall = Some(Stall {
+            // 有的网关回一整页 HTML。
+            error: cut(&error, MAX_ERROR),
+            pause,
+            until: now.unix_ms + pause.as_millis() as u64,
+        });
     }
 
     fn spend(&mut self, reply: &ReplyUsage, price: Option<f64>) {
@@ -117,8 +181,12 @@ impl Active {
     }
 
     /// 会话里又记了一条目标的事。
-    fn note(&mut self, note: Note) {
+    fn note(&mut self, note: Note, now: Moment) {
         self.waiting = note.event == Event::Waiting;
+        // 评估问成了。
+        if matches!(note.event, Event::NotYet | Event::Waiting | Event::Paused) {
+            self.resumes = 0;
+        }
         match note.event {
             Event::NotYet => {
                 self.idle_checks = self.idle_checks();
@@ -134,6 +202,8 @@ impl Active {
                     self.missing = Some(note.missing);
                 }
             }
+            Event::Unchecked => self.stop_for_a_while(note.reason, now),
+            Event::Resumed => self.resumes += 1,
             Event::CheckIn => self.check_ins += 1,
             _ => {}
         }
@@ -174,14 +244,20 @@ impl State {
                     goal.paused = None;
                     goal.idle_checks = 0;
                     goal.check_ins = 0;
+                    goal.resumes = 0;
+                    goal.failing = Failing::default();
                     // 之前来的通知没有起过一轮。
                     goal.clock.arrived = None;
                     goal.work(now);
                 }
                 Message::Assistant(reply) => {
-                    let reply = ReplyUsage::from(reply);
-                    goal.spend(&reply, price(&reply));
+                    let used = ReplyUsage::from(reply);
+                    goal.spend(&used, price(&used));
                     goal.work(now);
+                    match reply.stop_reason {
+                        StopReason::Error => goal.failing.add(reply),
+                        _ => goal.failing = Failing::default(),
+                    }
                 }
                 Message::ToolResult(_) | Message::ToolResultWithImages { .. } => {
                     goal.worked = true;
@@ -204,6 +280,10 @@ impl State {
             // 等后台的时候，表接着走。
             EntryPayload::TurnStatus { .. } if !goal.waiting => {
                 goal.spent.time += goal.clock.stop(now);
+                if goal.failing.may_pass() {
+                    let error = goal.failing.error.clone();
+                    goal.stop_for_a_while(error, now);
+                }
             }
             _ => {}
         }
@@ -237,12 +317,12 @@ impl State {
                 self.ended = Some((note.event, note.reason));
             }
             Event::Cleared => self.goal = None,
-            _ => goal.note(note),
+            _ => goal.note(note, now),
         }
     }
 
-    /// 从历史里重算完了，`last` 是最后一条的时间。之后的时间等有一轮跑起来才接着算；
-    /// 历史里缺了普通的工具结果和用户的话，数不清的从头数。
+    /// 从历史里重算完了，`last` 是最后一条的时间。之后的时间等有一轮跑起来才接着算，
+    /// 停着的也不自己再试；历史里缺了普通的工具结果和用户的话，数不清的从头数。
     pub(crate) fn settle(&mut self, last: Moment) {
         self.live = true;
         self.ended = None;
@@ -250,6 +330,9 @@ impl State {
             goal.spent.time += goal.clock.stop(last);
             goal.idle_checks = 0;
             goal.check_ins = 0;
+            goal.stall = None;
+            goal.resumes = 0;
+            goal.failing = Failing::default();
         }
     }
 
