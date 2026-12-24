@@ -3,6 +3,7 @@
 use super::super::turn::change_counts;
 use super::*;
 use crate::text::{clip_path, truncate, wrap};
+use ratatui::style::Stylize;
 
 /// 放不下时结果至少留这么多列，再少就不写。
 const MIN_RESULT: usize = 8;
@@ -405,8 +406,12 @@ impl Painter<'_> {
     fn given_title(&self, record: &Record) -> Title {
         let parts = record.rows.first().map_or(&[][..], |row| &row.text);
         let mut parts = parts.iter().map(|part| self.part(part));
+        let name = parts.next().map(|name| match self.remark {
+            true => name.bold(),
+            false => name,
+        });
         Title {
-            name: parts.next().into_iter().collect(),
+            name: name.into_iter().collect(),
             target: Target::Text(parts.collect()),
             result: record.result.as_ref().map(|part| self.part(part)),
             ..Title::default()

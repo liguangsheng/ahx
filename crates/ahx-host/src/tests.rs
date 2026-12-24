@@ -1,10 +1,13 @@
 use crate::{
     Choice, SessionId, StartupOptions, ThinkingLevel, Toolset, TrustDecider, TrustDecision,
-    TrustPrompt, config, prepare, toolset,
+    TrustPrompt, config,
+    models::{Catalog, Tuning},
+    prepare,
 };
 use serde_json::{Value, json};
+use std::{path::Path, sync::Arc};
 
-fn config(workspace: &std::path::Path) -> config::Config {
+fn config(workspace: &Path) -> config::Config {
     config::Settings::default()
         .resolve(config::Overrides {
             workspace: Some(workspace.to_path_buf()),
@@ -13,9 +16,15 @@ fn config(workspace: &std::path::Path) -> config::Config {
         .unwrap()
 }
 
-/// 选好工具，派活的插件也登记了；没有角色文件，也没有可以另选的模型。
-fn chosen(workspace: &std::path::Path, choice: &Choice<'_>, interactive: bool) -> Toolset {
-    let mut toolset = toolset(&config(workspace), choice, interactive).unwrap();
+/// 目录里没有可以另选的模型。
+fn toolset(workspace: &Path, choice: &Choice<'_>, interactive: bool) -> anyhow::Result<Toolset> {
+    let catalog = Catalog::new(config::Settings::default(), Tuning::default());
+    crate::toolset(&config(workspace), &Arc::new(catalog), choice, interactive)
+}
+
+/// 选好工具，派活的插件也登记了；没有角色文件。
+fn chosen(workspace: &Path, choice: &Choice<'_>, interactive: bool) -> Toolset {
+    let mut toolset = toolset(workspace, choice, interactive).unwrap();
     let options = ahx_agent::Options {
         background: interactive,
         ..ahx_agent::Options::default()
@@ -203,11 +212,11 @@ fn unselected_tools_stay_registered_but_hidden() {
 
     // 读写文件和执行命令是基本功能，不算插件。
     let plugins: Vec<_> = chosen.manifests().iter().map(|item| &item.name).collect();
-    assert_eq!(plugins, ["todo", "ask", "background", "agent"]);
+    assert_eq!(plugins, ["todo", "ask", "background", "goal", "agent"]);
 
     let typo = vec!["nope".to_owned()];
     let error = toolset(
-        &config(dir.path()),
+        dir.path(),
         &Choice {
             tools: Some(&typo),
             ..Choice::default()

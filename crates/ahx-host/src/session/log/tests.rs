@@ -215,7 +215,7 @@ fn branches_match_the_ones_taken_from_the_whole_session() {
         for (index, leaf) in entries.iter().enumerate() {
             let context = format!("seed {seed}, entry {index} {}", leaf.id);
             let mut expected = Branch::of(&entries, Some(&leaf.id));
-            expected.earlier_results.retain(|entry| {
+            expected.earlier.retain(|entry| {
                 matches!(&entry.payload, EntryPayload::Message(
                     Message::ToolResult(result) | Message::ToolResultWithImages { result, .. }
                 ) if tools.contains(&result.tool_name))
@@ -229,8 +229,8 @@ fn branches_match_the_ones_taken_from_the_whole_session() {
                 let saved = directory.branch(Some(&leaf.id), &tools).unwrap();
                 assert_eq!(saved.entries.context, expected.context, "{context}");
                 assert_eq!(
-                    ids(&saved.entries.earlier_results),
-                    ids(&expected.earlier_results),
+                    ids(&saved.entries.earlier),
+                    ids(&expected.earlier),
                     "{context}"
                 );
                 assert_eq!(saved.entries.thinking_level, expected.thinking_level);

@@ -11,8 +11,8 @@ pub use spoken::Spoken;
 pub use ticket::{Step, Ticket};
 
 use ahx_core::{
-    Agent, AgentEvent, AgentQueue, CancellationToken, CustomMessage, Receipt, ThinkingLevel,
-    TurnResult, Usage, new_entry_id,
+    Agent, AgentEvent, AgentQueue, AssistantMessage, CancellationToken, CustomMessage, Receipt,
+    ThinkingLevel, TurnResult, Usage, new_entry_id,
 };
 use serde_json::Value;
 use std::{
@@ -186,12 +186,22 @@ pub enum Sent {
 /// 报告怎么写成给派活的一方的通知。
 pub type Notice = fn(&Report) -> CustomMessage;
 
-/// 子代理的一条回复用了多少。
+/// 不在主会话里的一条回复用了多少，例如子代理的。
 #[derive(Clone, Debug)]
 pub struct Reply {
     pub provider: Option<String>,
     pub model: Option<String>,
     pub usage: Usage,
+}
+
+impl From<&AssistantMessage> for Reply {
+    fn from(reply: &AssistantMessage) -> Self {
+        Self {
+            provider: reply.provider.clone(),
+            model: reply.model.clone(),
+            usage: reply.usage.clone(),
+        }
+    }
 }
 
 /// 正在跑和排队的子代理。克隆出来的几份是同一批。
@@ -323,6 +333,18 @@ impl Crew {
         members.iter().map(progress).collect()
     }
 
+    /// 派活的一方可以等的：派到了后台，结束时报告会送来。
+    pub fn awaited(&self) -> Vec<Progress> {
+        let members = self.members();
+        let awaited = members.iter().filter_map(|member| {
+            let state = member.state.borrow();
+            let progress = &state.progress;
+            let comes = state.expected && progress.background && !progress.stopping;
+            comes.then(|| progress.clone())
+        });
+        awaited.collect()
+    }
+
     /// 已经送出、派活的一方还没读到的报告。
     pub fn reported(&self) -> Vec<Arc<Report>> {
         let unread = self.unread();
@@ -440,8 +462,8 @@ impl Crew {
             Words::Parent(text) => (Some(text), Vec::new()),
             Words::User { text, message } => {
                 let told = Told {
+                    receipt: queue.steer_as(message, &text),
                     text,
-                    receipt: queue.steer_as(message),
                     opens: true,
                 };
                 (None, vec![told])
@@ -491,7 +513,7 @@ impl Crew {
             }
             Words::User { text, message } => member.told.push(Told {
                 text: text.clone(),
-                receipt: member.queue.steer_as(message.clone()),
+                receipt: member.queue.steer_as(message.clone(), text),
                 opens: false,
             }),
         }

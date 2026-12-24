@@ -70,6 +70,11 @@ impl Transcript {
                 }
                 self.add(item, Role::Plain);
             }
+            _ if item.remarks() => {
+                self.close_run();
+                self.turn();
+                self.add(item, Role::Plain);
+            }
             _ if item.stays() => {
                 self.close_run();
                 self.turn();

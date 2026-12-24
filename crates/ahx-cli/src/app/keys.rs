@@ -77,7 +77,7 @@ impl App {
             KeyCode::Tab if self.here().editor.is_empty() && self.visit_next() => {}
             KeyCode::Tab => self.tab(),
             KeyCode::Enter if alt && self.main.busy && self.visit.is_none() => {
-                self.queue_follow_up();
+                self.queue_follow_up().await;
             }
             KeyCode::Enter if alt => self.submit_input().await,
             _ => self.edit(key).await,

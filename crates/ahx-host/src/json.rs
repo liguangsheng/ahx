@@ -302,7 +302,9 @@ impl JsonEventEncoder {
             AgentEvent::SummarizationRetryFinished => {
                 vec![json!({"type":"summarization_retry_finished"})]
             }
-            AgentEvent::ContextUsageChanged { .. } | AgentEvent::TurnFinished { .. } => Vec::new(),
+            AgentEvent::ContextUsageChanged { .. }
+            | AgentEvent::Checking(_)
+            | AgentEvent::TurnFinished { .. } => Vec::new(),
         }
     }
 }

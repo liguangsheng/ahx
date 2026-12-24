@@ -1,6 +1,6 @@
 //! 一轮结束时在会话末尾记下怎么结束的、什么时候；主会话和子代理的写法相同。
 
-use ahx_core::{Agent, Entry, TurnEndReason, TurnResult};
+use ahx_core::{Agent, Entry, TurnEndReason, TurnResult, now_unix_ms};
 use std::time::Duration;
 
 /// 一轮的结局，记在会话里的写法。
@@ -40,13 +40,19 @@ pub(crate) fn record(
 
 /// 例如 `2026-12-23 11:52:49 +08:00`。
 pub fn local_timestamp() -> String {
-    let format = time::format_description::parse_borrowed::<3>(
+    local_time(
+        now_unix_ms(),
         "[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory]:[offset_minute]",
     )
-    .expect("valid timestamp format");
+}
+
+/// 一个时刻的本地时间。
+pub(crate) fn local_time(unix_ms: u64, format: &str) -> String {
+    let format = time::format_description::parse_borrowed::<3>(format);
+    let format = format.expect("valid timestamp format");
     let offset = time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC);
-    time::OffsetDateTime::now_utc()
-        .to_offset(offset)
+    let at = time::OffsetDateTime::UNIX_EPOCH + Duration::from_millis(unix_ms);
+    at.to_offset(offset)
         .format(&format)
         .unwrap_or_else(|_| "unknown time".to_owned())
 }

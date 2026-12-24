@@ -135,13 +135,13 @@ impl App {
                 .transcript
                 .push(Item::error(format!("无法续接会话：{error:#}")));
         }
-        self.start_next_initial_prompt();
+        self.start_next_initial_prompt().await;
     }
 
     pub(crate) async fn resume_session(&mut self, path: &Path) -> Result<()> {
         let store = self.session_store.as_ref().context("会话存储不可用")?;
         let loaded = store.open(path)?;
-        let saved = loaded.branch(&self.plugin_tools().await)?;
+        let saved = loaded.branch(&self.plugin_marks().await)?;
         let changed_model = self.restore_model(saved.model).await?;
         let stopped = self.enter_session(loaded, saved.entries).await;
         if let Some(name) = self.session_name_override.take() {
@@ -206,8 +206,8 @@ impl App {
         Ok(self.catalog.moved(&saved, index))
     }
 
-    pub(super) async fn plugin_tools(&self) -> Vec<String> {
-        self.agent.lock().await.tools().plugin_tools()
+    pub(super) async fn plugin_marks(&self) -> Vec<String> {
+        self.agent.lock().await.tools().plugin_marks()
     }
 
     pub(crate) async fn new_session(&mut self) -> Result<()> {

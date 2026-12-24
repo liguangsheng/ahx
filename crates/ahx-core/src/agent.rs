@@ -1,3 +1,7 @@
+mod stop;
+
+pub use stop::Stop;
+
 use crate::{
     AgentConfig, AgentEvent, AgentQueue, AssistantMessage, Branch, CompletionRequest, ContextUsage,
     Entry, EntryPayload, Message, Model, ModelError, SessionId, StopReason, StreamDelta,
@@ -28,6 +32,17 @@ fn normalize_session_name(name: String) -> String {
         }
     }
     normalized.trim().to_owned()
+}
+
+/// 模型停下来之后怎么办。
+enum Halt {
+    /// 有话要送，接着跑。
+    Deliver,
+    /// 插件不让停，接着跑，相当于重新开始数轮数。
+    Resume,
+    Finish,
+    /// 问插件的时候取消了。
+    Interrupted,
 }
 
 /// 上次请求模型之后发生的事，在下一个边界交给插件。
@@ -136,7 +151,7 @@ impl Agent {
     }
 
     /// 活动分支变了：让插件重建状态。
-    fn load_plugins(&mut self, earlier_results: &[Entry]) {
+    fn load_plugins(&mut self, earlier: &[Entry]) {
         // 分支停在压缩条目上，之后还没有请求过模型。
         let compacted = self
             .entries
@@ -153,7 +168,7 @@ impl Agent {
             compacted,
         };
         self.plugins.load_branch(crate::History {
-            earlier_results,
+            earlier,
             context: &self.entries,
         });
     }
@@ -255,7 +270,7 @@ impl Agent {
     pub fn open_branch(&mut self, branch: impl Into<Branch>) {
         let Branch {
             context,
-            earlier_results,
+            earlier,
             thinking_level,
         } = branch.into();
         if let Some(system) = context.iter().rev().find_map(|entry| match &entry.payload {
@@ -274,7 +289,7 @@ impl Agent {
         self.refresh_system_prompt();
         self.entries = context;
         self.count_context();
-        self.load_plugins(&earlier_results);
+        self.load_plugins(&earlier);
     }
 
     pub fn queue_handle(&self) -> AgentQueue {
@@ -646,6 +661,28 @@ impl Agent {
         &self.tools
     }
 
+    /// 现在的对话发给模型是什么样子。
+    fn context(&self) -> Vec<Message> {
+        crate::context::project_branch(
+            &self.entries,
+            Some(&self.model.adapter_identity()),
+            |id, source| self.model.normalize_tool_call_id(id, source),
+        )
+    }
+
+    /// 除了消息，每次请求都一样：前面的部分有一点不同，服务端的缓存就用不上了。
+    fn request<'a>(&'a self, messages: &'a [Message]) -> CompletionRequest<'a> {
+        CompletionRequest {
+            system_prompt: &self.system_prompt,
+            messages,
+            tools: self.tools.definitions(),
+            temperature: self.config.temperature,
+            thinking_level: self.thinking_level,
+            max_output_tokens: None,
+            session_id: Some(self.session_id.to_string()),
+        }
+    }
+
     /// 上下文里的消息（不含模型/档位切换条目），供界面与测试使用。
     pub fn history(&self) -> Vec<Message> {
         self.entries
@@ -671,9 +708,12 @@ impl Agent {
     }
 
     fn stamp_message_metadata(&self, message: &mut Message) {
-        let Message::Assistant(assistant) = message else {
-            return;
-        };
+        if let Message::Assistant(assistant) = message {
+            self.stamp_reply(assistant);
+        }
+    }
+
+    fn stamp_reply(&self, assistant: &mut AssistantMessage) {
         if assistant.api.is_none() {
             assistant.api = self.model.api().map(str::to_owned);
         }
@@ -701,6 +741,7 @@ impl Agent {
         if let Some(log) = &self.log {
             log.append(&entry);
         }
+        self.plugins.on_entry(&entry);
         entry
     }
 
@@ -738,6 +779,116 @@ impl Agent {
         )
         .await
         .is_ok()
+    }
+
+    /// 上下文快满时先压缩。
+    async fn compact_if_full(
+        &mut self,
+        cancellation: &CancellationToken,
+        emit: &mut (impl FnMut(AgentEvent) + Send),
+    ) {
+        let full = crate::compaction::should_compact(
+            self.context_usage.used_tokens,
+            self.model.context_window(),
+            self.config.compaction,
+        );
+        if full {
+            let reason = crate::CompactionReason::Threshold;
+            let _ = self
+                .compact_with_reason(reason, None, false, cancellation.clone(), emit)
+                .await;
+        }
+    }
+
+    /// 模型停下来了：有话要送，或者插件不让停时，接着跑。用户插的话放进 `input`。
+    async fn halt(
+        &mut self,
+        input: &mut Option<Message>,
+        usage: &mut Usage,
+        cancellation: &CancellationToken,
+        emit: &mut (impl FnMut(AgentEvent) + Send),
+    ) -> Halt {
+        while !cancellation.is_cancelled() {
+            if self.queue.has_notices() || !self.queue.snapshot().steering.is_empty() {
+                self.compact_if_full(cancellation, emit).await;
+                if cancellation.is_cancelled() {
+                    break;
+                }
+                *input = self.queue.pop_steering();
+                if input.is_some() || self.queue.has_notices() {
+                    return Halt::Deliver;
+                }
+            }
+            match self.consult_plugins(usage, cancellation, emit).await {
+                Some(true) => return Halt::Resume,
+                Some(false) => return Halt::Finish,
+                None if cancellation.is_cancelled() => return Halt::Interrupted,
+                // 又有话要送了。
+                None => {}
+            }
+        }
+        Halt::Finish
+    }
+
+    /// 问插件能不能停，把它们的话写进会话。返回是不是接着跑；取消了，或者有话要送、放下不问了时为 None。
+    async fn consult_plugins(
+        &mut self,
+        usage: &mut Usage,
+        cancellation: &CancellationToken,
+        emit: &mut (impl FnMut(AgentEvent) + Send),
+    ) -> Option<bool> {
+        let mut compacted = false;
+        loop {
+            let (events, mut heard) = mpsc::unbounded_channel();
+            let stop = Stop::new(self, cancellation, events);
+            let mut showing = false;
+            let mut pass = |event: AgentEvent| {
+                showing |= matches!(event, AgentEvent::Checking(_));
+                emit(event);
+            };
+            let answer = {
+                let asking = self.plugins.before_stop(&stop);
+                tokio::pin!(asking);
+                loop {
+                    tokio::select! {
+                        biased;
+                        () = cancellation.cancelled() => break None,
+                        () = self.queue.due() => break None,
+                        Some(event) = heard.recv() => pass(event),
+                        answer = &mut asking => break Some(answer),
+                    }
+                }
+            };
+            while let Ok(event) = heard.try_recv() {
+                pass(event);
+            }
+            let asked = stop.asked();
+            if showing {
+                emit(AgentEvent::Checking(None));
+            }
+            *usage += &asked.usage;
+
+            let (messages, goes_on) = answer?;
+            if asked.overflowed && !compacted {
+                // 上下文太长没有问成，压缩后再问一次。
+                let reason = crate::CompactionReason::Overflow;
+                let result = self
+                    .compact_with_reason(reason, None, true, cancellation.clone(), &mut *emit)
+                    .await;
+                compacted = true;
+                if result.is_ok() {
+                    continue;
+                }
+            }
+            if goes_on {
+                // 先压缩再写进它的话，免得刚写就被压掉。
+                self.compact_if_full(cancellation, emit).await;
+            }
+            for message in messages {
+                self.append_message(Message::Custom(message), emit);
+            }
+            return Some(goes_on);
+        }
     }
 
     /// 为排队的内容起一轮：先是用户的话，没有时为后台的事的结果，都没有时返回 None。
@@ -888,20 +1039,8 @@ impl Agent {
                 let message = loop {
                     emit(AgentEvent::AssistantStarted);
                     emit(AgentEvent::ModelThinking { round: round + 1 });
-                    let context = crate::context::project_branch(
-                        &self.entries,
-                        Some(&self.model.adapter_identity()),
-                        |id, source| self.model.normalize_tool_call_id(id, source),
-                    );
-                    let request = CompletionRequest {
-                        system_prompt: &self.system_prompt,
-                        messages: &context,
-                        tools: self.tools.definitions(),
-                        temperature: self.config.temperature,
-                        thinking_level: self.thinking_level,
-                        max_output_tokens: None,
-                        session_id: Some(self.session_id.to_string()),
-                    };
+                    let context = self.context();
+                    let request = self.request(&context);
                     let mut streamed_text = String::new();
                     let mut streamed_content = Vec::new();
                     let mut on_delta = |delta: StreamDelta| match delta {
@@ -1034,11 +1173,7 @@ impl Agent {
                 };
 
                 self.since_request.output_tokens = message.usage.output;
-                usage.input += message.usage.input;
-                usage.output += message.usage.output;
-                usage.cache_read += message.usage.cache_read;
-                usage.cache_write += message.usage.cache_write;
-                usage.total_tokens += message.usage.total_tokens;
+                usage += &message.usage;
                 rounds += 1;
                 let text = message.text();
                 let stop_reason = message.stop_reason;
@@ -1073,35 +1208,32 @@ impl Agent {
                         }
                         return failed_turn;
                     }
-                    return finish_run(text, usage, rounds, TurnEndReason::Length, &mut emit);
+                    let goes_on = self.consult_plugins(&mut usage, &cancellation, &mut emit);
+                    let reason = match goes_on.await {
+                        Some(true) => {
+                            round = 0;
+                            continue;
+                        }
+                        None if cancellation.is_cancelled() => TurnEndReason::Interrupted,
+                        _ => TurnEndReason::Length,
+                    };
+                    return finish_run(text, usage, rounds, reason, &mut emit);
                 }
 
                 // 压缩后已有成功回复，说明任务在推进；之后再溢出可以重新压缩，同 Pi。
                 overflow_recovery_attempted = false;
                 if calls.is_empty() {
-                    if !cancellation.is_cancelled()
-                        && (self.queue.has_notices() || !self.queue.snapshot().steering.is_empty())
-                    {
-                        if crate::compaction::should_compact(
-                            self.context_usage.used_tokens,
-                            self.model.context_window(),
-                            self.config.compaction,
-                        ) {
-                            let _ = self
-                                .compact_with_reason(
-                                    crate::CompactionReason::Threshold,
-                                    None,
-                                    false,
-                                    cancellation.clone(),
-                                    &mut emit,
-                                )
-                                .await;
+                    let halt = self.halt(&mut pending_input, &mut usage, &cancellation, &mut emit);
+                    match halt.await {
+                        Halt::Deliver => continue,
+                        Halt::Resume => {
+                            round = 0;
+                            continue;
                         }
-                        if !cancellation.is_cancelled() {
-                            pending_input = self.queue.pop_steering();
-                            if pending_input.is_some() || self.queue.has_notices() {
-                                continue;
-                            }
+                        Halt::Finish => {}
+                        Halt::Interrupted => {
+                            let reason = TurnEndReason::Interrupted;
+                            return finish_run(text, usage, rounds, reason, &mut emit);
                         }
                     }
                     let should_compact = (overflow
@@ -1180,21 +1312,7 @@ impl Agent {
                         &mut emit,
                     );
                 }
-                if crate::compaction::should_compact(
-                    self.context_usage.used_tokens,
-                    self.model.context_window(),
-                    self.config.compaction,
-                ) {
-                    let _ = self
-                        .compact_with_reason(
-                            crate::CompactionReason::Threshold,
-                            None,
-                            false,
-                            cancellation.clone(),
-                            &mut emit,
-                        )
-                        .await;
-                }
+                self.compact_if_full(&cancellation, &mut emit).await;
                 round += 1;
             }
         }

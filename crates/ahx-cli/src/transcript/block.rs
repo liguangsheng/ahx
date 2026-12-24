@@ -246,6 +246,14 @@ impl Gutter {
         }
     }
 
+    /// 第一行画记号，下面各行画竖线。
+    pub(super) fn marked_rail(symbol: &'static str, mark: Style, rail: Style) -> Self {
+        Self {
+            first: Span::styled(symbol, mark),
+            rest: Span::styled("│", rail),
+        }
+    }
+
     /// 每行都画竖线。
     pub(super) fn rail(style: Style) -> Self {
         let line = Span::styled("│", style);

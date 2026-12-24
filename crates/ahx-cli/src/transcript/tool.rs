@@ -24,7 +24,7 @@ use crate::{
     theme::{Theme, Token},
 };
 use ahx_host::{
-    tool_view,
+    CustomMessage, tool_view,
     view::{Call, Output, Part, Record, Role, Stage},
 };
 use ratatui::{
@@ -141,6 +141,11 @@ impl ToolCall {
         self.status == ToolStatus::Running && self.stage() != Some(Stage::Waiting)
     }
 
+    /// 旁人对前面这些事说的话。
+    pub(super) fn remarks(&self) -> bool {
+        matches!(self.stage(), Some(Stage::Remark { .. }))
+    }
+
     /// 一直显示，不并进一行：改了文件，或者在向用户提问。
     pub(super) fn stays(&self) -> bool {
         let step = |stage| matches!(stage, Stage::Step | Stage::Command);
@@ -227,13 +232,12 @@ impl ToolCall {
 
     /// 写成一行字，例如 `Read src/main.rs`、`$ cargo test`。
     pub(crate) fn brief(&self, env: &Env<'_>) -> String {
-        Painter { call: self, env }.title(None).brief()
+        Painter::new(self, env, None).title(None).brief()
     }
 
     pub(super) fn draw(&self, env: &Env<'_>, place: Place) -> Drawn {
         let theme = env.theme;
         let mut block = Block::new(theme, env.width);
-        let painter = Painter { call: self, env };
         let record = match tool_view(&self.name) {
             Some(view) => match view(&self.call(env.open())) {
                 Some(record) => Some(record),
@@ -241,6 +245,7 @@ impl ToolCall {
             },
             None => None,
         };
+        let painter = Painter::new(self, env, record.as_ref());
 
         // 等用户花的时间不算工具的。
         let own = |record: &Record| !matches!(record.stage, Stage::Waiting | Stage::Answered);
@@ -272,10 +277,13 @@ impl ToolCall {
         // 晚到的结果本身不会失败，做没做成看插件怎么写。
         let result = record.as_ref().and_then(|record| record.result.as_ref());
         let failed = painter.failed() || result.is_some_and(|result| result.role == Role::Error);
-        let gutter = match failed {
+        let gutter = match (failed, record.as_ref().map(|record| record.stage)) {
+            (_, Some(Stage::Remark { mark, role })) => {
+                Gutter::marked_rail(mark, theme.role(role), theme.rule())
+            }
             _ if !place.railed => Gutter::blank(),
-            true => Gutter::rail(theme.fg(Token::Error)),
-            false => Gutter::rail(theme.rule()),
+            (true, _) => Gutter::rail(theme.fg(Token::Error)),
+            (false, _) => Gutter::rail(theme.rule()),
         };
         Drawn {
             more,
@@ -322,6 +330,26 @@ impl ToolCall {
     }
 }
 
+/// 旁注写成一行字，例如 `Not yet  还差什么`；不是旁注时为 None。
+pub(crate) fn remark(message: &CustomMessage) -> Option<String> {
+    let call = Call {
+        arguments: &Value::Null,
+        output: Some(Output {
+            text: &message.content,
+            details: message.details.as_ref()?,
+        }),
+        failed: false,
+        expanded: false,
+    };
+    let record = tool_view(&message.custom_type)?(&call)?;
+    if !matches!(record.stage, Stage::Remark { .. }) {
+        return None;
+    }
+    let name = record.rows.first()?.text.first()?;
+    let result = record.result.map(|result| result.text);
+    Some(format!("{}  {}", name.text, result.unwrap_or_default()))
+}
+
 /// 文件内容的各行，末尾的空行不算。
 fn lines_of(content: &str) -> impl Iterator<Item = &str> {
     content.trim_end_matches('\n').lines()
@@ -338,6 +366,16 @@ fn first_line(command: &str) -> String {
 struct Painter<'a> {
     call: &'a ToolCall,
     env: &'a Env<'a>,
+    /// 是旁注：颜色照插件给的，不随折叠变暗。
+    remark: bool,
+}
+
+impl<'a> Painter<'a> {
+    fn new(call: &'a ToolCall, env: &'a Env<'a>, record: Option<&Record>) -> Self {
+        let stage = record.map(|record| record.stage);
+        let remark = matches!(stage, Some(Stage::Remark { .. }));
+        Self { call, env, remark }
+    }
 }
 
 impl Painter<'_> {
@@ -371,11 +409,12 @@ impl Painter<'_> {
     fn role(&self, role: Role) -> Style {
         let theme = self.env.theme;
         match role {
+            _ if self.remark => theme.role(role),
             Role::Title => theme.bold(self.tone()),
             Role::Plain | Role::Accent => theme.fg(self.tone()),
             Role::Output => theme.fg(Token::ToolOutput),
             Role::Muted | Role::Dim => theme.fg(Token::Dim),
-            Role::Success | Role::Error => theme.role(role),
+            Role::Success | Role::Warning | Role::Error => theme.role(role),
         }
     }
 }

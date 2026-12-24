@@ -8,6 +8,9 @@ mod complete_tests;
 mod conversation;
 mod dialog;
 mod events;
+mod goal;
+#[cfg(test)]
+mod goal_tests;
 #[cfg(test)]
 mod job_tests;
 mod keys;
@@ -40,6 +43,7 @@ pub(crate) use ask::AskDialog;
 pub(crate) use complete::Completion;
 pub(crate) use conversation::Conversation;
 pub(crate) use dialog::{Dialog, ModelPicker, PAGE, ThinkingPicker, window};
+pub(crate) use goal::GoalLine;
 pub(crate) use mouse::Spot;
 pub(crate) use sessions::SessionPicker;
 pub(crate) use subagents::{Member, MemberKind, MemberState};
@@ -61,6 +65,7 @@ use ahx_host::{
     Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage,
     ImageContent, LastModel, Message, ModelCatalog, Questions, QueueSnapshot, SessionLog,
     SessionStore, Shell, Subagents, ThinkingLevel, TurnEndReason, Usage,
+    goals::{self, Goal},
     jobs::Jobs,
     view::{LiveView, PluginView},
 };
@@ -215,6 +220,10 @@ pub(crate) struct App {
     pub(crate) jobs: Jobs,
     /// 子代理和命令的名单。
     pub(crate) roster: Vec<Member>,
+    /// `/goal` 设下的目标。
+    pub(crate) goal: Option<Goal>,
+    /// 名单上面写着目标的那一行。
+    pub(crate) goal_line: Option<GoalLine>,
     /// 用户刚中断过，后台送来的结果先留着，等他说话时一起送达。
     quiet: bool,
 
@@ -258,6 +267,8 @@ impl App {
             subagents: None,
             jobs: Jobs::default(),
             roster: Vec::new(),
+            goal: None,
+            goal_line: None,
             quiet: false,
             live_views: Vec::new(),
             plugin_views: Vec::new(),
@@ -328,7 +339,7 @@ impl App {
         self.external_editor = command;
     }
 
-    pub(crate) fn start_next_initial_prompt(&mut self) -> bool {
+    pub(crate) async fn start_next_initial_prompt(&mut self) -> bool {
         let choosing = matches!(self.main.dialog, Some(Dialog::Sessions(_)));
         if self.main.busy || self.turn_task.is_some() || choosing {
             return false;
@@ -339,7 +350,10 @@ impl App {
         let Some(prompt) = self.pending_prompts.pop_front() else {
             return false;
         };
-        self.start_turn(prompt.content, prompt.images);
+        match goals::Command::read(&prompt.content) {
+            Some(command) => self.goal_command(command).await,
+            None => self.start_turn(prompt.content, prompt.images),
+        }
         true
     }
 
@@ -546,6 +560,8 @@ impl App {
         if let Some(task) = self.turn_task.take() {
             let _ = task.await;
         }
+        // 不急着送的先记下来，例如刚去掉了目标：不记的话，续接时它又回来了。
+        self.agent.lock().await.settle_notices(|_| {});
         let subagents = async {
             if let Some(subagents) = &self.subagents {
                 subagents.shutdown().await;

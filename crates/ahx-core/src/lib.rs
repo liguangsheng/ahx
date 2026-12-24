@@ -7,7 +7,7 @@ mod queue;
 mod retry;
 mod types;
 
-pub use agent::{Agent, EntryLog};
+pub use agent::{Agent, EntryLog, Stop};
 pub use async_trait::async_trait;
 pub use compaction::{
     CompactionEntry, CompactionPreparation, CompactionReason, CompactionResult, CompactionSettings,
@@ -21,8 +21,8 @@ pub use context::{
 };
 pub use model::{AdapterIdentity, DeltaSink, Model, ModelError, RetryInfo, TextSink};
 pub use plugin::{
-    Boundary, History, Plugin, PluginManifest, Plugins, RegistryError, Tool, ToolError, ToolOutput,
-    ToolPrompt, ToolRegistry,
+    Boundary, History, Plugin, PluginManifest, Plugins, RegistryError, Stopping, Tool, ToolError,
+    ToolOutput, ToolPrompt, ToolRegistry,
 };
 pub use queue::{AgentQueue, QueueSnapshot, Receipt};
 pub use tokio_util::sync::CancellationToken;

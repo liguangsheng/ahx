@@ -3,16 +3,18 @@
 use super::*;
 
 impl App {
-    /// Alt-Enter：等这一轮结束再发。
-    pub(super) fn queue_follow_up(&mut self) {
+    /// Alt-Enter：等这一轮结束再发。命令不排队，和按 Enter 一样。
+    pub(super) async fn queue_follow_up(&mut self) {
         let prompt = self.main.editor.take();
         if prompt.is_empty() {
             return;
         }
         self.main.editor.remember(&prompt);
         self.completion = None;
-        self.main.queued_messages = self.agent_queue.follow_up(prompt);
         self.main.transcript.follow();
+        if !self.run_command(&prompt).await {
+            self.main.queued_messages = self.agent_queue.follow_up(prompt);
+        }
     }
 
     /// 把排队的消息放回输入框，返回条数。

@@ -17,7 +17,10 @@ use ahx_core::{
     Plugin, PluginManifest, SessionId, ThinkingLevel, Tool, ToolRegistry, TurnResult,
     context_usage,
 };
-use ahx_crew::{Crew, Ending, Hired, Order, Progress, Recruiter, Report, Sent, Stopper, Tools};
+use ahx_crew::{
+    Crew, Ending, Hired, Order, Progress, Recruiter, Reply, Report, Sent, Stopper, Tools,
+};
+use ahx_goal::Goal;
 use ahx_tools::{FileTools, Shell};
 use anyhow::Context;
 use serde_json::json;
@@ -114,13 +117,7 @@ impl Subagents {
     /// 上次取走之后，它们的回复各用了多少。
     pub fn take_replies(&self) -> Vec<ReplyUsage> {
         let replies = self.crew.take_replies().into_iter();
-        replies
-            .map(|reply| ReplyUsage {
-                provider: reply.provider,
-                model: reply.model,
-                usage: reply.usage,
-            })
-            .collect()
+        replies.map(ReplyUsage::from).collect()
     }
 }
 
@@ -135,6 +132,8 @@ pub(crate) struct Kit {
     pub(crate) shell: Shell,
     /// 主会话开着的工具里，子代理也能用的。
     pub(crate) tools: Vec<String>,
+    /// 主会话的目标：子代理花的也算在里面。
+    pub(crate) goal: Goal,
 }
 
 struct Office {
@@ -393,6 +392,12 @@ impl Recruiter for Office {
     }
 
     fn heard(&self, id: &str, event: &AgentEvent) {
+        if let AgentEvent::MessageAdded {
+            message: Message::Assistant(reply),
+        } = event
+        {
+            self.kit.goal.spend(&Reply::from(reply));
+        }
         if let Some(live) = self.lives().get_mut(id) {
             live.heard(event);
         }

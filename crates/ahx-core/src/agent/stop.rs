@@ -1,0 +1,114 @@
+//! 一轮要结束时问插件还能不能停。插件可以借现在的对话另问模型，问和答都不进历史。
+
+use super::{Agent, reply_failure};
+use crate::{
+    AgentEvent, AssistantMessage, CancellationToken, CustomMessage, Entry, Message, StreamDelta,
+    Usage,
+    retry::{self, CallFailure, RetrySchedule},
+};
+use std::sync::Mutex;
+use tokio::sync::mpsc;
+
+/// 一轮要结束时，插件能看到的和能做的。
+pub struct Stop<'a> {
+    agent: &'a Agent,
+    cancellation: &'a CancellationToken,
+    events: mpsc::UnboundedSender<AgentEvent>,
+    asked: Mutex<Asked>,
+}
+
+/// 另问模型的情况。
+#[derive(Clone, Debug, Default)]
+pub(super) struct Asked {
+    pub(super) usage: Usage,
+    /// 上下文太长，没有问成。
+    pub(super) overflowed: bool,
+}
+
+impl<'a> Stop<'a> {
+    pub(super) fn new(
+        agent: &'a Agent,
+        cancellation: &'a CancellationToken,
+        events: mpsc::UnboundedSender<AgentEvent>,
+    ) -> Self {
+        Self {
+            agent,
+            cancellation,
+            events,
+            asked: Mutex::default(),
+        }
+    }
+
+    pub(super) fn asked(&self) -> Asked {
+        self.asked.lock().expect("stop poisoned").clone()
+    }
+
+    /// 还在上下文里的条目，从前往后。
+    pub fn entries(&self) -> &[Entry] {
+        self.agent.entries()
+    }
+
+    /// 让界面显示正在做什么；之后写进会话的那条会接替它。
+    pub fn show(&self, doing: CustomMessage) {
+        self.emit(AgentEvent::Checking(Some(doing)));
+    }
+
+    /// 接着现在的对话另问模型，`tail` 接在末尾。前面的部分和平常的请求完全一样，用得上已有的缓存。
+    /// 失败时照 `retry` 的设置重试；用量算在这一轮里。
+    pub async fn ask(&self, tail: &[Message]) -> Result<AssistantMessage, String> {
+        let agent = self.agent;
+        let mut messages = agent.context();
+        messages.extend_from_slice(tail);
+
+        let mut retries = RetrySchedule::new(&agent.config.retry);
+        loop {
+            let request = agent.request(&messages);
+            let mut on_delta = |_: StreamDelta| {};
+            let response = agent.model.complete_with_deltas(request, &mut on_delta);
+            let failure = match response.await {
+                Err(error) => CallFailure::from_error(&error),
+                Ok(mut reply) => match reply_failure(&reply, agent.model.context_window()) {
+                    Some(failure) => failure,
+                    None => {
+                        agent.stamp_reply(&mut reply);
+                        self.asked.lock().expect("stop poisoned").usage += &reply.usage;
+                        self.retried(&retries, None);
+                        return Ok(reply);
+                    }
+                },
+            };
+
+            let message = failure.message().to_owned();
+            let Some(delay_ms) = retries.next_delay_ms(&failure) else {
+                self.asked.lock().expect("stop poisoned").overflowed |= failure.is_overflow();
+                self.retried(&retries, Some(&message));
+                return Err(message);
+            };
+            self.emit(AgentEvent::RetryStarted {
+                attempt: retries.attempt(),
+                max_attempts: retries.max_attempts(),
+                delay_ms,
+                error_message: message.clone(),
+            });
+            if !retry::wait(delay_ms, self.cancellation).await {
+                return Err(message);
+            }
+        }
+    }
+
+    /// 重试过的话，说一声结果如何。
+    fn retried(&self, retries: &RetrySchedule, error: Option<&str>) {
+        if retries.attempt() > 0 {
+            self.emit(AgentEvent::RetryFinished {
+                success: error.is_none(),
+                attempt: retries.attempt(),
+                final_error: error.map(str::to_owned),
+            });
+        }
+    }
+
+    fn emit(&self, event: AgentEvent) {
+        // 收的一方不在了，说明已经放下，不用再告诉它。
+        let _ = self.events.send(event);
+    }
+}

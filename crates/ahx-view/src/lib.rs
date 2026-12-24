@@ -58,6 +58,13 @@ pub enum Stage {
     Waiting,
     /// 用户的答复。
     Answered,
+    /// 旁人对前面这些事说的话，例如目标达成了没有。和回答一样单独成段，一直显示，左边画自己的记号；
+    /// 名字和结果用插件给的颜色，不随折叠变暗。
+    Remark {
+        /// 占一列。
+        mark: &'static str,
+        role: Role,
+    },
 }
 
 /// 一次工具调用，执行中或者已经结束。
@@ -152,5 +159,6 @@ pub enum Role {
     /// 工具的输出。
     Output,
     Success,
+    Warning,
     Error,
 }

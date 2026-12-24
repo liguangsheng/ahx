@@ -186,6 +186,7 @@ impl Theme {
             Role::Dim => Token::Dim,
             Role::Output => Token::ToolOutput,
             Role::Success => Token::Success,
+            Role::Warning => Token::Warning,
             Role::Error => Token::Error,
         })
     }

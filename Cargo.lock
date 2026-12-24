@@ -126,6 +126,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahx-goal"
+version = "0.1.0"
+dependencies = [
+ "ahx-core",
+ "ahx-crew",
+ "ahx-view",
+ "async-trait",
+ "futures",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ahx-google"
 version = "0.1.0"
 dependencies = [
@@ -150,6 +164,7 @@ dependencies = [
  "ahx-background",
  "ahx-core",
  "ahx-crew",
+ "ahx-goal",
  "ahx-google",
  "ahx-openai",
  "ahx-question",

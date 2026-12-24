@@ -32,6 +32,8 @@ impl Receipt {
 pub struct AgentQueue {
     state: Arc<Mutex<QueueState>>,
     changes: tokio::sync::watch::Sender<QueueSnapshot>,
+    /// 有下一次请求要送的：用户插的话，或者值得起一轮的通知。
+    due: tokio::sync::watch::Sender<bool>,
 }
 
 impl Default for AgentQueue {
@@ -39,6 +41,7 @@ impl Default for AgentQueue {
         Self {
             state: Arc::new(Mutex::new(QueueState::default())),
             changes: tokio::sync::watch::channel(QueueSnapshot::default()).0,
+            due: tokio::sync::watch::channel(false).0,
         }
     }
 }
@@ -61,7 +64,11 @@ struct Posted<T> {
 enum Speech {
     User(String),
     /// 写明了来历的，例如用户直接对子代理说的。
-    Attributed(CustomMessage),
+    Attributed {
+        message: CustomMessage,
+        /// 用户的原话。
+        shown: String,
+    },
 }
 
 struct Notice {
@@ -76,6 +83,10 @@ impl QueueState {
             steering: self.steering.iter().map(|said| said.item.text()).collect(),
             follow_up: self.follow_up.iter().cloned().collect(),
         }
+    }
+
+    fn due(&self) -> bool {
+        !self.steering.is_empty() || self.notices.iter().any(|notice| notice.item.wakes)
     }
 
     fn take_notices(&mut self) -> Vec<CustomMessage> {
@@ -99,8 +110,7 @@ impl<T> Posted<T> {
 impl Speech {
     fn text(&self) -> String {
         match self {
-            Self::User(text) => text.clone(),
-            Self::Attributed(message) => message.content.clone(),
+            Self::User(text) | Self::Attributed { shown: text, .. } => text.clone(),
         }
     }
 }
@@ -109,7 +119,7 @@ impl From<Speech> for Message {
     fn from(speech: Speech) -> Self {
         match speech {
             Speech::User(content) => Self::User(UserMessage { content }),
-            Speech::Attributed(message) => Self::Custom(message),
+            Speech::Attributed { message, .. } => Self::Custom(message),
         }
     }
 }
@@ -120,16 +130,17 @@ impl AgentQueue {
         self.snapshot()
     }
 
-    /// 插一句写明了来历的话，和 [`steer`](Self::steer) 的排在一起。
-    pub fn steer_as(&self, message: CustomMessage) -> Receipt {
-        self.interject(Speech::Attributed(message))
+    /// 插一句写明了来历的话，和 [`steer`](Self::steer) 的排在一起；排队时和取回时都写成 `shown`。
+    pub fn steer_as(&self, message: CustomMessage, shown: impl Into<String>) -> Receipt {
+        let shown = shown.into();
+        self.interject(Speech::Attributed { message, shown })
     }
 
     fn interject(&self, speech: Speech) -> Receipt {
         let (posted, receipt) = Posted::new(speech);
         let mut state = self.state.lock().expect("agent queue poisoned");
         state.steering.push_back(posted);
-        self.changes.send_replace(state.snapshot());
+        self.publish(&state);
         receipt
     }
 
@@ -156,6 +167,7 @@ impl AgentQueue {
         let (posted, receipt) = Posted::new(Notice { message, wakes });
         let mut state = self.state.lock().expect("agent queue poisoned");
         state.notices.push_back(posted);
+        self.due.send_replace(state.due());
         receipt
     }
 
@@ -177,6 +189,7 @@ impl AgentQueue {
         let mut notices = state.notices.iter();
         if let Some(at) = notices.position(|notice| notice.holds(receipt)) {
             state.notices.remove(at);
+            self.due.send_replace(state.due());
             return true;
         }
         let mut steering = state.steering.iter();
@@ -184,13 +197,15 @@ impl AgentQueue {
             return false;
         };
         state.steering.remove(at);
-        self.changes.send_replace(state.snapshot());
+        self.publish(&state);
         true
     }
 
     pub(crate) fn take_notices(&self) -> Vec<CustomMessage> {
         let mut state = self.state.lock().expect("agent queue poisoned");
-        state.take_notices()
+        let notices = state.take_notices();
+        self.due.send_replace(state.due());
+        notices
     }
 
     /// 排着的都是 [`leave`](Self::leave) 留下的时全部取走，否则不动。
@@ -209,6 +224,18 @@ impl AgentQueue {
         let _ = changes.wait_for(|queued| !queued.steering.is_empty()).await;
     }
 
+    /// 等到有下一次请求要送的；已经有时马上返回。[`leave`](Self::leave) 留下的不算。
+    pub(crate) async fn due(&self) {
+        // 发送的一端在自己手里，不会先关掉。
+        let _ = self.due.subscribe().wait_for(|due| *due).await;
+    }
+
+    /// 告诉等着的一方。在锁里调用，先后次序才不会反。
+    fn publish(&self, state: &QueueState) {
+        self.changes.send_replace(state.snapshot());
+        self.due.send_replace(state.due());
+    }
+
     pub fn snapshot(&self) -> QueueSnapshot {
         self.state.lock().expect("agent queue poisoned").snapshot()
     }
@@ -219,7 +246,7 @@ impl AgentQueue {
         let pending = state.snapshot();
         state.steering.clear();
         state.follow_up.clear();
-        self.changes.send_replace(state.snapshot());
+        self.publish(&state);
         pending
     }
 
@@ -242,7 +269,7 @@ impl AgentQueue {
     pub(crate) fn pop_steering(&self) -> Option<Message> {
         let mut state = self.state.lock().expect("agent queue poisoned");
         let said = state.steering.pop_front()?;
-        self.changes.send_replace(state.snapshot());
+        self.publish(&state);
         Some(said.item.into())
     }
 
@@ -325,5 +352,45 @@ mod tests {
         waiting.await;
         // 已经在排队的也算。
         queue.steered().await;
+    }
+
+    #[tokio::test]
+    async fn due_means_something_for_the_next_request() {
+        let queue = AgentQueue::default();
+        let notice = || CustomMessage {
+            custom_type: "job".into(),
+            content: "done".into(),
+            display: true,
+            details: None,
+        };
+        // 等这一轮结束再发的话、不急的通知都不算。
+        queue.follow_up("later");
+        queue.leave(notice());
+        let mut waiting = std::pin::pin!(queue.due());
+        assert!(futures::poll!(&mut waiting).is_pending());
+        let posted = queue.post(notice());
+        waiting.await;
+
+        queue.retract(&posted);
+        let mut waiting = std::pin::pin!(queue.due());
+        assert!(futures::poll!(&mut waiting).is_pending());
+        queue.steer("now");
+        waiting.await;
+        queue.pop_steering();
+        assert!(futures::poll!(std::pin::pin!(queue.due())).is_pending());
+    }
+
+    #[test]
+    fn an_attributed_message_is_shown_the_way_the_user_wrote_it() {
+        let queue = AgentQueue::default();
+        let message = CustomMessage {
+            custom_type: "goal".into(),
+            content: "The user set a goal".into(),
+            display: true,
+            details: None,
+        };
+        queue.steer_as(message.clone(), "/goal tests pass");
+        assert_eq!(queue.snapshot().steering, ["/goal tests pass"]);
+        assert_eq!(queue.pop_steering(), Some(Message::Custom(message)));
     }
 }

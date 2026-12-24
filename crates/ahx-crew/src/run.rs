@@ -98,11 +98,7 @@ fn observe(crew: &Crew, state: &watch::Sender<State>, spoken: &mut Spoken, event
             message: Message::Assistant(reply),
         } => {
             spoken.add(&reply);
-            crew.count(Reply {
-                provider: reply.provider,
-                model: reply.model,
-                usage: reply.usage,
-            });
+            crew.count(Reply::from(&reply));
         }
         _ => {}
     }

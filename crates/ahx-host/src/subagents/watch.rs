@@ -156,7 +156,8 @@ fn replaces(event: &AgentEvent, known: &AgentEvent) -> bool {
             AgentEvent::ToolCallUpdated { call_id, .. },
             AgentEvent::ToolCallUpdated { call_id: known, .. },
         ) => call_id == known,
-        (AgentEvent::ContextUsageChanged { .. }, AgentEvent::ContextUsageChanged { .. }) => true,
+        (AgentEvent::ContextUsageChanged { .. }, AgentEvent::ContextUsageChanged { .. })
+        | (AgentEvent::Checking(_), AgentEvent::Checking(_)) => true,
         _ => false,
     }
 }

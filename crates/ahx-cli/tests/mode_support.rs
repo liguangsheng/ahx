@@ -31,6 +31,7 @@ pub enum Scenario {
     LongCommand,
     TodoPlan,
     Delegate,
+    Goal,
 }
 
 pub struct MockServer {
@@ -176,6 +177,34 @@ fn serve(
         Scenario::TodoPlan => vec![json!({
             "choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]
         })],
+        // 平常答第几次请求；评估时照条件里写的词答，复核说没有问题。
+        Scenario::Goal => {
+            let messages = request["messages"].as_array().unwrap();
+            let last = messages.last().unwrap()["content"].as_str().unwrap();
+            let told = |text: &str| {
+                messages
+                    .iter()
+                    .any(|m| m["content"].to_string().contains(text))
+            };
+            let system = messages[0]["content"].as_str().unwrap();
+            let answer = match last.split_once("Condition:\n") {
+                _ if system.contains("<role>") => "Fine.\nVERDICT: met".into(),
+                None => format!("turn {}", request_index + 1),
+                Some((_, "garbage")) => "Looks fine to me.".into(),
+                Some((_, "limit")) => {
+                    json!({"ok":true, "unfinished":true, "reason":"1 turn is up"}).to_string()
+                }
+                Some(_) => {
+                    let ok = told("What is missing: half of it");
+                    let reason = if ok { "all of it" } else { "half of it" };
+                    json!({"ok":ok, "reason":reason}).to_string()
+                }
+            };
+            vec![json!({
+                "choices":[{"index":0, "delta":{"content":answer}, "finish_reason":"stop"}],
+                "usage":{"prompt_tokens":3, "completion_tokens":1, "total_tokens":4}
+            })]
+        }
         // 带着角色的请求来自子代理。
         Scenario::Delegate => {
             let system = request["messages"][0]["content"].as_str().unwrap();

@@ -145,6 +145,11 @@ impl Item {
         }
     }
 
+    /// 旁人对前面这些事说的话，和回答一样单独成段。
+    pub(super) fn remarks(&self) -> bool {
+        matches!(self, Self::Tool(call) if call.remarks())
+    }
+
     /// 和步骤画在一起，但一直显示：改动、向用户提的问题、插件的消息。
     pub(super) fn stays(&self) -> bool {
         match self {

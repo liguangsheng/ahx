@@ -5,7 +5,7 @@ mod subagent;
 
 pub use directory::{ReplyUsage, SavedBranch, SavedModel};
 pub use ending::{CANCELLED, DONE, FAILED, STOPPED, local_timestamp, record_ending};
-pub(crate) use ending::{ROUND_LIMIT, TRUNCATED, record};
+pub(crate) use ending::{ROUND_LIMIT, TRUNCATED, local_time, record};
 pub use log::SessionLog;
 
 use ahx_core::{Entry, EntryPayload, Message};
@@ -86,9 +86,9 @@ impl LoadedSession {
         })
     }
 
-    /// 最后写入的条目所在的分支。`plugin_tools` 见 [`SessionLog::branch`]。
-    pub fn branch(&self, plugin_tools: &[String]) -> anyhow::Result<SavedBranch> {
-        self.directory.branch(self.directory.last(), plugin_tools)
+    /// 最后写入的条目所在的分支。`plugin_marks` 见 [`SessionLog::branch`]。
+    pub fn branch(&self, plugin_marks: &[String]) -> anyhow::Result<SavedBranch> {
+        self.directory.branch(self.directory.last(), plugin_marks)
     }
 
     /// 最后写入的条目，续接时从这里往下。
@@ -830,6 +830,12 @@ fn summarize(path: &Path) -> Option<SessionSummary> {
         if kind.as_deref() == Some("session_info") {
             name = session_name(&serde_json::from_slice(line).unwrap_or_default());
         }
+        if kind.as_deref() == Some("custom_message")
+            && let Some(text) = said_in(line)
+        {
+            first_message.get_or_insert_with(|| text.clone());
+            search_text.push(text);
+        }
         let Some(message) = head.message.filter(|_| kind.as_deref() == Some("message")) else {
             continue;
         };
@@ -865,6 +871,17 @@ fn summarize(path: &Path) -> Option<SessionSummary> {
         message_count,
         modified,
     })
+}
+
+/// 一条插件消息里用户说的话，例如用 `/goal` 设下的目标。
+fn said_in(line: &[u8]) -> Option<String> {
+    let entry = parse_entry(&serde_json::from_slice(line).ok()?)?;
+    match entry.payload {
+        EntryPayload::Message(Message::Custom(message)) => {
+            crate::said_by_user(&message).map(str::to_owned)
+        }
+        _ => None,
+    }
 }
 
 fn list_dir(directory: &Path, cwd: Option<&Path>) -> Vec<SessionSummary> {

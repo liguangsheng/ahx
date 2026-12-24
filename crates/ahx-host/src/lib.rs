@@ -2,6 +2,7 @@ mod config;
 mod fuzzy;
 pub use config::InterfaceSettings;
 pub use fuzzy::scores as fuzzy_scores;
+mod goal;
 mod json;
 mod json_file;
 mod last_model;
@@ -22,6 +23,7 @@ use ahx_agent::AgentPlugin;
 use ahx_background::BackgroundPlugin;
 use ahx_core::{AgentConfig, ToolRegistry};
 use ahx_crew::Crew;
+use ahx_goal::Goal;
 use ahx_tools::{FileTools, jobs::Jobs};
 use anyhow::{Context, Result, bail};
 use config::{Overrides, Reference, Settings};
@@ -33,7 +35,6 @@ use subagents::Kit;
 use tools::Choice;
 use trust::{Decision, TrustStore};
 
-pub use ahx_agent::said_by_user;
 pub use ahx_core::{
     Agent, AgentEvent, AgentQueue, AssistantMessage, BashExecutionMessage, CancellationToken,
     ContentBlock, ContextUsage, CustomMessage, DEFAULT_CONTEXT_WINDOW, ImageContent, Message,
@@ -58,6 +59,11 @@ pub mod crew {
 /// 在后台跑的命令。
 pub mod jobs {
     pub use ahx_tools::jobs::{Ending, Job, Jobs, Report, Stopper};
+}
+
+/// 用户设下的目标。
+pub mod goals {
+    pub use ahx_goal::{Command, Goal, Outcome, Status};
 }
 
 #[derive(Clone, Debug, Default)]
@@ -162,6 +168,8 @@ pub struct PreparedHost {
     pub subagents: Subagents,
     /// 在后台跑的命令；没启用时一直是空的。
     pub jobs: Jobs,
+    /// `/goal` 设下的目标。
+    pub goal: Goal,
     pub workspace: PathBuf,
     pub catalog: ModelCatalog,
     pub current_model: Option<usize>,
@@ -381,13 +389,13 @@ pub async fn prepare(
         exclude: &excluded_tools,
         no_tools: options.no_tools,
     };
-    let mut toolset = toolset(&config, &choice, options.interactive)?;
+    let mut toolset = toolset(&config, &catalog, &choice, options.interactive)?;
     let workspace = toolset.files.root().to_path_buf();
     let shell = shell(&config);
 
     let saved_branch = loaded_session
         .as_ref()
-        .map(|loaded| loaded.branch(&toolset.plugin_tools()))
+        .map(|loaded| loaded.branch(&toolset.plugin_marks()))
         .transpose()?;
     // 命令行另外指定了模型时，不用会话里记着的。
     let chosen = options.model.is_some() || options.provider.is_some();
@@ -515,6 +523,7 @@ pub async fn prepare(
         live_views,
         crew,
         jobs,
+        goal,
         ..
     } = toolset;
     let prompt_template = prompt::render(&prompt, &registry, &workspace, &loaded_skills.skills);
@@ -573,6 +582,10 @@ pub async fn prepare(
     if detaches {
         jobs.report_to(agent.queue_handle(), ahx_background::WORDING);
     }
+    goal.report_to(agent.queue_handle());
+    if opened_as_fork {
+        goal.leave_behind();
+    }
     let config = Arc::new(config);
     let subagents = Subagents::new(
         crew,
@@ -584,6 +597,7 @@ pub async fn prepare(
             files,
             shell: shell.clone(),
             tools: subagent_tools,
+            goal: goal.clone(),
         },
         session_log.clone(),
     );
@@ -605,6 +619,7 @@ pub async fn prepare(
         live_views,
         subagents,
         jobs,
+        goal,
         workspace,
         catalog,
         current_model,
@@ -642,8 +657,20 @@ pub fn tool_view(name: &str) -> Option<view::ToolView> {
     match name {
         ahx_todo::TOOL_NAME => Some(ahx_todo::record),
         ahx_ask::TOOL_NAME => Some(ahx_ask::record),
+        ahx_goal::KIND => Some(ahx_goal::record),
         name => ahx_agent::tool_view(name).or_else(|| ahx_background::tool_view(name)),
     }
+}
+
+/// 会话里的这条插件消息其实是用户说的，例如直接对子代理说的话、用 `/goal` 设下的目标：返回原话。
+pub fn said_by_user(message: &CustomMessage) -> Option<&str> {
+    ahx_agent::said_by_user(message).or_else(|| ahx_goal::said_by_user(message))
+}
+
+/// 会话里的这条插件消息为得出结论另发过哪些请求。
+pub fn asked(message: &CustomMessage) -> Vec<ReplyUsage> {
+    let asked = ahx_goal::asked(message).into_iter();
+    asked.map(ReplyUsage::from).collect()
 }
 
 /// 选好的工具，以及插件和界面之间的连线。
@@ -656,14 +683,28 @@ struct Toolset {
     live_views: Vec<view::LiveView>,
     crew: Crew,
     jobs: Jobs,
+    goal: Goal,
 }
 
 /// 登记并选好工具。派活的插件还没登记：有哪些角色要等决定信不信任项目之后才知道，
 /// 之后由 [`Toolset::complete`] 补上。
-fn toolset(config: &config::Config, choice: &Choice<'_>, interactive: bool) -> Result<Toolset> {
+fn toolset(
+    config: &config::Config,
+    catalog: &ModelCatalog,
+    choice: &Choice<'_>,
+    interactive: bool,
+) -> Result<Toolset> {
     let files = FileTools::new(&config.workspace)?;
     let questions = Questions::default();
     let jobs = Jobs::default();
+    let crew = Crew::default();
+    let around = goal::Around {
+        catalog: Arc::clone(catalog),
+        questions: questions.clone(),
+        crew: crew.clone(),
+        jobs: jobs.clone(),
+    };
+    let goal = Goal::new(Arc::new(around), crew.clone());
     let shell = shell(config).with_jobs(jobs.clone());
     let todo = ahx_todo::TodoPlugin::default();
     let mut registry = ToolRegistry::new();
@@ -672,6 +713,7 @@ fn toolset(config: &config::Config, choice: &Choice<'_>, interactive: bool) -> R
     registry.register_plugin(todo.clone())?;
     registry.register_plugin(ahx_ask::AskPlugin::new(questions.clone()))?;
     registry.register_plugin(BackgroundPlugin::new(jobs.clone(), shell))?;
+    registry.register_plugin(goal.clone())?;
 
     let mut names = registry.names().to_vec();
     names.extend(ahx_agent::TOOLS.map(String::from));
@@ -704,8 +746,9 @@ fn toolset(config: &config::Config, choice: &Choice<'_>, interactive: bool) -> R
         files,
         questions,
         live_views,
-        crew: Crew::default(),
+        crew,
         jobs,
+        goal,
     })
 }
 
@@ -715,11 +758,11 @@ impl Toolset {
         self.selected.iter().any(|selected| selected == name)
     }
 
-    /// 属于插件的工具，见 [`ToolRegistry::plugin_tools`]。
-    fn plugin_tools(&self) -> Vec<String> {
-        let mut tools = self.registry.plugin_tools();
-        tools.extend(ahx_agent::TOOLS.map(String::from));
-        tools
+    /// 插件恢复状态要看的条目，见 [`ToolRegistry::plugin_marks`]。
+    fn plugin_marks(&self) -> Vec<String> {
+        let mut marks = self.registry.plugin_marks();
+        marks.extend(ahx_agent::TOOLS.map(String::from));
+        marks
     }
 
     /// 选中的工具里，子代理也能用的：它不再往下派，不能问用户，也没有自己的计划面板；

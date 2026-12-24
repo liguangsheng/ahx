@@ -1,4 +1,7 @@
-use crate::types::{CustomMessage, Entry, ImageContent, ToolContext, ToolDefinition};
+use crate::{
+    agent::Stop,
+    types::{CustomMessage, Entry, ImageContent, ToolContext, ToolDefinition},
+};
 use async_trait::async_trait;
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::Arc};
@@ -65,11 +68,21 @@ pub enum Boundary {
     },
 }
 
+/// 一轮要结束时，插件的答复。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Stopping {
+    /// 可以停。有消息时写进会话，模型下次请求时读到。
+    Allow(Option<CustomMessage>),
+    /// 还不能停，带着这条消息接着跑。
+    Continue(CustomMessage),
+}
+
 /// 插件看得到的活动分支。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct History<'a> {
-    /// 已经压缩掉的那一段里，插件的工具留下的结果；那一段的其余内容不在里面。
-    pub earlier_results: &'a [Entry],
+    /// 已经压缩掉的那一段里，插件留下的条目，见 [`ToolRegistry::plugin_marks`]；
+    /// 那一段的其余内容不在里面。
+    pub earlier: &'a [Entry],
     /// 还在上下文里的条目。
     pub context: &'a [Entry],
 }
@@ -77,16 +90,21 @@ pub struct History<'a> {
 impl<'a> History<'a> {
     /// 从前往后，先是压缩掉的那一段。
     pub fn iter(self) -> impl DoubleEndedIterator<Item = &'a Entry> {
-        self.earlier_results.iter().chain(self.context)
+        self.earlier.iter().chain(self.context)
     }
 }
 
-/// 插件和它的工具共用一份内部状态。`load_branch`、`on_boundary` 在 Agent 任务上同步调用，
-/// 只应读写内存。
+/// 插件和它的工具共用一份内部状态。除了 `before_stop`，都在 Agent 任务上同步调用，只应读写内存。
+#[async_trait]
 pub trait Plugin: Send + Sync {
     fn manifest(&self) -> PluginManifest;
 
     fn tools(&self) -> Vec<Box<dyn Tool>>;
+
+    /// 重建状态时除了工具的结果，还要看自己写进会话的哪几种消息，写来源标识。
+    fn kinds(&self) -> Vec<String> {
+        Vec::new()
+    }
 
     fn system_prompt(&self) -> Option<String> {
         None
@@ -95,9 +113,18 @@ pub trait Plugin: Send + Sync {
     /// 从活动分支重建状态：会话开始后，以及每次切换分支后调用。
     fn load_branch(&self, _: History<'_>) {}
 
+    /// 会话里新写了一条，接在 `load_branch` 看到的后面。
+    fn on_entry(&self, _: &Entry) {}
+
     /// 返回的消息写入会话，随下一次请求发给模型。
     fn on_boundary(&self, _: &Boundary) -> Vec<CustomMessage> {
         Vec::new()
+    }
+
+    /// 模型停下来了，也没有别的话要送，一轮就要结束。这里可以等，例如用 `stop` 再问模型一次；
+    /// 用户说了话、后台有了结果，或者取消时，不等它答复就放下。
+    async fn before_stop(&self, _: &Stop<'_>) -> Stopping {
+        Stopping::Allow(None)
     }
 }
 
@@ -116,11 +143,32 @@ impl Plugins {
         }
     }
 
+    pub(crate) fn on_entry(&self, entry: &Entry) {
+        for plugin in &self.0 {
+            plugin.on_entry(entry);
+        }
+    }
+
     pub(crate) fn on_boundary(&self, boundary: &Boundary) -> Vec<CustomMessage> {
         self.0
             .iter()
             .flat_map(|plugin| plugin.on_boundary(boundary))
             .collect()
+    }
+
+    /// 依次问过去，有一个不让停就不再往下问。返回要写进会话的消息，以及是不是接着跑。
+    pub(crate) async fn before_stop(&self, stop: &Stop<'_>) -> (Vec<CustomMessage>, bool) {
+        let mut messages = Vec::new();
+        for plugin in &self.0 {
+            match plugin.before_stop(stop).await {
+                Stopping::Allow(message) => messages.extend(message),
+                Stopping::Continue(message) => {
+                    messages.push(message);
+                    return (messages, true);
+                }
+            }
+        }
+        (messages, false)
     }
 }
 
@@ -273,10 +321,16 @@ impl ToolRegistry {
         &self.prompts
     }
 
-    /// 属于插件的工具，没有选中的也算：以前的会话里可能有它们的结果。
-    pub fn plugin_tools(&self) -> Vec<String> {
-        let tools = self.plugins.iter().map(|registered| &registered.tools);
-        tools.flatten().cloned().collect()
+    /// 插件重建状态要看的：它们的工具，没有选中的也算，以前的会话里可能有结果；
+    /// 以及它们写进会话的消息，见 [`Plugin::kinds`]。
+    pub fn plugin_marks(&self) -> Vec<String> {
+        let plugins = self.plugins.iter();
+        plugins
+            .flat_map(|registered| {
+                let kinds = registered.plugin.kinds();
+                registered.tools.iter().cloned().chain(kinds)
+            })
+            .collect()
     }
 
     /// 选中工具的提示词说明；未选中或未提供时为 None。

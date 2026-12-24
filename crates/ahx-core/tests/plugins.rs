@@ -510,8 +510,8 @@ async fn an_attributed_interjection_is_read_like_any_other() {
         custom_type: "user".into(),
         ..notice(text)
     };
-    let first = queue.steer_as(said("ONE"));
-    let unsaid = queue.steer_as(said("NEVER MIND"));
+    let first = queue.steer_as(said("ONE"), "ONE");
+    let unsaid = queue.steer_as(said("NEVER MIND"), "NEVER MIND");
     queue.steer("two");
     assert_eq!(queue.snapshot().steering, ["ONE", "NEVER MIND", "two"]);
     assert!(queue.retract(&unsaid) && !queue.retract(&unsaid));

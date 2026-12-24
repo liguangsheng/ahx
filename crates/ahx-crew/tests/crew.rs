@@ -693,6 +693,33 @@ async fn a_report_the_parent_waits_for_still_wakes_it() {
     assert!(rig.parent.queue_handle().has_notices());
 }
 
+/// 值得等的只有派到后台、报告会送来的：有人当面在等的、正在停的、用户自己让它接着做的都不算。
+#[tokio::test]
+async fn only_reports_that_will_arrive_are_awaited() {
+    let rig = rig();
+    let done = rig.start("a");
+    let id = done.id().to_owned();
+    done.report().await;
+    // 占满位置，后来的都排着。
+    let held: Vec<_> = (0..8).map(|_| rig.start("hold")).collect();
+    let sent = rig.crew.send(&id, from_user("and b?")).await;
+    let Ok(Sent::Resumed(revived)) = sent else {
+        panic!("应当接着跑");
+    };
+    revived.deliver(notice);
+    assert_eq!(rig.crew.list().len(), 9);
+    assert!(rig.crew.awaited().is_empty());
+
+    let mut held = held.into_iter();
+    let (stopped, awaited) = (held.next().unwrap(), held.next().unwrap());
+    let (stopped_id, awaited_id) = (stopped.id().to_owned(), awaited.id().to_owned());
+    stopped.deliver(notice);
+    awaited.deliver(notice);
+    rig.crew.stop(&stopped_id, Stopper::Parent);
+    let ids: Vec<String> = rig.crew.awaited().into_iter().map(|one| one.id).collect();
+    assert_eq!(ids, [awaited_id]);
+}
+
 /// 用户直接让它接着做的，派活的一方的历史里没有痕迹，换分支时留着报告；派出它的那次不在这条
 /// 分支上时才不要。
 #[tokio::test]

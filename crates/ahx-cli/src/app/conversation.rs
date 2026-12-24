@@ -16,6 +16,9 @@ use serde_json::Value;
 /// 没有等到结果的工具调用这样写。
 const NO_RESULT: &str = "No result recorded";
 
+/// 一轮要结束时插件在做的事，用这个编号放在对话流里；同时只会有一件。
+const CHECKING: &str = "checking";
+
 struct Retry {
     attempt: usize,
     max_attempts: usize,
@@ -283,6 +286,7 @@ impl Conversation {
                     }
                 });
             }
+            AgentEvent::Checking(doing) => self.show_checking(doing, at),
             AgentEvent::ContextUsageChanged { context_usage } => {
                 self.context_usage = context_usage;
             }
@@ -299,6 +303,18 @@ impl Conversation {
             }
         }
         false
+    }
+}
+
+/// 插件的消息，写成一次没有参数、已经结束的调用。
+fn late(message: &CustomMessage) -> ToolCall {
+    ToolCall {
+        status: ToolStatus::Done,
+        output: Some(ToolOutput {
+            text: message.content.clone(),
+            details: message.details.clone().unwrap_or_default(),
+        }),
+        ..ToolCall::new(message.custom_type.clone(), Value::Null)
     }
 }
 
@@ -350,6 +366,12 @@ impl Conversation {
         }
     }
 
+    /// 插件给的一条，只在这里显示，不在会话里。
+    pub(super) fn show_aside(&mut self, message: &CustomMessage) {
+        self.transcript.push(Item::Tool(Box::new(late(message))));
+        self.transcript.follow();
+    }
+
     /// 插件的消息；它的工具有自己的写法时，当作一次晚到的结果来画。
     fn show_custom(&mut self, message: &CustomMessage) {
         if let Some(text) = said_by_user(message) {
@@ -361,24 +383,39 @@ impl Conversation {
             self.transcript.push(Item::User(text.to_owned()));
             return;
         }
-        let kind = message.custom_type.clone();
-        let text = message.content.clone();
-        self.transcript.push(if tool_view(&kind).is_some() {
-            Item::Tool(Box::new(ToolCall {
-                id: String::new(),
-                name: kind,
-                arguments: Value::Null,
-                status: ToolStatus::Done,
-                output: Some(ToolOutput {
-                    text,
-                    details: message.details.clone().unwrap_or_default(),
-                }),
-                started: None,
-                took: None,
-            }))
+        let label = message.custom_type.clone();
+        self.transcript.push(if tool_view(&label).is_some() {
+            Item::Tool(Box::new(late(message)))
         } else {
-            Item::Plugin { label: kind, text }
+            let text = message.content.clone();
+            Item::Plugin { label, text }
         });
+    }
+
+    /// 插件正在做的事，做的时候转圈；做完或者放下后不再显示，结论会作为它的消息接在同一处。
+    fn show_checking(&mut self, doing: Option<CustomMessage>, at: Instant) {
+        let Some(doing) = doing else {
+            self.transcript.update_tool(CHECKING, |call| {
+                call.id.clear();
+                call.status = ToolStatus::Done;
+                call.output = None;
+            });
+            return;
+        };
+        let call = ToolCall {
+            id: CHECKING.into(),
+            status: ToolStatus::Running,
+            started: Some(at),
+            ..late(&doing)
+        };
+        let mut known = false;
+        self.transcript.update_tool(CHECKING, |shown| {
+            known = true;
+            shown.output.clone_from(&call.output);
+        });
+        if !known {
+            self.transcript.push(Item::Tool(Box::new(call)));
+        }
     }
 
     fn show_user(&mut self, content: &str, images: &[ImageContent]) {

@@ -1976,3 +1976,85 @@ fn sessions_and_the_last_model_are_found_after_the_provider_is_renamed() {
         )
     );
 }
+
+/// 目标跑到底才退出：标准输出只有最后一条回复，没达成时退出码不是 0，标准错误里写着原因。
+#[test]
+fn print_mode_runs_a_goal_to_its_end() {
+    let server = MockServer::start(Scenario::Goal);
+    let (home, workspace) = layout();
+    let run = |args: &[&str]| {
+        let output = invoke(&server, home.path(), workspace.path(), args, None);
+        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
+        (
+            output.status.code().unwrap(),
+            text(output.stdout),
+            text(output.stderr),
+        )
+    };
+    let done = |code: i32, stdout: &str| (code, stdout.to_owned(), String::new());
+
+    // 做一轮，没达成，再做一轮，达成，复核。
+    assert_eq!(run(&["-p", "/goal both halves"]), done(0, "turn 3\n"));
+    assert_eq!(server.requests().len(), 5);
+    assert_eq!(run(&["-c", "-p", "/goal"]), done(0, "没有目标\n"));
+
+    let (code, stdout, stderr) = run(&["-p", "/goal limit"]);
+    assert_eq!((code, stdout.as_str()), (1, "turn 6\n"));
+    assert_eq!(stderr, "目标没有达成：1 turn is up\n");
+    // 上次的结局不算到这次头上。
+    assert_eq!(run(&["-c", "-p", "hello"]), done(0, "turn 8\n"));
+
+    // 停下来的，续接之后还在，说句话就接着跑；去掉之后不再回来。
+    let (code, _, stderr) = run(&["-p", "/goal garbage"]);
+    assert_eq!(code, 1);
+    assert_eq!(stderr, "目标没有达成：the check gave no usable answer\n");
+    let known = server.requests().len();
+    let (code, stdout, _) = run(&["-c", "-p", "/goal"]);
+    assert_eq!(code, 0);
+    assert!(
+        stdout.starts_with("garbage\nPaused: the check gave no usable answer\n0 turns · "),
+        "{stdout}"
+    );
+    assert_eq!(server.requests().len(), known);
+    assert_eq!(run(&["-c", "-p", "go on"]).0, 1);
+    assert_eq!(server.requests().len(), known + 3);
+
+    // 复制出来的会话不带目标。
+    let file = session_files(home.path()).pop().unwrap();
+    let copied = run(&["--fork", file.to_str().unwrap(), "-p", "hello"]);
+    assert_eq!((copied.0, copied.2.as_str()), (0, ""));
+    assert_eq!(server.requests().len(), known + 4);
+
+    let session = ["--session", file.to_str().unwrap(), "-p"];
+    let with = |text| [&session[..], &[text]].concat();
+    assert_eq!(run(&with("/goal clear")), done(0, "已去掉目标：garbage\n"));
+    assert_eq!(run(&with("/goal clear")), done(0, "没有目标\n"));
+    assert_eq!(run(&with("hello")).0, 0);
+
+    let (code, stdout, stderr) = run(&["-p", &format!("/goal {}", "x".repeat(8_001))]);
+    assert_eq!((code, stdout.as_str()), (1, ""));
+    assert!(stderr.contains("8001 characters"), "{stderr}");
+}
+
+/// JSON 模式里，目标的每条记录都是一条消息，退出码照旧只看有没有被中断。
+#[test]
+fn json_mode_reports_the_checks_of_a_goal() {
+    let server = MockServer::start(Scenario::Goal);
+    let (home, workspace) = layout();
+    let args = ["--mode", "json", "/goal both halves"];
+    let output = invoke(&server, home.path(), workspace.path(), &args, None);
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    let records = output_json(&output.stdout);
+    let ended = records
+        .iter()
+        .filter(|record| record["type"] == "message_end");
+    let events: Vec<_> = ended
+        .filter_map(|record| record["message"]["details"]["event"].as_str())
+        .collect();
+    assert_eq!(events, ["set", "not_yet", "met"]);
+    let agent_ends = records
+        .iter()
+        .filter(|record| record["type"] == "agent_end");
+    assert_eq!(agent_ends.count(), 1);
+}

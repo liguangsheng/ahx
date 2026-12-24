@@ -1,5 +1,5 @@
 use serde_json::Value;
-use std::{collections::BTreeMap, fmt, path::PathBuf, str::FromStr, sync::Arc};
+use std::{collections::BTreeMap, fmt, ops::AddAssign, path::PathBuf, str::FromStr, sync::Arc};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -525,6 +525,16 @@ pub struct Usage {
     pub total_tokens: u64,
 }
 
+impl AddAssign<&Usage> for Usage {
+    fn add_assign(&mut self, other: &Usage) {
+        self.input += other.input;
+        self.output += other.output;
+        self.cache_read += other.cache_read;
+        self.cache_write += other.cache_write;
+        self.total_tokens += other.total_tokens;
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CompletionRequest<'a> {
     pub system_prompt: &'a str,
@@ -750,6 +760,9 @@ pub enum AgentEvent {
     ContextUsageChanged {
         context_usage: ContextUsage,
     },
+    /// 一轮要结束时插件在做的事，例如核对目标达成了没有；还没写进会话，每次都是最新的样子。
+    /// None 表示做完了，或者放下了。
+    Checking(Option<CustomMessage>),
     TurnFinished {
         reason: TurnEndReason,
         usage: Usage,

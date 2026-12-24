@@ -22,6 +22,16 @@ pub struct ReplyUsage {
     pub usage: Usage,
 }
 
+impl From<ahx_crew::Reply> for ReplyUsage {
+    fn from(reply: ahx_crew::Reply) -> Self {
+        Self {
+            provider: reply.provider,
+            model: reply.model,
+            usage: reply.usage,
+        }
+    }
+}
+
 impl From<&AssistantMessage> for ReplyUsage {
     fn from(reply: &AssistantMessage) -> Self {
         Self {
@@ -86,6 +96,12 @@ enum Kind {
     Reply(ReplyUsage),
     ToolResult {
         tool: String,
+    },
+    /// 插件的消息。
+    Plugin {
+        source: String,
+        /// 见 [`crate::asked`]。
+        asked: Vec<ReplyUsage>,
     },
     Compaction {
         first_kept: String,
@@ -152,11 +168,12 @@ impl Directory {
         last.map(|item| item.id.as_str())
     }
 
-    /// 全部回复的用量，各条分支都算。
+    /// 全部回复的用量，各条分支都算，插件另发的请求也算。
     pub(super) fn replies(&self) -> impl Iterator<Item = &ReplyUsage> {
-        self.items.iter().filter_map(|item| match &item.kind {
-            Kind::Reply(reply) => Some(reply),
-            _ => None,
+        self.items.iter().flat_map(|item| match &item.kind {
+            Kind::Reply(reply) => std::slice::from_ref(reply),
+            Kind::Plugin { asked, .. } => asked,
+            _ => &[],
         })
     }
 
@@ -171,7 +188,7 @@ impl Directory {
     pub(super) fn branch(
         &self,
         leaf: Option<&str>,
-        plugin_tools: &[String],
+        plugin_marks: &[String],
     ) -> anyhow::Result<SavedBranch> {
         let path = self.path(leaf)?;
         let start = context_start(
@@ -182,9 +199,9 @@ impl Directory {
                 _ => None,
             },
         );
-        let (earlier, context) = path.split_at(start);
+        let (marked, context) = path.split_at(start);
 
-        let mut parent = earlier.last().map(|item| item.id.clone());
+        let mut parent = marked.last().map(|item| item.id.clone());
         let mut entries = Vec::with_capacity(context.len());
         for item in context {
             if let Some(mut entry) = self.load(item)? {
@@ -192,10 +209,12 @@ impl Directory {
                 entries.push(entry);
             }
         }
-        let mut earlier_results = Vec::new();
-        for item in earlier {
-            if matches!(&item.kind, Kind::ToolResult { tool } if plugin_tools.contains(tool)) {
-                earlier_results.extend(self.load(item)?);
+        let mut earlier = Vec::new();
+        for item in marked {
+            if let Kind::ToolResult { tool: mark } | Kind::Plugin { source: mark, .. } = &item.kind
+                && plugin_marks.contains(mark)
+            {
+                earlier.extend(self.load(item)?);
             }
         }
 
@@ -206,7 +225,7 @@ impl Directory {
         Ok(SavedBranch {
             entries: Branch {
                 context: entries,
-                earlier_results,
+                earlier,
                 thinking_level,
             },
             model,
@@ -329,6 +348,10 @@ impl Kind {
                         tool: result.tool_name,
                     }
                 }
+                Message::Custom(message) => Self::Plugin {
+                    asked: crate::asked(&message),
+                    source: message.custom_type,
+                },
                 _ => Self::Other,
             },
             EntryPayload::Compaction(compaction) => Self::Compaction {

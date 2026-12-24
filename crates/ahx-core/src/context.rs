@@ -130,8 +130,8 @@ fn active_branch(entries: &[Entry]) -> Vec<&Entry> {
 pub struct Branch {
     /// 上下文用得到的条目，从前往后：最近一次压缩保留下来的、那次压缩，以及之后的。
     pub context: Vec<Entry>,
-    /// 更早的工具结果，插件用来重建状态。
-    pub earlier_results: Vec<Entry>,
+    /// 更早的、插件重建状态要用的条目：工具的结果，和插件的消息。
+    pub earlier: Vec<Entry>,
     /// 这条分支最后选的思考档位。
     pub thinking_level: Option<ThinkingLevel>,
 }
@@ -142,21 +142,23 @@ impl Branch {
         let branch = branch(entries, leaf);
         let (earlier, context) = branch.split_at(entries_start(&branch));
         let owned = |entries: &[&Entry]| entries.iter().map(|entry| (*entry).clone()).collect();
-        let results: Vec<&Entry> = earlier
+        let marks: Vec<&Entry> = earlier
             .iter()
             .copied()
             .filter(|entry| {
                 matches!(
                     entry.payload,
                     EntryPayload::Message(
-                        Message::ToolResult(_) | Message::ToolResultWithImages { .. }
+                        Message::ToolResult(_)
+                            | Message::ToolResultWithImages { .. }
+                            | Message::Custom(_)
                     )
                 )
             })
             .collect();
         Self {
             context: owned(context),
-            earlier_results: owned(&results),
+            earlier: owned(&marks),
             thinking_level: branch.iter().rev().find_map(|entry| match entry.payload {
                 EntryPayload::ThinkingLevelChange { level } => Some(level),
                 _ => None,

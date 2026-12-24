@@ -111,13 +111,13 @@ impl SessionLog {
     }
 
     /// 到 `leaf` 为止的一条分支里 Agent 要用的部分；`leaf` 为 None 是还没有内容的开头。
-    /// `plugin_tools` 是插件的工具，它们的结果不论多早都取出来，插件靠它们恢复状态。
+    /// `plugin_marks` 是插件的工具和消息的来源标识，这些条目不论多早都取出来，插件靠它们恢复状态。
     pub fn branch(
         &self,
         leaf: Option<&str>,
-        plugin_tools: &[String],
+        plugin_marks: &[String],
     ) -> anyhow::Result<SavedBranch> {
-        Directory::read(self)?.branch(leaf, plugin_tools)
+        Directory::read(self)?.branch(leaf, plugin_marks)
     }
 
     /// 最后写入的条目那里用的模型和思考档位。
@@ -194,12 +194,14 @@ impl SessionLog {
 
 impl EntryLog for SessionLog {
     fn append(&self, entry: &Entry) {
-        let speaks = matches!(
-            entry.payload,
-            EntryPayload::Message(
-                Message::User(_) | Message::UserWithImages { .. } | Message::Assistant(_)
-            )
-        );
+        let speaks = match &entry.payload {
+            EntryPayload::Message(message) => match message {
+                Message::User(_) | Message::UserWithImages { .. } | Message::Assistant(_) => true,
+                Message::Custom(message) => crate::said_by_user(message).is_some(),
+                _ => false,
+            },
+            _ => false,
+        };
         self.state().ids.insert(entry.id.clone());
         self.append_line(line(&entry_value(entry)), speaks);
         self.state().last = Some(entry.id.clone());

@@ -3,7 +3,7 @@
 
 use super::draw;
 use crate::{
-    app::{App, AskDialog, Dialog, Member, MemberKind, MemberState, Spot},
+    app::{App, AskDialog, Dialog, GoalLine, Member, MemberKind, MemberState, Spot},
     test_support::{self, assistant, reply, thought, tool_result, user},
     transcript::{Item, Target},
 };
@@ -270,7 +270,9 @@ type Sender = UnboundedSender<Moment>;
 
 fn event(random: &mut Random, serial: usize) -> Option<AgentEvent> {
     let id = format!("call-{}", serial / 3);
-    Some(match random.below(10) {
+    Some(match random.below(12) {
+        10 => added(Message::Custom(goal(random))),
+        11 => AgentEvent::Checking((random.below(2) == 0).then(|| goal(random))),
         0 => AgentEvent::TextDelta(text(random, 6)),
         1 => AgentEvent::ThinkingDelta(text(random, 6)),
         2 => added(user(&text(random, 20))),
@@ -314,6 +316,49 @@ fn event(random: &mut Random, serial: usize) -> Option<AgentEvent> {
                 details
             }),
         })),
+    })
+}
+
+/// 目标的一条记录。
+fn goal(random: &mut Random) -> CustomMessage {
+    let events = [
+        "set",
+        "checking",
+        "auditing",
+        "status",
+        "not_yet",
+        "waiting",
+        "met",
+        "limit",
+        "impossible",
+        "paused",
+        "check_in",
+        "cleared",
+        "?",
+    ];
+    let outcome = random.pick(&["passed", "failed", "?"]);
+    CustomMessage {
+        custom_type: "goal".into(),
+        content: text(random, 9),
+        display: random.below(6) > 0,
+        details: Some(json!({
+            "event": random.pick(&events),
+            "condition": text(random, 20),
+            "reason": text(random, 20),
+            "missing": text(random, 4),
+            "turns": random.below(3),
+            "timeMs": random.below(9_000_000),
+            "audit": (random.below(2) == 0).then(|| json!({"outcome": outcome, "agent": "3fa9c1d2"})),
+            "text": (random.below(4) == 0).then(|| text(random, 9)),
+        })),
+    }
+}
+
+fn goal_line(random: &mut Random) -> Option<GoalLine> {
+    (random.below(4) > 0).then(|| GoalLine {
+        condition: text(random, 30),
+        progress: vec!["2h 14m".into(), format!("{} turns", random.below(99))],
+        paused: random.below(2) == 0,
     })
 }
 
@@ -493,8 +538,9 @@ async fn play(seed: u64, steps: usize) {
         match random.below(11) {
             0 => (width, height) = (1 + random.below(130) as u16, 1 + random.below(50) as u16),
             1..=3 => arrive(&mut random, &mut app, step, inside.as_ref()),
-            10 => match random.below(3) {
+            10 => match random.below(4) {
                 0 => app.roster = roster(&mut random),
+                1 => app.goal_line = goal_line(&mut random),
                 _ => inside = enter(&mut random, &mut app),
             },
             4 => {

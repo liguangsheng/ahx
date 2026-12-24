@@ -19,7 +19,9 @@ mod ui;
 
 use ahx_host::{
     Agent, AgentEvent, CancellationToken, JsonEventEncoder, Message, PromptSource, StartupOptions,
-    TrustDecider, TrustDecision, TrustPrompt, TurnEndReason, prepare,
+    TrustDecider, TrustDecision, TrustPrompt, TurnEndReason,
+    goals::{self, Goal},
+    prepare,
 };
 use anyhow::{Context, Result, bail};
 use app::{App, Detour, InitialPrompt};
@@ -368,6 +370,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     app.set_live_views(prepared.live_views);
     app.set_subagents(prepared.subagents);
     app.jobs = prepared.jobs;
+    app.goal = Some(prepared.goal);
     app.auto_compact = prepared.auto_compact;
     app.shell = prepared.shell;
     app.session_store = Some(prepared.session_store);
@@ -395,7 +398,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     if prepared.resume_on_start {
         app.open_resume_picker();
     } else {
-        app.start_next_initial_prompt();
+        app.start_next_initial_prompt().await;
     }
     // 第一段代码出现时再载入语法会卡一下，提前在后台做。
     tokio::task::spawn_blocking(text::warm_up);
@@ -434,13 +437,19 @@ async fn run_print(options: StartupOptions, messages: Vec<InitialPrompt>) -> Res
         eprintln!("Warning: {warning}");
     }
     let mut agent = prepared.agent;
+    let goal = prepared.goal;
     let mut signals = ExitSignals::listen().context("监听退出信号失败")?;
     let mut final_text = String::new();
     let mut end_reason = TurnEndReason::Completed;
     let mut interrupted = None;
+    let mut unmet = None;
     for prompt in messages {
+        let answer = |text: &str| writeln!(io::stdout(), "{text}");
+        let Some(input) = read_input(prompt, &goal, &mut agent, answer)? else {
+            continue;
+        };
         let mut assistant_text = String::new();
-        let (result, signal) = run_turn_with_signals(&mut agent, &prompt, &mut signals, |event| {
+        let (result, signal) = run_turn_with_signals(&mut agent, &input, &mut signals, |event| {
             match &event {
                 AgentEvent::RetryStarted {
                     attempt,
@@ -467,6 +476,10 @@ async fn run_print(options: StartupOptions, messages: Vec<InitialPrompt>) -> Res
         .await;
         final_text = assistant_text;
         end_reason = result.end_reason;
+        unmet = match goal.outcome() {
+            Some(goals::Outcome::Unmet(reason)) => Some(reason),
+            _ => None,
+        };
         if signal.is_some() {
             interrupted = signal;
             end_reason = TurnEndReason::Interrupted;
@@ -484,7 +497,40 @@ async fn run_print(options: StartupOptions, messages: Vec<InitialPrompt>) -> Res
         stdout.write_all(b"\n")?;
         stdout.flush()?;
     }
-    Ok(print_exit_code(&end_reason, interrupted))
+    Ok(print_exit_code(&end_reason, interrupted, unmet))
+}
+
+/// 打印和 JSON 模式里要跑的一轮。
+enum Input {
+    Prompt(InitialPrompt),
+    /// 要说的已经排着，例如刚设下的目标。
+    Queued,
+}
+
+/// 认出 `/goal`，别的都是对模型说的。不用问模型的当场用 `answer` 回答，返回 None。
+fn read_input(
+    prompt: InitialPrompt,
+    goal: &Goal,
+    agent: &mut Agent,
+    answer: impl FnOnce(&str) -> io::Result<()>,
+) -> Result<Option<Input>> {
+    let Some(command) = goals::Command::read(&prompt.content) else {
+        return Ok(Some(Input::Prompt(prompt)));
+    };
+    let text = match command.map_err(anyhow::Error::msg)? {
+        goals::Command::Set(condition) => {
+            goal.set(&condition);
+            return Ok(Some(Input::Queued));
+        }
+        goals::Command::Show => goal.status().map(|status| status.to_string()),
+        goals::Command::Clear => {
+            let removed = goal.clear();
+            agent.settle_notices(|_| {});
+            removed.map(|goal| format!("已去掉目标：{goal}"))
+        }
+    };
+    answer(text.as_deref().unwrap_or("没有目标"))?;
+    Ok(None)
 }
 
 async fn run_json(options: StartupOptions, messages: Vec<InitialPrompt>) -> Result<ExitCode> {
@@ -503,6 +549,7 @@ async fn run_json(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resu
         eprintln!("Warning: {warning}");
     }
     let mut agent = prepared.agent;
+    let goal = prepared.goal;
     let mut stdout = BufWriter::new(io::stdout());
     write_json_line(&mut stdout, &prepared.session_header)?;
 
@@ -510,8 +557,12 @@ async fn run_json(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resu
     let mut signals = ExitSignals::listen().context("监听退出信号失败")?;
     let mut interrupted = None;
     for prompt in messages {
+        let answer = |text: &str| writeln!(io::stderr(), "{text}");
+        let Some(input) = read_input(prompt, &goal, &mut agent, answer)? else {
+            continue;
+        };
         let mut output_error = None;
-        let (_result, signal) = run_turn_with_signals(&mut agent, &prompt, &mut signals, |event| {
+        let (_result, signal) = run_turn_with_signals(&mut agent, &input, &mut signals, |event| {
             if output_error.is_some() {
                 return;
             }
@@ -538,17 +589,26 @@ async fn run_json(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resu
 /// 运行一轮；收到退出信号时取消并等它收尾，同时返回对应的退出码。
 async fn run_turn_with_signals(
     agent: &mut Agent,
-    prompt: &InitialPrompt,
+    input: &Input,
     signals: &mut ExitSignals,
     emit: impl FnMut(AgentEvent) + Send,
 ) -> (ahx_host::TurnResult, Option<u8>) {
     let cancellation = CancellationToken::new();
-    let turn = agent.run_turn_with_images(
-        &prompt.content,
-        prompt.images.clone(),
-        cancellation.clone(),
-        emit,
-    );
+    let token = cancellation.clone();
+    let turn = async move {
+        match input {
+            Input::Prompt(InitialPrompt { content, images }) => {
+                let images = images.clone();
+                agent
+                    .run_turn_with_images(content, images, token, emit)
+                    .await
+            }
+            Input::Queued => {
+                let turn = agent.run_queued(token, emit).await;
+                turn.expect("刚排进去")
+            }
+        }
+    };
     tokio::pin!(turn);
     tokio::select! {
         biased;
@@ -560,14 +620,25 @@ async fn run_turn_with_signals(
     }
 }
 
-fn print_exit_code(reason: &TurnEndReason, interrupted: Option<u8>) -> ExitCode {
+/// `unmet`：设了目标，最后没有达成，附带原因。也算失败，脚本才分得出来。
+fn print_exit_code(
+    reason: &TurnEndReason,
+    interrupted: Option<u8>,
+    unmet: Option<String>,
+) -> ExitCode {
     if let Some(code) = interrupted {
         // 可能就是终端关掉了，写不出去也照样用约定的退出码。
         let _ = writeln!(io::stderr(), "已中断");
         return ExitCode::from(code);
     }
     match reason {
-        TurnEndReason::Completed => ExitCode::SUCCESS,
+        TurnEndReason::Completed => match unmet {
+            Some(reason) => {
+                eprintln!("目标没有达成：{reason}");
+                ExitCode::FAILURE
+            }
+            None => ExitCode::SUCCESS,
+        },
         TurnEndReason::Error { message } => {
             eprintln!("Error: {message}");
             ExitCode::FAILURE
@@ -663,6 +734,7 @@ async fn run_loop(
                 let was_animating = app.animating();
                 app.tick();
                 dirty |= app.poll_plugins();
+                dirty |= app.poll_goal();
                 dirty |= app.poll_subagents().await;
                 dirty |= app.poll_questions();
                 if std::mem::take(&mut app.bell) {
@@ -671,7 +743,7 @@ async fn run_loop(
                 dirty |= app.poll_shell().await;
                 dirty |= app.poll_background().await;
                 dirty |= app.reap_task().await;
-                dirty |= app.start_next_initial_prompt();
+                dirty |= app.start_next_initial_prompt().await;
                 dirty |= app.settle_notices().await;
                 if dirty || was_animating || app.animating() {
                     session.draw(|frame| {

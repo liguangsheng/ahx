@@ -38,7 +38,7 @@ const fn command(
 }
 
 /// 顺序即空查询时的菜单顺序。
-pub(super) const COMMANDS: [Command; 15] = [
+pub(super) const COMMANDS: [Command; 16] = [
     command("model", "<provider/model>", "Select model", Needs::IdleMain),
     command(
         "tree",
@@ -80,6 +80,12 @@ pub(super) const COMMANDS: [Command; 15] = [
         Needs::Main,
     ),
     command("resume", "", "Resume another session", Needs::IdleMain),
+    command(
+        "goal",
+        "<condition>",
+        "Keep working until a condition holds; /goal clear removes it",
+        Needs::Main,
+    ),
     command(
         "stop",
         "",
@@ -131,7 +137,7 @@ impl App {
     }
 
     /// 返回是否是命令；不认识的 `/xxx` 当作普通消息。
-    async fn run_command(&mut self, text: &str) -> bool {
+    pub(super) async fn run_command(&mut self, text: &str) -> bool {
         let Some(rest) = text.strip_prefix('/') else {
             return false;
         };
@@ -175,6 +181,7 @@ impl App {
                 self.start_compaction(instructions).await;
             }
             "resume" => self.open_resume_picker(),
+            "goal" => self.goal_command(goals::Command::parse(argument)).await,
             "stop" => self.stop_command().await,
             "plugins" => {
                 let text = if self.plugins.is_empty() {

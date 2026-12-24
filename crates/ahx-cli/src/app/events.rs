@@ -1,7 +1,7 @@
 //! 主会话一轮的开始和结束，以及 Agent 的事件。
 
 use super::*;
-use ahx_host::{ReplyUsage, record_ending};
+use ahx_host::{ReplyUsage, asked, record_ending};
 
 /// 计一轮用了多久，等用户回答提问的时间不算。
 pub(super) struct Timer {
@@ -95,6 +95,14 @@ impl App {
             AgentEvent::MessageAdded {
                 message: Message::Assistant(message),
             } => self.add_usage(&message.into()),
+            // 插件为它另发过请求。
+            AgentEvent::MessageAdded {
+                message: Message::Custom(message),
+            } => {
+                for reply in asked(message) {
+                    self.add_usage(&reply);
+                }
+            }
             AgentEvent::ToolCallFinished { .. } => self.git.invalidate(),
             AgentEvent::CompactionFinished { result, .. } => rebuilds = result.is_some(),
             _ => {}

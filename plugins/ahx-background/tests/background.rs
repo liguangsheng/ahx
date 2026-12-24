@@ -79,7 +79,7 @@ impl Rig {
 
     fn load(&self, context: &[Entry]) {
         self.plugin.load_branch(History {
-            earlier_results: &[],
+            earlier: &[],
             context,
         });
     }

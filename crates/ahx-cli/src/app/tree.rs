@@ -6,6 +6,7 @@ use super::{
 };
 use crate::ui::tree::{describe, describe_call};
 use ahx_core::{Entry, EntryPayload, UserMessage};
+use ahx_host::said_by_user;
 use anyhow::{Context, Result};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::{
@@ -72,6 +73,9 @@ impl Kind {
             | EntryPayload::ContextOmission { .. }
             | EntryPayload::TurnStatus { .. } => Self::Setting,
             EntryPayload::Message(Message::User(_) | Message::UserWithImages { .. }) => Self::User,
+            EntryPayload::Message(Message::Custom(message)) if said_by_user(message).is_some() => {
+                Self::User
+            }
             EntryPayload::Message(
                 Message::ToolResult(_) | Message::ToolResultWithImages { .. },
             ) => Self::ToolResult,
@@ -347,7 +351,7 @@ impl App {
             return Ok(());
         }
         let running = self.running();
-        let saved = self.log.branch(leaf, &self.plugin_tools().await)?;
+        let saved = self.log.branch(leaf, &self.plugin_marks().await)?;
         // 换不回当时的模型就用现在的。
         let _ = self.restore_model(saved.model).await;
         {
@@ -373,9 +377,12 @@ impl App {
         };
         let store = self.session_store.as_ref().context("会话存储不可用")?;
         let forked = store.fork_branch(&self.log, target.parent.as_deref())?;
-        let saved = forked.branch(&self.plugin_tools().await)?;
+        let saved = forked.branch(&self.plugin_marks().await)?;
         let _ = self.restore_model(saved.model).await;
         let stopped = self.enter_session(forked, saved.entries).await;
+        if let Some(goal) = &self.goal {
+            goal.leave_behind();
+        }
         self.main.editor.set_text(&text);
         self.main
             .transcript
@@ -429,7 +436,7 @@ pub(crate) fn entry_text(entry: &Entry) -> String {
             }
             Message::BashExecution(message) => message.command.clone(),
             Message::System(_) => String::new(),
-            Message::Custom(custom) => custom.content.clone(),
+            Message::Custom(custom) => said_by_user(custom).unwrap_or(&custom.content).to_owned(),
             Message::CompactionSummary { summary, .. } => summary.clone(),
         },
         EntryPayload::Compaction(compaction) => compaction.summary.clone(),

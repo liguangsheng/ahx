@@ -74,5 +74,5 @@ async fn escape_takes_the_queue_back_before_cancelling() {
     press(&mut app, KeyCode::Esc).await;
     assert_eq!(app.main.editor.text(), "guide\n\nafter\n\ndraft");
     assert!(!app.main.busy);
-    assert!(!app.start_next_initial_prompt());
+    assert!(!app.start_next_initial_prompt().await);
 }

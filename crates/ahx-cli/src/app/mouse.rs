@@ -21,6 +21,8 @@ pub(crate) enum Spot {
     Enter(Option<String>),
     /// 停下这一个。
     Stop(String),
+    /// 去掉目标。
+    RemoveGoal,
 }
 
 pub(super) enum Drag {
@@ -308,6 +310,7 @@ impl App {
                     Some(Spot::Enter(Some(id))) => self.enter(&id),
                     Some(Spot::Enter(None)) => self.close_visit(),
                     Some(Spot::Stop(id)) => self.stop_member(&id).await,
+                    Some(Spot::RemoveGoal) => self.remove_goal().await,
                     None => self.click_editor(column, row),
                 }
             } else if let Some(target) = self.target_at(column, row) {

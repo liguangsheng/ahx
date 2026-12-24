@@ -12,8 +12,10 @@ use crate::{
     },
     text::{plain, truncate},
     theme::{Theme, Token},
+    transcript::remark,
 };
 use ahx_core::{Entry, EntryPayload, Message, ToolCall};
+use ahx_host::said_by_user;
 use ratatui::{
     style::Modifier,
     text::{Line, Span},
@@ -210,8 +212,13 @@ pub(crate) fn describe(entry: &Entry, calls: &HashMap<String, String>) -> Vec<(T
             }
             Message::System(_) => vec![(Token::Dim, "[system]".into())],
             Message::Custom(custom) => {
+                if let Some(text) = said_by_user(custom) {
+                    return labelled("user: ", Token::Accent, text);
+                }
                 let label = format!("[{}]: ", plain(&custom.custom_type));
-                labelled(&label, Token::CustomMessageLabel, &custom.content)
+                let remark = remark(custom);
+                let text = remark.as_ref().unwrap_or(&custom.content);
+                labelled(&label, Token::CustomMessageLabel, text)
             }
             Message::CompactionSummary { tokens_before, .. } => {
                 vec![(Token::BorderAccent, compaction(*tokens_before))]

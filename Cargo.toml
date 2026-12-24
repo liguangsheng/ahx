@@ -30,6 +30,7 @@ ahx-crew = { path = "crates/ahx-crew" }
 ahx-diff = { path = "crates/ahx-diff" }
 ahx-openai = { path = "crates/ahx-openai" }
 ahx-anthropic = { path = "crates/ahx-anthropic" }
+ahx-goal = { path = "plugins/ahx-goal" }
 ahx-google = { path = "crates/ahx-google" }
 ahx-host = { path = "crates/ahx-host" }
 ahx-question = { path = "crates/ahx-question" }

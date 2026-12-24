@@ -411,6 +411,17 @@ class Model(http.server.BaseHTTPRequestHandler):
             assert messages[-2]["role"] == "user" and "Todo plan after compaction:" in messages[-2]["content"], messages[-3:]
             assert "[in_progress] Write state" in messages[-2]["content"], messages[-2]
             choice = {"index": 0, "delta": {"content": "TODO_RESTORED"}, "finish_reason": "stop"}
+        elif "<role>" in messages[0].get("content", ""):
+            # 达成之前复核的子代理。慢一点，看得到写着目标的那一行。
+            time.sleep(0.5)
+            choice = {"index": 0, "delta": {"content": "Both are there.\nVERDICT: met"}, "finish_reason": "stop"}
+        elif str(user).startswith("[goal"):
+            told = any("What is missing: the other half" in str(m.get("content")) for m in messages)
+            if "a separate reviewer of its work" in user:
+                verdict = {"ok": told, "reason": "both halves" if told else "the other half"}
+                choice = {"index": 0, "delta": {"content": json.dumps(verdict)}, "finish_reason": "stop"}
+            else:
+                choice = {"index": 0, "delta": {"content": "GOAL_BOTH" if told else "GOAL_HALF"}, "finish_reason": "stop"}
         elif user in ("ask smoke", "ask again"):
             replies = [m["content"] for m in messages if m["role"] == "tool"]
             if len(replies) < (1 if user == "ask smoke" else 2):
@@ -664,7 +675,33 @@ def todo_panel_follows_the_session(command, env):
         wait("新会话没有计划", lambda text: "Build" not in text and "New session started" in text)
         loaded = dict(re.findall(r"^   (Tools|Plugins) +(.+?) *$", screen.text, re.M))
         assert loaded["Tools"] == "read · bash · edit · write · todo", screen.text
-        assert re.fullmatch(r"todo v\d+\.\d+\.\d+", loaded["Plugins"]), f"只列启用的插件，带版本号：{loaded}"
+        # 目标没有工具，总是启用。
+        version = r"v\d+\.\d+\.\d+"
+        assert re.fullmatch(f"todo {version} · goal {version}", loaded["Plugins"]), f"只列启用的插件，带版本号：{loaded}"
+        os.write(master, b"\x04")
+        assert process.wait(timeout=5) == 0
+    finally:
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        os.close(master)
+
+
+def goal_runs_until_it_is_met(command, env):
+    process, master = open_terminal(command, env)
+    screen, _, wait = watch(process, master)
+    try:
+        wait("启动", lambda text: "128k" in text)
+        os.write(master, b"/goal both halves\r")
+        wait("写着目标的那一行", lambda text: " ◎ both halves · " in text)
+        wait("目标达成", lambda text: "● Goal met  both halves" in text and "● Completed in" in text)
+        rows = [row.strip() for row in screen.text.splitlines() if row.strip()]
+        first = rows.index("▌  /goal both halves")
+        expected = ["GOAL_HALF", "○ Not yet  the other half", "GOAL_BOTH", "● Goal met  both halves"]
+        assert all(row.startswith(line) for row, line in zip(rows[first + 1:], expected)), rows
+        assert "◎ both halves" not in screen.text, "达成之后不再写着目标"
+        os.write(master, b"/goal\r")
+        wait("没有目标", lambda text: "No goal set" in text)
         os.write(master, b"\x04")
         assert process.wait(timeout=5) == 0
     finally:
@@ -1217,6 +1254,7 @@ def main():
             assert {message["excludeFromContext"] for message in bash_entries} == {False, True}, bash_entries
             todo_panel_follows_the_session(launch + ["--no-session"], env)
             questions_wait_for_the_user(launch + ["--no-session"], env)
+            goal_runs_until_it_is_met(launch + ["--no-session"], env)
             switched_model_survives_restart(
                 launch + ["--no-session"],
                 [str(binary), "--workspace", workspace, "--no-motion", "--no-session"],
@@ -1224,7 +1262,7 @@ def main():
             )
             closing_terminal_ends_commands(launch + ["--no-session"], env, workspace)
             closing_terminal_ends_an_idle_session(launch + ["--no-session"], env)
-            print("PASS: 信任对话框、步骤归并与点击展开、改动直接列出、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、重启后沿用切换的模型、关闭终端时正常退出并结束命令")
+            print("PASS: 信任对话框、步骤归并与点击展开、改动直接列出、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、/goal 跑到达成、重启后沿用切换的模型、关闭终端时正常退出并结束命令")
     finally:
         if process and process.poll() is None:
             process.kill()

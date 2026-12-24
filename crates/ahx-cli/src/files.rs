@@ -1,4 +1,4 @@
-use ahx_host::ImageContent;
+use ahx_host::{ImageContent, goals};
 use anyhow::{Context, Result, bail};
 use std::{
     fs,
@@ -76,10 +76,14 @@ pub(crate) fn prepare_initial_prompts(
     }
     if !prefix.is_empty() {
         if let Some(first) = prompts.first_mut() {
-            first.content = if first.content.is_empty() {
+            let content = std::mem::take(&mut first.content);
+            first.content = if content.is_empty() {
                 prefix
+            } else if sets_goal(&content) {
+                // 命令写在最前面才认得出来。
+                format!("{content}\n\n{prefix}")
             } else {
-                format!("{prefix}\n\n{}", first.content)
+                format!("{prefix}\n\n{content}")
             };
         } else {
             prompts.push(InitialPrompt {
@@ -99,6 +103,12 @@ pub(crate) fn prepare_initial_prompts(
         }
     }
     Ok(prompts)
+}
+
+/// 是不是要设下目标；条件太长的也算，之后会报错。
+fn sets_goal(content: &str) -> bool {
+    use goals::Command;
+    matches!(Command::read(content), Some(Ok(Command::Set(_)) | Err(_)))
 }
 
 fn resolve_file_path(path: &str, cwd: &Path) -> PathBuf {
@@ -215,6 +225,28 @@ mod tests {
         assert_eq!(prompts[0].images[0].data, "iVBORw0KGgoAAAAA");
         assert_eq!(prompts[1].content, "second");
         assert!(prompts[1].images.is_empty());
+    }
+
+    #[test]
+    fn a_goal_stays_in_front_of_what_comes_with_it() {
+        let root = tempdir().unwrap();
+        fs::write(root.path().join("spec.md"), "the spec").unwrap();
+        let first = |message: &str| {
+            let arguments = vec!["@spec.md".into(), message.into()];
+            let prompts = prepare_initial_prompts(Some("piped".into()), arguments, root.path());
+            prompts.unwrap().remove(0).content
+        };
+        let content = first("/goal follow the spec");
+        assert!(
+            content.starts_with("/goal follow the spec\n\npiped\n\n<file name=\""),
+            "{content}"
+        );
+        assert!(content.contains("the spec\n</file>"), "{content}");
+        // 太长的也是，之后才报得出错。
+        let long = format!("/goal {}", "x".repeat(8_001));
+        assert!(first(&long).starts_with(&long));
+        // 不然就成了设下一个叫 clear 的目标。
+        assert!(first("/goal clear").starts_with("piped"));
     }
 
     #[test]

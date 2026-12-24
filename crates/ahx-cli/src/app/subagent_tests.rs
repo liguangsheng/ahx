@@ -8,8 +8,8 @@ use ahx_host::{CustomMessage, StartupOptions, TrustDecider, TrustDecision, Trust
 use crossterm::event::KeyCode;
 use serde_json::{Value, json};
 use std::{
-    io::{Read, Write},
-    net::TcpListener,
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
     thread,
 };
 use tempfile::TempDir;
@@ -26,18 +26,24 @@ impl TrustDecider for NoTrust {
 /// 开着 `agent` 和 `bash_background` 的界面。服务端答一句 `done`；`answers` 为假时一直不答，
 /// 派出去的就一直在跑。
 pub(super) async fn app(answers: bool) -> (App, TempDir) {
+    app_with(move |_| answers.then(|| "done".into())).await
+}
+
+/// 服务端看过请求体再决定怎么答；返回 None 时一直不答。
+pub(super) async fn app_with(
+    answer: impl Fn(&str) -> Option<String> + Send + 'static,
+) -> (App, TempDir) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     thread::spawn(move || {
         let mut held = Vec::new();
         for mut stream in listener.incoming().flatten() {
-            if answers {
+            if let Some(answer) = answer(&request_body(&mut stream)) {
                 let event = json!({
-                    "choices":[{"index":0, "delta":{"content":"done"}, "finish_reason":"stop"}],
+                    "choices":[{"index":0, "delta":{"content":answer}, "finish_reason":"stop"}],
                     "usage":{"prompt_tokens":900, "completion_tokens":100, "total_tokens":1000}
                 });
                 let body = format!("data: {event}\n\ndata: [DONE]\n\n");
-                let _ = stream.read(&mut [0; 1 << 16]);
                 let _ = write!(
                     stream,
                     "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -69,7 +75,28 @@ pub(super) async fn app(answers: bool) -> (App, TempDir) {
     app.set_live_views(host.live_views);
     app.set_subagents(host.subagents);
     app.jobs = host.jobs;
+    app.goal = Some(host.goal);
     (app, root)
+}
+
+fn request_body(stream: &mut TcpStream) -> String {
+    let mut reader = BufReader::new(stream);
+    let mut length = 0;
+    let mut line = String::new();
+    while reader
+        .read_line(&mut line)
+        .is_ok_and(|_| !line.trim().is_empty())
+    {
+        if let Some((name, value)) = line.split_once(':')
+            && name.eq_ignore_ascii_case("content-length")
+        {
+            length = value.trim().parse().unwrap();
+        }
+        line.clear();
+    }
+    let mut body = vec![0; length];
+    let _ = reader.read_exact(&mut body);
+    String::from_utf8(body).unwrap()
 }
 
 /// 模型派出一个到后台，调用和结果都在会话里。

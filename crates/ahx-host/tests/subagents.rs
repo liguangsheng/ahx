@@ -113,8 +113,8 @@ async fn an_undelivered_report_follows_the_branch() {
     all_done(&host).await;
 
     for (leaf, expected) in [(&after, 1), (&before, 0), (&after, 1)] {
-        let plugin_tools = host.agent.tools().plugin_tools();
-        let branch = host.session_log.branch(Some(leaf), &plugin_tools).unwrap();
+        let plugin_marks = host.agent.tools().plugin_marks();
+        let branch = host.session_log.branch(Some(leaf), &plugin_marks).unwrap();
         host.agent.open_branch(branch.entries);
         turn(&mut host, "and?").await;
         assert_eq!(mentions(&rig, "found it"), expected);
@@ -343,8 +343,8 @@ async fn without_a_session_file_reports_are_kept_in_memory() {
     all_done(&host).await;
 
     let leaf = host.agent.active_leaf_id().unwrap().to_owned();
-    let plugin_tools = host.agent.tools().plugin_tools();
-    let branch = host.session_log.branch(Some(&leaf), &plugin_tools);
+    let plugin_marks = host.agent.tools().plugin_marks();
+    let branch = host.session_log.branch(Some(&leaf), &plugin_marks);
     host.agent.open_branch(branch.unwrap().entries);
     turn(&mut host, "and?").await;
     assert_eq!(mentions(&rig, "found it"), 1);
@@ -421,8 +421,8 @@ async fn a_report_read_back_is_the_one_that_was_sent() {
         assert!(sent.iter().any(|report| report.contains(part)), "{sent:?}");
     }
 
-    let plugin_tools = host.agent.tools().plugin_tools();
-    let branch = host.session_log.branch(Some(&leaf), &plugin_tools);
+    let plugin_marks = host.agent.tools().plugin_marks();
+    let branch = host.session_log.branch(Some(&leaf), &plugin_marks);
     host.agent.open_branch(branch.unwrap().entries);
     turn(&mut host, "and?").await;
     assert_eq!(reports(&rig), sent);
