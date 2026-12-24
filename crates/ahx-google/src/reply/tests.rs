@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 
 fn config() -> GoogleConfig {
     GoogleConfig {
@@ -19,12 +20,11 @@ fn config() -> GoogleConfig {
 #[test]
 fn prompt_feedback_without_a_finish_reason_is_a_provider_error() {
     let mut reply = Reply::new(&config());
-    reply
-        .push(
-            r#"{"promptFeedback":{"blockReason":"SAFETY","blockReasonMessage":"blocked","safetyRatings":[{"category":"HARM_CATEGORY_DANGEROUS_CONTENT","probability":"HIGH"}]}}"#,
-            &mut |_| {},
-        )
-        .unwrap();
+    let chunk = json!({"promptFeedback":{
+        "blockReason":"SAFETY", "blockReasonMessage":"blocked",
+        "safetyRatings":[{"category":"HARM_CATEGORY_DANGEROUS_CONTENT", "probability":"HIGH"}]
+    }});
+    reply.push_chunk(&chunk, &mut |_| {}).unwrap();
     let error = reply.finish().unwrap_err();
     assert!(matches!(error, ModelError::Api(message)
         if message == "Google prompt blocked: SAFETY. blocked. Safety rating: HARM_CATEGORY_DANGEROUS_CONTENT (HIGH)"));
@@ -33,8 +33,10 @@ fn prompt_feedback_without_a_finish_reason_is_a_provider_error() {
 #[test]
 fn stream_without_finish_reason_reports_received_chunk_count() {
     let mut reply = Reply::new(&config());
-    reply.push(r#"{"candidates":[]}"#, &mut |_| {}).unwrap();
-    reply.push(r#"{"candidates":[]}"#, &mut |_| {}).unwrap();
+    for _ in 0..2 {
+        let chunk = json!({"candidates":[]});
+        reply.push_chunk(&chunk, &mut |_| {}).unwrap();
+    }
     assert!(matches!(reply.finish(), Err(ModelError::Response(message))
         if message == "Google stream ended without a finish reason after receiving 2 chunks"));
 }

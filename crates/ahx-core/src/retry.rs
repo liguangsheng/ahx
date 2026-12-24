@@ -28,6 +28,11 @@ static REFUSAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!("(?i){}", patterns.join("|"))).expect("refusal pattern")
 });
 
+/// 模型或者它前面的审核拒绝回答。
+pub(crate) fn is_refusal(error: &str) -> bool {
+    REFUSAL.is_match(error)
+}
+
 /// 一次失败的模型调用。重试判断只接受它，成功的回复因此不会被重发。
 pub(crate) struct CallFailure {
     message: String,
@@ -83,11 +88,6 @@ impl CallFailure {
         matches!(self.kind, FailureKind::Overflow)
     }
 
-    /// 模型或者它前面的审核拒绝回答。
-    fn is_refusal(&self) -> bool {
-        REFUSAL.is_match(&self.message)
-    }
-
     fn classify(message: String, transient: Option<FailureKind>) -> Self {
         let kind = if is_overflow_error(&message) {
             FailureKind::Overflow
@@ -132,7 +132,7 @@ impl RetrySchedule {
     /// 安排下一次重试；`None` 表示不再重试。
     pub(crate) fn next(&mut self, failure: &CallFailure) -> Option<Retry> {
         let max_retries = self.config.max_retries;
-        let refused = failure.is_refusal();
+        let refused = is_refusal(&failure.message);
         if self.attempt >= max_retries || refused && self.refusals >= MAX_REFUSALS {
             return None;
         }
@@ -189,6 +189,23 @@ mod tests {
         })
     }
 
+    /// 没有状态码的当作可以重发；说明里看得出不该的除外。
+    #[test]
+    fn an_error_without_a_status_can_be_retried() {
+        let partial = |message: &str| {
+            let error = ModelError::Api(message.into()).without_status();
+            delays(RetryStrategy::Partial, &CallFailure::from_error(&error))
+        };
+        assert_eq!(partial("all 3 attempt(s) failed"), [10, 10]);
+        for permanent in [
+            "insufficient_quota: pay first",
+            "prompt is too long: 9 tokens > 8 maximum",
+            "blocked: cyber_policy",
+        ] {
+            assert!(partial(permanent).is_empty(), "{permanent}");
+        }
+    }
+
     #[test]
     fn strategy_decides_which_failures_are_retried() {
         let permanent = CallFailure::from_error(&ModelError::Api("HTTP 401: denied".into()));
@@ -230,8 +247,6 @@ mod tests {
     /// 各家的原文，来自真实记录和适配器写下的文本。
     #[test]
     fn refusals_are_told_apart_from_other_failures() {
-        let refused =
-            |text: &str| CallFailure::from_error(&ModelError::Api(text.into())).is_refusal();
         for text in [
             "refusal: The model refused to complete the request",
             "refusal (cyber): This request triggered restrictions on violative cyber content.",
@@ -248,7 +263,7 @@ mod tests {
             "Provider stopped with: IMAGE_PROHIBITED_CONTENT",
             "Google prompt blocked: PROHIBITED_CONTENT",
         ] {
-            assert!(refused(text), "{text}");
+            assert!(is_refusal(text), "{text}");
         }
         for text in [
             "Connection error.: AggregateError (ECONNREFUSED)",
@@ -258,7 +273,7 @@ mod tests {
             "HTTP 401: Invalid API key",
             "Unhandled stop reason: model_context_window_exceeded",
         ] {
-            assert!(!refused(text), "{text}");
+            assert!(!is_refusal(text), "{text}");
         }
     }
 

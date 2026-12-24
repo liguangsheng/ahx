@@ -7,8 +7,8 @@ rust-version.workspace = true
 
 [dependencies]
 ahx-core.workspace = true
+ahx-sse.workspace = true
 async-trait.workspace = true
-eventsource-stream = "0.2"
 futures.workspace = true
 httpdate.workspace = true
 reqwest.workspace = true

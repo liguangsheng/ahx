@@ -5,7 +5,7 @@ use ahx_core::{
     AssistantMessage, CompletionRequest, DeltaSink, Message, Model, ModelError, StopReason,
     StreamDelta, ThinkingSettings, Usage, async_trait,
 };
-use eventsource_stream::{EventStreamError, Eventsource};
+use ahx_sse::{EventStreamError, Stray};
 use futures::TryStreamExt;
 use reply::Reply;
 use reqwest::{Client, Url, header};
@@ -334,7 +334,8 @@ impl Anthropic {
             return reply.finish();
         }
 
-        let mut stream = response.bytes_stream().eventsource();
+        let mut stray = Stray::default();
+        let mut stream = ahx_sse::events(response.bytes_stream(), &mut stray);
         while let Some(event) = stream.try_next().await.map_err(|error| match error {
             EventStreamError::Transport(error) => ModelError::RetryableResponse {
                 message: self.transport(&error, Phase::Stream),
@@ -361,6 +362,14 @@ impl Anthropic {
                 break;
             }
             reply.push(&event.data, on_delta)?;
+        }
+        drop(stream);
+        if !reply.has_finished()
+            && let Some(error) = stray.error()
+        {
+            reply
+                .push_whole(&error, on_delta)
+                .map_err(ModelError::without_status)?;
         }
         reply.finish()
     }

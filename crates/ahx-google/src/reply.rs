@@ -41,16 +41,6 @@ impl Reply {
         }
     }
 
-    pub(super) fn push(
-        &mut self,
-        data: &str,
-        on_delta: &mut ahx_core::DeltaSink<'_>,
-    ) -> Result<(), ModelError> {
-        let chunk: Value =
-            serde_json::from_str(data).map_err(|error| ModelError::Response(error.to_string()))?;
-        self.push_chunk(&chunk, on_delta)
-    }
-
     /// 流式的一段；非流式的整条回复形状相同，就是只有一段。
     pub(super) fn push_chunk(
         &mut self,
@@ -100,6 +90,10 @@ impl Reply {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn has_finished(&self) -> bool {
+        self.finish_reason.is_some()
     }
 
     pub(super) fn finish(self) -> Result<AssistantMessage, ModelError> {

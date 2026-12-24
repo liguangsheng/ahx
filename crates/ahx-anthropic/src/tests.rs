@@ -816,3 +816,32 @@ fn the_error_code_is_kept() {
         "{error}"
     );
 }
+
+/// 网关先占住连接、之后才出错时，正文直接写在流里，和整条回复里的一样读。
+#[tokio::test]
+async fn an_error_written_into_the_stream_reads_the_same_as_a_whole_one() {
+    let failure =
+        br#"{"type":"error","error":{"type":"api_error","message":"prompt is too long"}}"#;
+    let whole = answered(false, "application/json", failure.to_vec()).await;
+    let whole = whole.reply.unwrap_err();
+    assert!(whole.to_string().ends_with("prompt is too long"));
+
+    let events = String::from_utf8(sse_body(false)).unwrap();
+    let begun: String = events.split_inclusive("\n\n").take(3).collect();
+    for before in [": waiting\n\n", &begun] {
+        let body = [before.as_bytes(), failure].concat();
+        let error = answered(true, "text/event-stream", body).await.reply;
+        let error = error.unwrap_err();
+        assert_eq!(error.to_string(), whole.to_string());
+        assert!(error.retry_info().is_some());
+    }
+
+    // 已经说完的，后面跟着什么都不管。
+    let body = [events.as_bytes(), failure].concat();
+    assert!(
+        answered(true, "text/event-stream", body)
+            .await
+            .reply
+            .is_ok()
+    );
+}

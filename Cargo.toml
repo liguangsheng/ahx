@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/ahx-core",
     "crates/ahx-diff",
+    "crates/ahx-sse",
     "crates/ahx-openai",
     "crates/ahx-anthropic",
     "crates/ahx-google",
@@ -35,6 +36,7 @@ ahx-google = { path = "crates/ahx-google" }
 ahx-host = { path = "crates/ahx-host" }
 ahx-memory = { path = "plugins/ahx-memory" }
 ahx-question = { path = "crates/ahx-question" }
+ahx-sse = { path = "crates/ahx-sse" }
 ahx-todo = { path = "plugins/ahx-todo" }
 ahx-tools = { path = "crates/ahx-tools" }
 ahx-view = { path = "crates/ahx-view" }

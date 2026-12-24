@@ -276,6 +276,8 @@ Claude 4.6 及以后的模型自己决定想多久，按 effort 档位调节：�
 
 前两种改完后按 `retry` 重发，`strategy` 是 `none` 时要你再说一句话；第三种要打开自动压缩。Pi 没有前两种和轮次这一条。
 
+有的网关先用心跳占住连接，之后才出错，这时错误只能直接写在流里。ahx 照样读出来，再决定是压缩、重发还是停下；Pi 只看得到流断了。
+
 为兼容旧配置，`enabled`、`baseDelayMs` 和 `maxDelayMs` 仍可使用：`enabled: false` 等同于 `strategy: "none"`，旧的 `baseDelayMs` 配置保留指数退避；设置 `intervalSeconds` 时则使用固定间隔。
 
 `defaultTools` 对应 Pi 的 `defaultTools`，决定启动时的默认工具选择：

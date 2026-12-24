@@ -6,7 +6,7 @@ use ahx_core::{
     AssistantMessage, CompletionRequest, Message, Model, ModelError, TextSink, ThinkingSettings,
     async_trait,
 };
-use eventsource_stream::{EventStreamError, Eventsource};
+use ahx_sse::{EventStreamError, Stray};
 use futures::TryStreamExt;
 use replay::Refused;
 use reply::Reply;
@@ -156,7 +156,8 @@ impl OpenAiResponses {
             return reply.finish();
         }
 
-        let mut stream = response.bytes_stream().eventsource();
+        let mut stray = Stray::default();
+        let mut stream = ahx_sse::events(response.bytes_stream(), &mut stray);
         while let Some(event) = stream.try_next().await.map_err(|error| match error {
             EventStreamError::Transport(error) => self.transport(error, Phase::Stream),
             other => ModelError::Response(other.to_string()),
@@ -165,6 +166,14 @@ impl OpenAiResponses {
                 break;
             }
             reply.push(&event.data, on_delta)?;
+        }
+        drop(stream);
+        if !reply.has_finished()
+            && let Some(error) = stray.error()
+        {
+            reply
+                .push_whole(&error, on_delta)
+                .map_err(ModelError::without_status)?;
         }
         reply.finish()
     }

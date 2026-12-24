@@ -1,3 +1,4 @@
+use crate::retry::is_refusal;
 use crate::types::{
     AssistantMessage, CompletionRequest, DEFAULT_CONTEXT_WINDOW, ReplyUsage, StreamDelta,
     ThinkingSettings, Usage,
@@ -47,11 +48,26 @@ impl ModelError {
             Self::Request(_) | Self::Response(_) | Self::Api(_) => None,
         }
     }
+
+    /// 只有说明、没有状态码的错误，例如网关写在流里的，看不出该不该重发：当作可以，
+    /// 和流断了一样。说明里看得出不该的除外：额度用完了，或者模型拒绝回答。
+    pub fn without_status(self) -> Self {
+        match self {
+            Self::Api(message) if !is_quota_error(&message) && !is_refusal(&message) => {
+                Self::RetryableApi {
+                    message,
+                    status: None,
+                    retry_after_ms: None,
+                }
+            }
+            error => error,
+        }
+    }
 }
 
-pub(crate) fn is_transient_error(error: &str) -> bool {
+fn is_quota_error(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
-    if [
+    [
         "insufficient_quota",
         "quota exceeded",
         "billing",
@@ -60,9 +76,13 @@ pub(crate) fn is_transient_error(error: &str) -> bool {
     ]
     .iter()
     .any(|pattern| lower.contains(pattern))
-    {
+}
+
+pub(crate) fn is_transient_error(error: &str) -> bool {
+    if is_quota_error(error) {
         return false;
     }
+    let lower = error.to_ascii_lowercase();
     [
         "overloaded",
         "server_busy",

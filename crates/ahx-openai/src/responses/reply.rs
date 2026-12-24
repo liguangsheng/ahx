@@ -196,6 +196,10 @@ impl Reply {
         self.finish_response(response, on_delta)
     }
 
+    pub(super) fn has_finished(&self) -> bool {
+        self.finished
+    }
+
     pub(super) fn finish(self) -> Result<AssistantMessage, ModelError> {
         if !self.finished {
             return Err(ModelError::RetryableResponse {

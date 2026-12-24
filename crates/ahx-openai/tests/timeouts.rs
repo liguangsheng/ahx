@@ -1,4 +1,4 @@
-//! 超时语义：只限制空闲，不限制总时长。本地临时服务端，亚秒级超时，不访问外网。
+//! 超时和断流。超时只限制空闲，不限制总时长。本地临时服务端，亚秒级超时，不访问外网。
 
 use ahx_core::{CompletionRequest, Message, Model, ModelError, UserMessage};
 use ahx_openai::{OpenAiCompatible, OpenAiConfig};
@@ -176,4 +176,40 @@ async fn a_whole_reply_cut_off_midway_can_be_retried() {
             }
         }
     }
+}
+
+/// 网关先占住连接、之后才出错时，正文直接写在流里，和整条回复里的一样读。
+#[tokio::test]
+async fn an_error_written_into_the_stream_reads_the_same_as_a_whole_one() {
+    let failure = r#"{"error":{"message":"prompt is too long","code":"too_long"}}"#;
+    let whole = serve(move |stream| {
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n";
+        send(stream, format!("{head}{failure}").as_bytes());
+    });
+    let whole = ask(whole, false).await.unwrap_err();
+    assert!(whole.to_string().ends_with("too_long: prompt is too long"));
+
+    let streamed = async |before: Vec<u8>, after: &'static str| {
+        let url = serve(move |stream| {
+            for part in [SSE_HEAD, &before, failure.as_bytes(), after.as_bytes()] {
+                send(stream, part);
+            }
+        });
+        complete(url).await
+    };
+    let waiting = || b": waiting\n\n".to_vec();
+    for (before, after) in [
+        (waiting(), ""),
+        (delta("half"), ""),
+        (waiting(), "\n\ndata: [DONE]\n\n"),
+    ] {
+        let error = streamed(before, after).await.unwrap_err();
+        assert_eq!(error.to_string(), whole.to_string());
+        assert!(error.retry_info().is_some());
+    }
+
+    // 已经说完的，后面跟着什么都不管。
+    let stop = r#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#;
+    let finished = [delta("ok"), format!("{stop}\n\n").into_bytes()].concat();
+    assert_eq!(streamed(finished, "").await.unwrap().text(), "ok");
 }

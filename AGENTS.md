@@ -15,6 +15,7 @@
 
 - 同一个模型 ID 可以有几种配法：协议、是否流式、参数都写在模型上。所以不要拿 provider 加 ID 去认：手上是 `Config` 用 `Catalog::of`，会话里记着的用 `Catalog::locate`，要记进会话用 `ModelEntry::record`。
 - 适配器的回复有流式和整条 JSON 两种，读出来的 `AssistantMessage` 要完全一样。支持新的内容块或用量字段时两边都加，四个适配器都有对照测试 `a_whole_reply_reads_the_same_as_a_streamed_one`。
+- 流里的错误不一定按 SSE 写：网关先用注释行占住连接，之后才出错，就把 JSON 直接写在后面，没有 `data:`。按规范解析会丢掉它，看上去只是流断了，超长和拒绝都认不出来。读流一律经 `ahx-sse`，没有说完时把 `Stray` 留下的错误当整条 JSON 来读。
 - 历史里带回去的东西，例如推理的密文和编号，服务端可能不认，原样重发永远好不了。怎么改由适配器自己记着（`responses/replay.rs`、`Anthropic::move_images`），改过之后报成可重试的错误，重发仍归 core 的 `retry.rs`；没有可改的了就照原样报错，不然会一直重发。
 - 每次请求花了多少都要记得下来，没用上的也计费。适配器一读到用量就报 `StreamDelta::Usage`：断在半路和被中断的回复，只有靠它才知道花了多少。不进对话的请求（摘要、评估、起会话名）一律经 core 的 `ask_aside`，放到一半丢掉也会记账。
 - 价格按一次请求的大小分档，所以用量逐条记成 `ReplyUsage`，不要先把几次的加起来再算钱。

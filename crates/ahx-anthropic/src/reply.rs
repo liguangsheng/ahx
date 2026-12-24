@@ -123,6 +123,10 @@ impl Reply {
         on_delta(StreamDelta::Usage(self.usage.clone()));
     }
 
+    pub(super) fn has_finished(&self) -> bool {
+        self.ended
+    }
+
     pub(super) fn finish(self) -> Result<AssistantMessage, ModelError> {
         if !self.started {
             return Err(ModelError::Response(

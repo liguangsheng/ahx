@@ -7,7 +7,7 @@ use ahx_core::{
     AssistantMessage, CompletionRequest, Message, Model, ModelError, TextSink, ToolResultMessage,
     UserMessage, async_trait,
 };
-use eventsource_stream::{EventStreamError, Eventsource};
+use ahx_sse::{EventStreamError, Stray};
 use futures::TryStreamExt;
 use reply::Reply;
 use reqwest::header::HeaderValue;
@@ -601,22 +601,33 @@ impl Model for OpenAiCompatible {
         let mut reply = Reply::default();
         reply.set_identity("openai-completions", &self.config.model);
         if is_sse {
-            let mut stream = response.bytes_stream().eventsource();
-            // eventsource 把 reqwest 的错误包在 Transport 里，取出来才能判断是不是超时。
-            while let Some(event) = stream.try_next().await.map_err(|error| match error {
-                EventStreamError::Transport(error) => self.transport(error, Phase::Stream),
-                other => ModelError::Response(other.to_string()),
-            })? {
-                if event.data.trim() == "[DONE]" {
-                    return reply.finish();
+            let (mut stray, mut done) = (Stray::default(), false);
+            let mut stream = ahx_sse::events(response.bytes_stream(), &mut stray);
+            // 解析时把 reqwest 的错误包在 Transport 里，取出来才能判断是不是超时。
+            while !done
+                && let Some(event) = stream.try_next().await.map_err(|error| match error {
+                    EventStreamError::Transport(error) => self.transport(error, Phase::Stream),
+                    other => ModelError::Response(other.to_string()),
+                })?
+            {
+                done = event.data.trim() == "[DONE]";
+                if !done {
+                    reply.push(&event.data, on_delta)?;
                 }
-                reply.push(&event.data, on_delta)?;
             }
+            drop(stream);
             if !reply.has_finished() {
-                return Err(ModelError::RetryableResponse {
-                    message: "stream interrupted before completion".into(),
-                    retry_after_ms: None,
-                });
+                if let Some(error) = stray.error() {
+                    reply
+                        .push(&error, on_delta)
+                        .map_err(ModelError::without_status)?;
+                }
+                if !done {
+                    return Err(ModelError::RetryableResponse {
+                        message: "stream interrupted before completion".into(),
+                        retry_after_ms: None,
+                    });
+                }
             }
         } else {
             let text = response

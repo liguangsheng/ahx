@@ -7,7 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 ahx-core.workspace = true
-eventsource-stream = "0.2"
+ahx-sse.workspace = true
 futures.workspace = true
 httpdate.workspace = true
 reqwest.workspace = true

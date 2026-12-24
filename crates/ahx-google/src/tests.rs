@@ -439,3 +439,33 @@ async fn unusable_whole_replies_say_what_came_back() {
         assert_eq!(error.retry_info().is_some(), retries, "{body}: {error}");
     }
 }
+
+/// 写在流里的错误，按没按格式都和整条回复里的一样读。
+#[tokio::test]
+async fn an_error_written_into_the_stream_reads_the_same_as_a_whole_one() {
+    let failure = br#"{"error":{"code":503,"message":"The model is overloaded"}}"#;
+    let whole = answered(false, "application/json", failure.to_vec()).await;
+    let whole = whole.reply.unwrap_err();
+    assert!(
+        whole
+            .to_string()
+            .ends_with("HTTP 503: The model is overloaded")
+    );
+
+    let events = String::from_utf8(scripted_sse()).unwrap();
+    let begun: String = events.split_inclusive("\n\n").take(1).collect();
+    for before in [": waiting\n\n", &begun, "data: "] {
+        let body = [before.as_bytes(), failure, b"\n\n"].concat();
+        let error = answered(true, "text/event-stream", body).await.reply;
+        assert_eq!(format!("{:?}", error.unwrap_err()), format!("{whole:?}"));
+    }
+
+    // 已经说完的，后面跟着什么都不管。
+    let body = [events.as_bytes(), failure].concat();
+    assert!(
+        answered(true, "text/event-stream", body)
+            .await
+            .reply
+            .is_ok()
+    );
+}

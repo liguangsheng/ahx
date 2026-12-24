@@ -4,7 +4,7 @@ mod request;
 use ahx_core::{
     AssistantMessage, CompletionRequest, Model, ModelError, TextSink, ThinkingSettings, async_trait,
 };
-use eventsource_stream::{EventStreamError, Eventsource};
+use ahx_sse::{EventStreamError, Stray};
 use futures::TryStreamExt;
 use reply::Reply;
 use reqwest::{Client, Url, header, redirect};
@@ -160,6 +160,20 @@ impl Google {
             },
             retry_after_ms: None,
         }
+    }
+
+    /// 收下一段回复。有的网关出错时也回 200，原来的状态码写在正文里。
+    fn push(
+        &self,
+        reply: &mut Reply,
+        chunk: &Value,
+        on_delta: &mut ahx_core::DeltaSink<'_>,
+    ) -> Result<(), ModelError> {
+        if let Some(error) = chunk.get("error").filter(|error| !error.is_null()) {
+            let status = error["code"].as_u64().and_then(|code| code.try_into().ok());
+            return Err(self.request_error(status.unwrap_or(200), None, &chunk.to_string()));
+        }
+        reply.push_chunk(chunk, on_delta)
     }
 
     fn request_error(&self, status: u16, retry_after_ms: Option<u64>, body: &str) -> ModelError {
@@ -321,18 +335,13 @@ impl Model for Google {
                 .text()
                 .await
                 .map_err(|error| self.transport(error, Phase::Body))?;
-            let whole: Value =
-                serde_json::from_str(&text).map_err(|error| broken_reply(&error, &text))?;
-            // 有的网关出错时也回 200，原来的状态码写在正文里。
-            if let Some(error) = whole.get("error").filter(|error| !error.is_null()) {
-                let status = error["code"].as_u64().and_then(|code| code.try_into().ok());
-                return Err(self.request_error(status.unwrap_or(200), None, &text));
-            }
-            reply.push_chunk(&whole, on_delta)?;
+            let whole = serde_json::from_str(&text).map_err(|error| broken_reply(&error, &text))?;
+            self.push(&mut reply, &whole, on_delta)?;
             return reply.finish();
         }
 
-        let mut stream = response.bytes_stream().eventsource();
+        let mut stray = Stray::default();
+        let mut stream = ahx_sse::events(response.bytes_stream(), &mut stray);
         while let Some(event) = stream.try_next().await.map_err(|error| match error {
             EventStreamError::Transport(error) => self.transport(error, Phase::Stream),
             other => ModelError::Response(other.to_string()),
@@ -340,7 +349,16 @@ impl Model for Google {
             if event.data.trim() == "[DONE]" {
                 break;
             }
-            reply.push(&event.data, on_delta)?;
+            let chunk = serde_json::from_str(&event.data)
+                .map_err(|error| ModelError::Response(error.to_string()))?;
+            self.push(&mut reply, &chunk, on_delta)?;
+        }
+        drop(stream);
+        if !reply.has_finished()
+            && let Some(error) = stray.error()
+        {
+            let error = serde_json::from_str(&error).unwrap_or_default();
+            self.push(&mut reply, &error, on_delta)?;
         }
         reply.finish()
     }

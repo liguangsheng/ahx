@@ -61,7 +61,7 @@ name = "ahx-anthropic"
 version = "0.1.0"
 dependencies = [
  "ahx-core",
- "eventsource-stream",
+ "ahx-sse",
  "futures",
  "httpdate",
  "reqwest",
@@ -144,8 +144,8 @@ name = "ahx-google"
 version = "0.1.0"
 dependencies = [
  "ahx-core",
+ "ahx-sse",
  "async-trait",
- "eventsource-stream",
  "futures",
  "httpdate",
  "reqwest",
@@ -201,7 +201,7 @@ name = "ahx-openai"
 version = "0.1.0"
 dependencies = [
  "ahx-core",
- "eventsource-stream",
+ "ahx-sse",
  "futures",
  "httpdate",
  "reqwest",
@@ -214,6 +214,16 @@ dependencies = [
 name = "ahx-question"
 version = "0.1.0"
 dependencies = [
+ "tokio",
+]
+
+[[package]]
+name = "ahx-sse"
+version = "0.1.0"
+dependencies = [
+ "eventsource-stream",
+ "futures",
+ "serde_json",
  "tokio",
 ]
 
