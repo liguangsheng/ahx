@@ -30,9 +30,6 @@ pub(super) struct Item {
     pub(super) content: Vec<Content>,
     #[serde(default)]
     pub(super) summary: Vec<Content>,
-    /// 联网搜索时做了什么，里面有看过的网页。
-    #[serde(default)]
-    pub(super) action: Value,
 }
 
 #[derive(Deserialize)]
@@ -41,9 +38,6 @@ pub(super) struct Content {
     pub(super) kind: Option<String>,
     pub(super) text: Option<String>,
     pub(super) refusal: Option<String>,
-    /// 引用的网页等。只有联网搜索用得到，所以写成什么样都收，不能让整条回复读不出来。
-    #[serde(default)]
-    pub(super) annotations: Value,
 }
 
 #[derive(Deserialize)]

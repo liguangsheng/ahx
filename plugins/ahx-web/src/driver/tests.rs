@@ -1,5 +1,6 @@
 use super::*;
-use crate::test_support::{send, serve};
+use crate::test_support::{answer, send, serve};
+use serde_json::json;
 use std::{io::Write, net::TcpListener};
 
 async fn get(url: &str) -> Result<Outcome, String> {
@@ -99,6 +100,15 @@ async fn a_body_that_never_ends_is_given_up() {
     });
     let error = get(&site).await.unwrap_err();
     assert_eq!(error, "It is larger than 10 MB");
+}
+
+#[tokio::test]
+async fn waiting_for_an_answer_has_an_end() {
+    let (address, _posted) = answer(Vec::new());
+    let (driver, url) = (Driver::new().unwrap(), Url::parse(&address).unwrap());
+    let limit = Duration::from_millis(50);
+    let result = driver.post(&url, ("x-key", "x"), &json!({}), limit).await;
+    assert_eq!(result.unwrap_err(), "No answer within 0s");
 }
 
 #[tokio::test]

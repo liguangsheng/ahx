@@ -246,7 +246,7 @@ Claude 4.6 及以后的模型自己决定想多久，按 effort 档位调节：�
 
 分档计价的模型再加 `tiers`，例如 `"tiers": [{ "inputTokensAbove": 272000, "input": 10, "output": 50, "cacheRead": 1, "cacheWrite": 12.5 }]`：输入（含缓存）超过门槛时，整个请求按这一档计价。
 
-合计里算上每一次请求：子代理的、压缩写摘要的、`/goal` 评估的、起会话名的、联网搜索和读网页的，以及没用上的，例如断在半路、按 Esc 中断、出错后重试掉的。后几种照服务端已经报出的用量算；没报的，例如没连上，或者 OpenAI 的流断在结束之前，就不知道花了多少，不计。
+合计里算上每一次请求：子代理的、压缩写摘要的、`/goal` 评估的、起会话名的、读长网页的，以及没用上的，例如断在半路、按 Esc 中断、出错后重试掉的。后几种照服务端已经报出的用量算；没报的，例如没连上，或者 OpenAI 的流断在结束之前，就不知道花了多少，不计。
 
 输入框的下边线显示上下文占用：粗的一段是已用的，后面写用了多少，右端写窗口大小；超过 70% 变成警告色，超过 90% 变成错误色。占用从日志末尾查找最近一条有效 assistant 用量：优先 `total_tokens`，为 0 时用输入加输出；之后的日志消息按字符数除以 4 向上估算。没有有效用量时估算全部日志；错误和中断回复的用量不拿来量占用，但其内容仍参与估算。启动时和 `/new` 后只有系统提示词的估算。切换模型会更新窗口并保留占用。图片估算按每张 1200 token 计，不做自动缩放。
 
@@ -615,7 +615,7 @@ Describe only what you can see. Quote text exactly.
 
 ### 联网
 
-`web_search` 搜索网页，`web_fetch` 读一个网页，做法照 Claude Code。搜索用模型接口自带的，不用另外配密钥。默认不启用，在设置里加上：
+`web_search` 搜索网页，`web_fetch` 读一个网页。搜索用 [Exa](https://exa.ai)，密钥放在环境变量 `EXA_API_KEY` 里；读网页不用密钥。默认不启用，在设置里加上：
 
 ```json
 {
@@ -623,16 +623,17 @@ Describe only what you can see. Quote text exactly.
 }
 ```
 
-- 搜索另发一次请求，让会话的模型去查，交回几句话和搜到的网页。Claude、GPT（`openai-responses`）和 Gemini 的接口自带搜索，`openai-completions` 没有。
+- 搜索交回最切题的 5 个网页，各有标题、网址和有关的几段原文，加起来约 5000 字。没连上、限流和服务端出错时再试两次。每次约 0.007 美元，由 Exa 收，不在 ahx 的合计里。
+- 可以只搜或者不搜某些网站，写到路径也行，例如 `docs.rs/serde`。限定的路径下面什么都没有时，改成搜整个网站，并告诉模型。
 - 网页由 ahx 自己去取，转成 Markdown。不超过 1 万字的把原文给模型；更长的另发一次请求，让模型照它的问题读完再答，一次读 10 万字，可以接着往下读。
-- 另发的请求 thinking 开到最低，没连上、限流和服务端出错时再试两次。花费记在那次调用上，计入状态栏、`/session` 和目标的合计；搜索按次另收的钱不在里面。
-- `webModel` 指定专门来搜、来读长页的模型，写法同 `/model`，例如 `"webModel": "gateway/claude-haiku-5-5"`。会话的模型不能搜，或者想省一些时用：一个长页有四五万个 token，读它不需要多强的模型。
+- 读长页的请求 thinking 开到最低，没连上、限流和服务端出错时再试两次。花费记在那次调用上，计入状态栏、`/session` 和目标的合计。
+- `webModel` 指定专门来读长页的模型，写法同 `/model`，例如 `"webModel": "gateway/claude-haiku-5-5"`；没写时用会话的。一个长页有四五万个 token，读它不需要多强的模型。
 - 先要 Markdown，没有才转网页。不执行 JavaScript，靠它才画得出来的页面读到的多半是空的，这时会告诉模型。
 - `http` 升成 `https`，写了端口的除外。要跳到别的网站时只告诉模型去了哪里。本机、局域网和要登录的读不了，让模型用 `curl`、`gh`。代理照环境变量 `https_proxy`、`http_proxy` 和 `no_proxy`。
 - PDF、图片等存到临时目录，告诉模型在哪里。最多等 60 秒、取 10 MB；同一个网址 15 分钟内不重新取。
-- 子代理也能用，用它自己的模型。
+- 子代理也能用，读长页用它自己的模型。
 
-与 Claude Code 有意不同的地方：短网页不管是哪个网站都直接给原文；搜索和读网页不跟着会话的 thinking 档位；PDF 和图片只存文件，不把内容当文字给模型。
+读网页的做法照 Claude Code，有意不同的地方：短网页不管是哪个网站都直接给原文；不跟着会话的 thinking 档位；PDF 和图片只存文件，不把内容当文字给模型。搜索也和它不同：它另问一次模型，交回模型写的几句话，这里直接给原文。
 
 ### 目标
 
@@ -773,7 +774,6 @@ ahx --mode json "检查工具调用" > events.jsonl
 | [`ahx-openai`](crates/ahx-openai/README.md) | OpenAI 的 Chat Completions 和 Responses 适配器 |
 | [`ahx-anthropic`](crates/ahx-anthropic/README.md) | Anthropic Messages 适配器 |
 | [`ahx-google`](crates/ahx-google/README.md) | Gemini 适配器 |
-| [`ahx-search`](crates/ahx-search/README.md) | 模型接口自带的联网搜索，由各协议的适配器实现 |
 | [`ahx-sse`](crates/ahx-sse/README.md) | 读服务端用 SSE 发来的回复，适配器共用 |
 | [`ahx-tools`](crates/ahx-tools/README.md) | 内置工具：read、bash、edit、write、grep、find、ls，以及输入框的 !命令、后台命令的登记处 |
 | [`ahx-diff`](crates/ahx-diff/README.md) | 逐行和逐词比较，供 edit、write 工具和界面使用 |

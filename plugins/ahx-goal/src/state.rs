@@ -561,7 +561,7 @@ mod tests {
         }
     }
 
-    /// 工具自己另发的请求，例如联网搜索，也算目标花的。
+    /// 工具自己另发的请求，例如读长网页，也算目标花的。
     #[test]
     fn what_a_tool_asks_for_counts_towards_the_goal() {
         let asked = |tokens| ReplyUsage {
@@ -578,7 +578,7 @@ mod tests {
             timestamp_ms: 0,
             payload: EntryPayload::Message(Message::ToolResult(ToolResultMessage {
                 tool_call_id: "call".into(),
-                tool_name: "web_search".into(),
+                tool_name: "web_fetch".into(),
                 content: String::new(),
                 details: None,
                 is_error: true,

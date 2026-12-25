@@ -13,9 +13,8 @@ use ahx_core::{
 };
 use ahx_google::{Google, GoogleConfig};
 use ahx_openai::{OpenAiCompatible, OpenAiConfig, OpenAiResponses};
-use ahx_search::{Domains, Found, Search};
 use anyhow::{Context, Result, bail};
-use std::{cmp::Reverse, sync::Arc, time::Duration};
+use std::{cmp::Reverse, time::Duration};
 
 pub struct Entry {
     /// /model 接受的名称；同名模型会带 provider 前缀。
@@ -106,9 +105,7 @@ pub struct Switch {
 }
 
 pub struct ConnectedModel {
-    model: Arc<dyn Model>,
-    /// 接口自带搜索的，同一个模型；没有的为 None。
-    search: Option<Arc<dyn Search>>,
+    model: Box<dyn Model>,
     api: String,
     provider: String,
     model_id: String,
@@ -170,133 +167,100 @@ impl Model for ConnectedModel {
     }
 }
 
-impl ConnectedModel {
-    /// 接口自带联网搜索。
-    pub(crate) fn searches(&self) -> bool {
-        self.search.is_some()
-    }
-
-    /// 见 [`Search::search`]；先用 [`searches`](Self::searches) 看有没有。
-    pub(crate) async fn search(
-        &self,
-        request: CompletionRequest<'_>,
-        domains: &Domains,
-        on_delta: &mut DeltaSink<'_>,
-    ) -> Result<Found, ModelError> {
-        match &self.search {
-            Some(search) => search.search(request, domains, on_delta).await,
-            None => Err(ModelError::Request("this API has no web search".into())),
-        }
-    }
-}
-
 /// 启动和切换共用同一条连接路径，两边行为一致；adapter 类型保持在宿主内部。
 pub(crate) fn connect(config: &Config) -> Result<ConnectedModel> {
     config.ensure_supported_api()?;
-    let (model, search): (Arc<dyn Model>, Option<Arc<dyn Search>>) = match config.api.as_str() {
-        "openai-completions" => {
-            let model = Arc::new(
-                OpenAiCompatible::new(OpenAiConfig {
-                    base_url: config.base_url.clone(),
-                    api_key: config.resolve_api_key(),
-                    headers: config.headers.clone(),
-                    model: config.model.clone(),
-                    provider: Some(config.provider.clone()),
-                    display_name: Some(config.model_name.clone()),
-                    thinking: config.thinking.clone(),
-                    context_window: config.context_window,
-                    max_tokens: config.max_tokens,
-                    idle_timeout: Duration::from_secs(config.timeout_seconds),
-                    supports_developer_role: config.supports_developer_role,
-                    stream: config.stream,
-                })
-                .with_context(|| {
-                    format!(
-                        "初始化模型 {} / {} 失败",
-                        config.provider_name, config.model_name
-                    )
-                })?,
-            );
-            (model, None)
-        }
-        "openai-responses" => {
-            let model = Arc::new(
-                OpenAiResponses::new(OpenAiConfig {
-                    base_url: config.base_url.clone(),
-                    api_key: config.resolve_api_key(),
-                    headers: config.headers.clone(),
-                    model: config.model.clone(),
-                    provider: Some(config.provider.clone()),
-                    display_name: Some(config.model_name.clone()),
-                    thinking: config.thinking.clone(),
-                    context_window: config.context_window,
-                    max_tokens: config.max_tokens,
-                    idle_timeout: Duration::from_secs(config.timeout_seconds),
-                    supports_developer_role: config.supports_developer_role,
-                    stream: config.stream,
-                })
-                .with_context(|| {
-                    format!(
-                        "初始化模型 {} / {} 失败",
-                        config.provider_name, config.model_name
-                    )
-                })?,
-            );
-            (Arc::clone(&model) as _, Some(model as _))
-        }
-        "google-generative-ai" => {
-            let model = Arc::new(
-                Google::new(GoogleConfig {
-                    base_url: config.base_url.clone(),
-                    api_key: config.resolve_api_key(),
-                    headers: config.headers.clone(),
-                    provider: config.provider.clone(),
-                    model: config.model.clone(),
-                    display_name: Some(config.model_name.clone()),
-                    context_window: config.context_window,
-                    max_tokens: config.max_tokens,
-                    idle_timeout: Duration::from_secs(config.timeout_seconds),
-                    thinking: config.thinking.clone(),
-                    stream: config.stream,
-                })
-                .with_context(|| {
-                    format!(
-                        "初始化模型 {} / {} 失败",
-                        config.provider_name, config.model_name
-                    )
-                })?,
-            );
-            (Arc::clone(&model) as _, Some(model as _))
-        }
-        "anthropic-messages" => {
-            let model = Arc::new(
-                Anthropic::new(AnthropicConfig {
-                    base_url: config.base_url.clone(),
-                    api_key: config.resolve_api_key(),
-                    headers: config.headers.clone(),
-                    provider: config.provider.clone(),
-                    model: config.model.clone(),
-                    display_name: Some(config.model_name.clone()),
-                    context_window: config.context_window,
-                    max_tokens: config.max_tokens,
-                    idle_timeout: Duration::from_secs(config.timeout_seconds),
-                    thinking: config.thinking.clone(),
-                    stream: config.stream,
-                })
-                .with_context(|| {
-                    format!(
-                        "初始化模型 {} / {} 失败",
-                        config.provider_name, config.model_name
-                    )
-                })?,
-            );
-            (Arc::clone(&model) as _, Some(model as _))
-        }
+    let model: Box<dyn Model> = match config.api.as_str() {
+        "openai-completions" => Box::new(
+            OpenAiCompatible::new(OpenAiConfig {
+                base_url: config.base_url.clone(),
+                api_key: config.resolve_api_key(),
+                headers: config.headers.clone(),
+                model: config.model.clone(),
+                provider: Some(config.provider.clone()),
+                display_name: Some(config.model_name.clone()),
+                thinking: config.thinking.clone(),
+                context_window: config.context_window,
+                max_tokens: config.max_tokens,
+                idle_timeout: Duration::from_secs(config.timeout_seconds),
+                supports_developer_role: config.supports_developer_role,
+                stream: config.stream,
+            })
+            .with_context(|| {
+                format!(
+                    "初始化模型 {} / {} 失败",
+                    config.provider_name, config.model_name
+                )
+            })?,
+        ),
+        "openai-responses" => Box::new(
+            OpenAiResponses::new(OpenAiConfig {
+                base_url: config.base_url.clone(),
+                api_key: config.resolve_api_key(),
+                headers: config.headers.clone(),
+                model: config.model.clone(),
+                provider: Some(config.provider.clone()),
+                display_name: Some(config.model_name.clone()),
+                thinking: config.thinking.clone(),
+                context_window: config.context_window,
+                max_tokens: config.max_tokens,
+                idle_timeout: Duration::from_secs(config.timeout_seconds),
+                supports_developer_role: config.supports_developer_role,
+                stream: config.stream,
+            })
+            .with_context(|| {
+                format!(
+                    "初始化模型 {} / {} 失败",
+                    config.provider_name, config.model_name
+                )
+            })?,
+        ),
+        "google-generative-ai" => Box::new(
+            Google::new(GoogleConfig {
+                base_url: config.base_url.clone(),
+                api_key: config.resolve_api_key(),
+                headers: config.headers.clone(),
+                provider: config.provider.clone(),
+                model: config.model.clone(),
+                display_name: Some(config.model_name.clone()),
+                context_window: config.context_window,
+                max_tokens: config.max_tokens,
+                idle_timeout: Duration::from_secs(config.timeout_seconds),
+                thinking: config.thinking.clone(),
+                stream: config.stream,
+            })
+            .with_context(|| {
+                format!(
+                    "初始化模型 {} / {} 失败",
+                    config.provider_name, config.model_name
+                )
+            })?,
+        ),
+        "anthropic-messages" => Box::new(
+            Anthropic::new(AnthropicConfig {
+                base_url: config.base_url.clone(),
+                api_key: config.resolve_api_key(),
+                headers: config.headers.clone(),
+                provider: config.provider.clone(),
+                model: config.model.clone(),
+                display_name: Some(config.model_name.clone()),
+                context_window: config.context_window,
+                max_tokens: config.max_tokens,
+                idle_timeout: Duration::from_secs(config.timeout_seconds),
+                thinking: config.thinking.clone(),
+                stream: config.stream,
+            })
+            .with_context(|| {
+                format!(
+                    "初始化模型 {} / {} 失败",
+                    config.provider_name, config.model_name
+                )
+            })?,
+        ),
         _ => bail!("{} 协议未支持", config.api),
     };
     Ok(ConnectedModel {
         model,
-        search,
         api: config.api.clone(),
         provider: config.provider.clone(),
         model_id: config.model.clone(),

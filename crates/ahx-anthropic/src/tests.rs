@@ -1,5 +1,3 @@
-mod search;
-
 use super::*;
 use ahx_core::{
     ContentBlock, ImageContent, Message, ModelError, StopReason, ThinkingLevel, ToolDefinition,

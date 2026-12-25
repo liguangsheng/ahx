@@ -1,5 +1,4 @@
 use ahx_core::{AssistantMessage, CompletionRequest, Message, ThinkingLevel};
-use ahx_search::Domains;
 use serde_json::{Value, json};
 
 use super::{super::OpenAiConfig, replay::Refused};
@@ -47,20 +46,6 @@ fn normalize_id_part(part: &str) -> String {
         .collect::<String>()
         .trim_end_matches('_')
         .to_owned()
-}
-
-/// 自带的联网搜索，写在 `tools` 里。
-pub(super) fn web_search(domains: &Domains) -> Value {
-    let mut tool = json!({"type":"web_search"});
-    for (key, names) in [
-        ("allowed_domains", &domains.allowed),
-        ("blocked_domains", &domains.blocked),
-    ] {
-        if !names.is_empty() {
-            tool["filters"][key] = json!(names);
-        }
-    }
-    json!([tool])
 }
 
 pub(super) fn body(

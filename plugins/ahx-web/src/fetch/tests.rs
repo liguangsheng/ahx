@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    Answer,
-    test_support::{send, serve},
-};
+use crate::test_support::{send, serve};
 use ahx_core::{CancellationToken, SessionId};
 use std::sync::Mutex;
 
@@ -15,18 +12,14 @@ struct Reader {
 
 #[async_trait]
 impl Helper for Reader {
-    async fn ask(&self, question: Question<'_>, _: &ToolContext) -> Result<Answer, String> {
-        assert!(question.search.is_none());
+    async fn ask(&self, question: Question<'_>, _: &ToolContext) -> Result<String, String> {
         assert_eq!(question.system, SYSTEM);
         self.asked.lock().unwrap().push(question.message);
         let answer = self.answers.lock().unwrap().pop();
         let Some(answer) = answer else {
             return std::future::pending().await;
         };
-        answer.map_err(str::to_owned).map(|text| Answer {
-            text: text.into(),
-            hits: Vec::new(),
-        })
+        answer.map(str::to_owned).map_err(str::to_owned)
     }
 }
 
@@ -40,7 +33,7 @@ fn tool(answers: Vec<Result<&'static str, &'static str>>) -> (FetchTool, Arc<Rea
         ..Reader::default()
     });
     let tool = FetchTool {
-        web: Web::default(),
+        web: Web::new(None),
         helper: Arc::clone(&reader) as Arc<dyn Helper>,
     };
     (tool, reader)

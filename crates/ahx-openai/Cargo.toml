@@ -7,7 +7,6 @@ rust-version.workspace = true
 
 [dependencies]
 ahx-core.workspace = true
-ahx-search.workspace = true
 ahx-sse.workspace = true
 futures.workspace = true
 httpdate.workspace = true

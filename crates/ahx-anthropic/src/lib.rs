@@ -5,7 +5,6 @@ use ahx_core::{
     AssistantMessage, CompletionRequest, DeltaSink, Message, Model, ModelError, StopReason,
     StreamDelta, ThinkingSettings, Usage, async_trait,
 };
-use ahx_search::{Domains, Found, Search};
 use ahx_sse::{EventStreamError, Stray};
 use futures::TryStreamExt;
 use reply::Reply;
@@ -266,29 +265,17 @@ impl Model for Anthropic {
         on_delta: &mut DeltaSink<'_>,
     ) -> Result<AssistantMessage, ModelError> {
         let messages = request.messages;
-        let result = self.send(self.body(request), on_delta).await;
-        result
-            .map(|found| found.reply)
-            .map_err(|error| self.move_images(error, messages))
-    }
-}
-
-#[async_trait]
-impl Search for Anthropic {
-    async fn search(
-        &self,
-        request: CompletionRequest<'_>,
-        domains: &Domains,
-        on_delta: &mut DeltaSink<'_>,
-    ) -> Result<Found, ModelError> {
-        let mut body = self.body(request);
-        body["tools"] = request::web_search(domains);
-        self.send(body, on_delta).await
+        let result = self.send(request, on_delta).await;
+        result.map_err(|error| self.move_images(error, messages))
     }
 }
 
 impl Anthropic {
-    async fn send(&self, body: Value, on_delta: &mut DeltaSink<'_>) -> Result<Found, ModelError> {
+    async fn send(
+        &self,
+        request: CompletionRequest<'_>,
+        on_delta: &mut DeltaSink<'_>,
+    ) -> Result<AssistantMessage, ModelError> {
         let api_key = self.config.api_key.as_deref().filter(|key| !key.is_empty());
         if api_key.is_none()
             && !self.config.headers.contains_key("x-api-key")
@@ -299,6 +286,7 @@ impl Anthropic {
                 self.config.provider
             )));
         }
+        let body = self.body(request);
         let mut headers = self.config.headers.clone();
         if body["thinking"].get("block_binding").is_some() {
             add_beta(&mut headers, THINKING_BINDING_BETA);

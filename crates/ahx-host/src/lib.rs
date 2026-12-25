@@ -37,6 +37,7 @@ use models::{Catalog, Tuning};
 use prompt::Sources;
 use serde_json::Value;
 use std::{
+    env,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -555,9 +556,7 @@ pub async fn prepare(
         models: catalog.choices(),
     })?;
     let detaches = toolset.has(ahx_background::TOOL_NAME);
-    let online = [ahx_web::SEARCH_TOOL, ahx_web::FETCH_TOOL];
-    let online = online.iter().any(|name| toolset.has(name));
-    let web_problem = online.then(|| toolset.web.librarian.problem()).flatten();
+    let web_problems = toolset.web_problems();
     let Toolset {
         registry,
         files,
@@ -573,7 +572,7 @@ pub async fn prepare(
     } = toolset;
     file_warnings.extend(outdated);
     file_warnings.extend(memory.as_ref().and_then(Memory::problem));
-    file_warnings.extend(web_problem);
+    file_warnings.extend(web_problems);
     let prompt_template = prompt::render(&prompt, &registry, &workspace, &loaded_skills.skills);
     let system_prompt = prompt_template.render(Some(&model));
     let requested_thinking_level = runtime_thinking;
@@ -804,7 +803,7 @@ fn toolset(
         registry.register_plugin(memory.plugin())?;
     }
     let web = Online {
-        pages: Web::default(),
+        pages: Web::new(env::var(ahx_web::SEARCH_KEY).ok()),
         librarian: Arc::new(Librarian::new(Arc::clone(catalog), Arc::clone(config))),
     };
     registry.register_plugin(web.plugin())?;
@@ -853,6 +852,20 @@ impl Toolset {
     /// 选中了这个工具。
     fn has(&self, name: &str) -> bool {
         self.selected.iter().any(|selected| selected == name)
+    }
+
+    /// 选中了联网的工具却用不了、或者没有照设置来的，说明原因。
+    fn web_problems(&self) -> Vec<String> {
+        let keyless = self.has(ahx_web::SEARCH_TOOL) && !self.web.pages.searches();
+        let keyless = keyless.then(|| {
+            format!(
+                "web_search：没有环境变量 {}，搜索用不了；密钥在 https://exa.ai 申请",
+                ahx_web::SEARCH_KEY
+            )
+        });
+        let reads = self.has(ahx_web::FETCH_TOOL);
+        let reader = reads.then(|| self.web.librarian.problem()).flatten();
+        keyless.into_iter().chain(reader).collect()
     }
 
     /// 插件恢复状态要看的条目，见 [`ToolRegistry::plugin_marks`]。

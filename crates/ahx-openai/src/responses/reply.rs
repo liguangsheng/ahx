@@ -3,7 +3,6 @@ mod wire;
 use ahx_core::{
     AssistantMessage, ContentBlock, ModelError, StopReason, StreamDelta, ToolCall, Usage,
 };
-use ahx_search::{Found, Hits};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use wire::{Event, Item, Response, backfill_encrypted_content, encode_text_signature, parse_item};
@@ -28,9 +27,6 @@ pub(super) struct Reply {
     message: AssistantMessage,
     slots: HashMap<usize, Slot>,
     reasoning_by_id: HashMap<String, usize>,
-    hits: Hits,
-    /// 搜索时看过的网页，只有网址。
-    consulted: Vec<String>,
     finished: bool,
 }
 
@@ -48,8 +44,6 @@ impl Reply {
             },
             slots: HashMap::new(),
             reasoning_by_id: HashMap::new(),
-            hits: Hits::default(),
-            consulted: Vec::new(),
             finished: false,
         }
     }
@@ -201,7 +195,7 @@ impl Reply {
         self.finished
     }
 
-    pub(super) fn finish(self) -> Result<Found, ModelError> {
+    pub(super) fn finish(self) -> Result<AssistantMessage, ModelError> {
         if !self.finished {
             return Err(ModelError::RetryableResponse {
                 message: "OpenAI Responses stream ended before a terminal response event".into(),
@@ -228,15 +222,7 @@ impl Reply {
                 "OpenAI Responses stream completed with an unfinished tool call: {name} ({id})"
             )));
         }
-        // 引用过的有标题，也更切题，排在前面。
-        let mut hits = self.hits;
-        for url in &self.consulted {
-            hits.add(None, url);
-        }
-        Ok(Found {
-            reply: self.message,
-            hits: hits.into_vec(),
-        })
+        Ok(self.message)
     }
 
     fn slot_content_index(&self, index: Option<usize>, kind: SlotKind) -> Option<usize> {
@@ -299,12 +285,6 @@ impl Reply {
     }
 
     fn finish_item(&mut self, index: usize, item: Item, raw_item: &str) -> Result<(), ModelError> {
-        if item.kind == "web_search_call" {
-            let sources = item.action["sources"].as_array().into_iter().flatten();
-            let urls = sources.filter_map(|source| source["url"].as_str());
-            self.consulted.extend(urls.map(untracked));
-            return Ok(());
-        }
         self.create_slot(index, &item);
         let Some(slot) = self.slots.remove(&index) else {
             return Ok(());
@@ -341,11 +321,6 @@ impl Reply {
                 }
             }
             ("message", SlotKind::Text) => {
-                let cited = item.content.iter().map(|part| &part.annotations);
-                for page in cited.filter_map(Value::as_array).flatten() {
-                    let url = page["url"].as_str().unwrap_or_default();
-                    self.hits.add(page["title"].as_str(), &untracked(url));
-                }
                 let text = item
                     .content
                     .iter()
@@ -487,13 +462,6 @@ impl Reply {
     }
 }
 
-/// 引用的网址后面都带着 `utm_source=openai`，去掉。
-pub(super) fn untracked(text: &str) -> String {
-    text.replace("?utm_source=openai&", "?")
-        .replace("?utm_source=openai", "")
-        .replace("&utm_source=openai", "")
-}
-
 fn required_index(index: Option<usize>) -> Result<usize, ModelError> {
     index.ok_or_else(|| ModelError::Response("response event did not include output_index".into()))
 }
@@ -557,8 +525,7 @@ mod tests {
                 &mut |_| {},
             )
             .unwrap();
-        let response = reply.finish().unwrap().reply;
-        assert_eq!(response.stop_reason, StopReason::Length);
+        assert_eq!(reply.finish().unwrap().stop_reason, StopReason::Length);
     }
 
     #[test]
@@ -570,7 +537,7 @@ mod tests {
                 &mut |_| {},
             )
             .unwrap();
-        let response = reply.finish().unwrap().reply;
+        let response = reply.finish().unwrap();
         assert_eq!(response.stop_reason, StopReason::Error);
         assert_eq!(
             response.error_message.as_deref(),

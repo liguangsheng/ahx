@@ -1,6 +1,6 @@
 # ahx-anthropic
 
-Anthropic 的 Messages 协议，实现 `ahx_core::Model` 和 `ahx_search::Search`。设置里的 `api` 是 `anthropic-messages`。
+Anthropic 的 Messages 协议，实现 `ahx_core::Model`。设置里的 `api` 是 `anthropic-messages`。
 
 平常不用直接建：`ahx-host` 按 `settings.json` 建好，写法见[根 README 的“配置”](../../README.md#配置)。
 
@@ -44,7 +44,6 @@ assert_eq!(model.name(), "Opus 5.6");
 - **思考**：`adaptive` 打开时发 effort 档位；更早的模型按 token 预算，默认是 1024、2048、8192 和 16384，至少给正文留 1024。
 - **旧的思考块**只在产生它的那段历史里有效。`adaptive` 的请求写明对不上的由服务端丢掉，否则压缩或者换工具之后，整个请求都会报错。这要一个 beta 头，自动加上。
 - **工具结果里的图片**：有的网关不收。它这么说时记下来，以后把图片放在全部结果的后面，并报成可重试的错误。
-- **联网搜索**用 `web_search_20250305`，一次请求最多搜 8 次。更新的版本要靠执行代码来过滤，转发的网关多半没有。
 
 三个适配器共同的规矩，例如用量一读到就要报、流式和整条读出来要一样，见 [AGENTS.md](../../AGENTS.md#模型) 的“模型”一节。
 

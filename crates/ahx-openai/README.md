@@ -5,7 +5,7 @@ OpenAI 的两种协议，各实现一个 `ahx_core::Model`：
 | 类型 | 协议 | 设置里的 `api` |
 | --- | --- | --- |
 | `OpenAiCompatible` | Chat Completions，各种兼容的网关和本地服务也用它 | `openai-completions` |
-| `OpenAiResponses` | Responses，另外实现了 `ahx_search::Search` | `openai-responses` |
+| `OpenAiResponses` | Responses | `openai-responses` |
 
 平常不用直接建：`ahx-host` 按 `settings.json` 建好，写法见[根 README 的“配置”](../../README.md#配置)。
 

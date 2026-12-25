@@ -1,7 +1,7 @@
 //! 在对话流里的记录。执行中和做完都是一行，展开后是问了什么、答了什么。
 //!
 //! ```text
-//! Search rust 1.95 release notes  8 pages                      14s
+//! Search rust 1.95 release notes  5 pages                       1s
 //! Fetch doc.rust-lang.org/stable/releases.html  1.1 MB          9s
 //! ```
 

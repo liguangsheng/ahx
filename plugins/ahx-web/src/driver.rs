@@ -1,7 +1,8 @@
-//! 用 HTTP 取一个网址。只管取回来，不管里面是什么。
+//! 用 HTTP 取一个网址，或者发一份 JSON。只管取回来，不管里面是什么。
 
 use flate2::read::MultiGzDecoder;
 use reqwest::{Client, Response, StatusCode, Url, header, redirect};
+use serde_json::Value;
 use std::{error::Error, io::Read, time::Duration};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -52,9 +53,24 @@ impl Driver {
     }
 
     pub(crate) async fn get(&self, url: Url) -> Result<Outcome, String> {
-        tokio::time::timeout(TIMEOUT, self.follow(url))
-            .await
-            .unwrap_or_else(|_| Err(format!("No answer within {}s", TIMEOUT.as_secs())))
+        within(TIMEOUT, self.follow(url)).await
+    }
+
+    /// 发一份 JSON，把回的都读完，不管是什么状态。`key` 是带着密钥的头。
+    pub(crate) async fn post(
+        &self,
+        url: &Url,
+        key: (&'static str, &str),
+        body: &Value,
+        limit: Duration,
+    ) -> Result<(StatusCode, Vec<u8>), String> {
+        let request = self.0.post(url.clone()).header(key.0, key.1).json(body);
+        within(limit, async {
+            let response = request.send().await.map_err(|error| reason(&error))?;
+            let status = response.status();
+            Ok((status, read(url.clone(), response).await?.body))
+        })
+        .await
     }
 
     async fn follow(&self, mut url: Url) -> Result<Outcome, String> {
@@ -79,6 +95,15 @@ impl Driver {
         }
         Err(format!("Redirected more than {MAX_REDIRECTS} times"))
     }
+}
+
+async fn within<T>(
+    limit: Duration,
+    work: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::time::timeout(limit, work)
+        .await
+        .unwrap_or_else(|_| Err(format!("No answer within {}s", limit.as_secs())))
 }
 
 async fn read(url: Url, mut response: Response) -> Result<Fetched, String> {

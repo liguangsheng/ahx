@@ -61,7 +61,6 @@ name = "ahx-anthropic"
 version = "0.1.0"
 dependencies = [
  "ahx-core",
- "ahx-search",
  "ahx-sse",
  "futures",
  "httpdate",
@@ -142,7 +141,6 @@ name = "ahx-google"
 version = "0.1.0"
 dependencies = [
  "ahx-core",
- "ahx-search",
  "ahx-sse",
  "futures",
  "httpdate",
@@ -167,7 +165,6 @@ dependencies = [
  "ahx-openai",
  "ahx-question",
  "ahx-rename",
- "ahx-search",
  "ahx-todo",
  "ahx-tools",
  "ahx-view",
@@ -201,7 +198,6 @@ name = "ahx-openai"
 version = "0.1.0"
 dependencies = [
  "ahx-core",
- "ahx-search",
  "ahx-sse",
  "futures",
  "httpdate",
@@ -224,13 +220,6 @@ version = "0.1.0"
 dependencies = [
  "ahx-core",
  "tokio",
-]
-
-[[package]]
-name = "ahx-search"
-version = "0.1.0"
-dependencies = [
- "ahx-core",
 ]
 
 [[package]]
@@ -286,7 +275,6 @@ name = "ahx-web"
 version = "0.1.0"
 dependencies = [
  "ahx-core",
- "ahx-search",
  "ahx-view",
  "encoding_rs",
  "flate2",

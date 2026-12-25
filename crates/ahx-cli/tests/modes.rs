@@ -681,18 +681,34 @@ fn proxy(page: String) -> (String, mpsc::Receiver<String>) {
     (url, requests)
 }
 
+/// 网站都经过 `proxy`，模型的服务直接连。
+fn online(
+    server: &MockServer,
+    home: &std::path::Path,
+    workspace: &std::path::Path,
+    proxy: &str,
+) -> std::process::Command {
+    let mut command = command(server, home, workspace);
+    command
+        .env("http_proxy", proxy)
+        .env("https_proxy", proxy)
+        .env("no_proxy", "127.0.0.1")
+        .stdin(Stdio::null());
+    command
+}
+
+fn long_page() -> String {
+    format!("<h1>Guide</h1>{}", "<p>One more line.</p>".repeat(1_000))
+}
+
 /// 长网页由另一次请求读，会话只收到它的回答；那次请求花的写在工具的事件和会话里。
 #[test]
 fn a_long_page_is_read_in_a_request_of_its_own() {
     let (home, workspace) = layout();
-    let page = format!("<h1>Guide</h1>{}", "<p>One more line.</p>".repeat(1_000));
-    let (proxy, fetched) = proxy(page);
-    let server = MockServer::start(Scenario::ReadPage);
-    let output = command(&server, home.path(), workspace.path())
-        .env("http_proxy", proxy)
-        .env("no_proxy", "127.0.0.1")
+    let (proxy, fetched) = proxy(long_page());
+    let server = MockServer::start(Scenario::Online);
+    let output = online(&server, home.path(), workspace.path(), &proxy)
         .args(["--mode", "json", "--tools", "web_fetch", "look"])
-        .stdin(Stdio::null())
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(0));
@@ -729,6 +745,97 @@ fn a_long_page_is_read_in_a_request_of_its_own() {
     let asked = &result["message"]["asked"];
     assert_eq!(asked[0]["model"], "test-model");
     assert_eq!(asked[0]["usage"]["totalTokens"], 4);
+}
+
+/// 子代理读长网页也用它自己的模型，花的记在它的会话里。
+#[test]
+fn a_subagent_reads_a_long_page_with_its_own_model() {
+    let (home, workspace) = layout();
+    let server = MockServer::start(Scenario::Online);
+    let settings = json!({
+        "defaultTools":["+agent", "+web_fetch"],
+        "providers":{"p":{
+            "api":"openai-completions", "baseUrl":server.url, "apiKey":"x",
+            "models":{"other":{"model":"other-id"}}
+        }}
+    });
+    fs::write(home.path().join("settings.json"), settings.to_string()).unwrap();
+    let (proxy, _fetched) = proxy(long_page());
+    let output = online(&server, home.path(), workspace.path(), &proxy)
+        .args(["--print", "look"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+
+    let requests = server.requests();
+    let models: Vec<_> = requests.iter().map(|request| &request["model"]).collect();
+    let (own, others) = ("test-model", "other-id");
+    assert_eq!(models, [own, others, others, others, own]);
+    assert!(requests[2]["tools"].is_null(), "第三次是在读网页");
+
+    let files = session_files(home.path());
+    let [theirs, main] = files.as_slice() else {
+        panic!("{files:#?}");
+    };
+    assert!(!fs::read_to_string(main).unwrap().contains("\"asked\""));
+    let entries = read_session(theirs);
+    let result = |entry: &&Value| entry["message"]["role"] == "toolResult";
+    let result = entries.iter().find(result).unwrap();
+    assert_eq!(result["message"]["asked"][0]["model"], others);
+}
+
+/// 联网的工具用不了，或者没有照设置来，启动时就说；没打开的不说。
+#[test]
+fn what_keeps_a_web_tool_from_working_is_said_at_the_start() {
+    let (home, workspace) = layout();
+    fs::write(home.path().join("settings.json"), r#"{"webModel":"nope"}"#).unwrap();
+    let server = MockServer::start(Scenario::Thinking);
+    for (tool, expected) in [
+        ("web_search", "web_search：没有环境变量 EXA_API_KEY"),
+        ("web_fetch", "webModel：没有叫 nope 的模型"),
+        ("read", ""),
+    ] {
+        let args = ["--print", "--tools", tool, "hi"];
+        let output = invoke(&server, home.path(), workspace.path(), &args, None);
+        let warnings = String::from_utf8(output.stderr).unwrap();
+        assert!(warnings.contains(expected), "{warnings}");
+        assert_eq!(
+            warnings.lines().count(),
+            usize::from(tool != "read"),
+            "{warnings}"
+        );
+    }
+}
+
+/// 密钥在环境变量里。没有时告诉模型，由它转告；有就去问，这里到代理为止。
+#[test]
+fn searching_takes_its_key_from_the_environment() {
+    let (home, workspace) = layout();
+    let server = MockServer::start(Scenario::Online);
+    let args = ["--print", "--tools", "web_search", "look"];
+    let output = invoke(&server, home.path(), workspace.path(), &args, None);
+    assert_eq!(output.status.code(), Some(0));
+    let requests = server.requests();
+    let result = requests[1]["messages"].as_array().unwrap().last().unwrap();
+    let result = result["content"].as_str().unwrap();
+    assert!(
+        result.starts_with("Search failed: EXA_API_KEY is not set."),
+        "{result}"
+    );
+
+    let (proxy, asked) = proxy(String::new());
+    let mut searching = online(&server, home.path(), workspace.path(), &proxy)
+        .env("EXA_API_KEY", "x")
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let line = asked.recv_timeout(Duration::from_secs(10));
+    searching.kill().unwrap();
+    let output = searching.wait_with_output().unwrap();
+    assert_eq!(line.unwrap(), "CONNECT api.exa.ai:443 HTTP/1.1");
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
 }
 
 fn send_signal(signal: &str, pid: &str) -> bool {

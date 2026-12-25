@@ -1,22 +1,6 @@
 use crate::AnthropicConfig;
 use ahx_core::{CompletionRequest, ImageContent, Message, ThinkingLevel};
-use ahx_search::Domains;
 use serde_json::{Value, json};
-
-/// 自带的联网搜索，写在 `tools` 里。更新的版本要靠执行代码来过滤结果，转发的网关多半没有。
-pub(crate) fn web_search(domains: &Domains) -> Value {
-    // 一次请求里最多搜几次，同 Claude Code。
-    let mut tool = json!({"type":"web_search_20250305", "name":"web_search", "max_uses":8});
-    for (key, names) in [
-        ("allowed_domains", &domains.allowed),
-        ("blocked_domains", &domains.blocked),
-    ] {
-        if !names.is_empty() {
-            tool[key] = json!(names);
-        }
-    }
-    json!([tool])
-}
 
 /// `images_apart`：对方不收工具结果里的图片，要放在全部结果的后面。
 pub(crate) fn body(

@@ -32,7 +32,7 @@ pub enum Scenario {
     TodoPlan,
     Delegate,
     Goal,
-    ReadPage,
+    Online,
 }
 
 pub struct MockServer {
@@ -223,17 +223,31 @@ fn serve(
             };
             vec![json!({"choices":[{"index":0, "delta":delta, "finish_reason":reason}]})]
         }
-        // 会话让读一页，读长页的那次请求没有带工具。
-        Scenario::ReadPage => {
-            let (delta, reason) = if request["tools"].is_null() {
+        // 给了 agent 就派子代理去读，给了 web_search 就搜，否则自己读。读长页的那次请求没有带工具。
+        Scenario::Online => {
+            let tools = request["tools"].as_array();
+            let offers = |name: &str| {
+                let mut tools = tools.into_iter().flatten();
+                tools.any(|tool| tool["function"]["name"] == name)
+            };
+            let (delta, reason) = if tools.is_none() {
                 (json!({"content":"It adds sites."}), "stop")
             } else if request["messages"].as_array().unwrap().last().unwrap()["role"] == "tool" {
                 (json!({"content":"ok"}), "stop")
             } else {
-                let input = json!({"url":"http://docs.example:8080/guide", "prompt":"what is new"});
+                let (name, input) = if offers("agent") {
+                    let task =
+                        json!({"description":"Read it", "prompt":"Read it.", "model":"other"});
+                    ("agent", task)
+                } else if offers("web_search") {
+                    ("web_search", json!({"query":"rust 1.95"}))
+                } else {
+                    let page = "http://docs.example:8080/guide";
+                    ("web_fetch", json!({"url":page, "prompt":"what is new"}))
+                };
                 let call = json!({
-                    "index":0, "id":"call-fetch", "type":"function",
-                    "function":{"name":"web_fetch", "arguments":input.to_string()}
+                    "index":0, "id":"call-online", "type":"function",
+                    "function":{"name":name, "arguments":input.to_string()}
                 });
                 (json!({"tool_calls":[call]}), "tool_calls")
             };

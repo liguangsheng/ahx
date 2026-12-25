@@ -1,6 +1,6 @@
 # ahx-google
 
-Gemini 的 `generateContent` 协议，实现 `ahx_core::Model` 和 `ahx_search::Search`。设置里的 `api` 是 `google-generative-ai`。
+Gemini 的 `generateContent` 协议，实现 `ahx_core::Model`。设置里的 `api` 是 `google-generative-ai`。
 
 平常不用直接建：`ahx-host` 按 `settings.json` 建好，写法见[根 README 的“配置”](../../README.md#配置)。
 
@@ -42,7 +42,6 @@ assert_eq!(model.api(), Some("google-generative-ai"));
 - 工具参数的 JSON Schema 里，`const` 改成只有一个值的 `enum`，同 Pi。
 - 有的网关出错时状态码也是 200，原来的状态码写在正文里，照样读出来分类。
 - 工具结果里的图片，接在全部结果后面。
-- 联网搜索用 `google_search`，不能按网站过滤，`Domains` 不起作用，只能在话里说。
 
 三个适配器共同的规矩，例如用量一读到就要报、流式和整条读出来要一样，见 [AGENTS.md](../../AGENTS.md#模型) 的“模型”一节。
 

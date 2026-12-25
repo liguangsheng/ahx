@@ -72,7 +72,7 @@ pub(crate) struct Settings {
     pub(crate) auto_name: AutoName,
     /// 旧键，只用来提醒：以前照它自动生效，悄悄忽略的话，用户会以为还在起作用。
     pub(crate) agents_strict: Option<serde_json::Value>,
-    /// 联网时由哪个模型来搜、来读长页，写法同 `/model`；没写时是会话正在用的。
+    /// 由哪个模型来读长网页，写法同 `/model`；没写时是会话正在用的。
     pub(crate) web_model: Option<String>,
     pub(crate) retry: RetrySettings,
     pub(crate) compaction: CompactionSettingsConfig,
