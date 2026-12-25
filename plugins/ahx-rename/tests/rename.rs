@@ -386,14 +386,18 @@ async fn only_a_session_that_starts_here_is_named() {
         assert_eq!(rig.asked().len(), times, "{context:?}");
     }
 
-    // 压缩掉的看摘要，目标算用户说的话。
+    // 压缩掉的看摘要，目标算用户说的话，一轮里只看最后一段答复。
     let rig = rig(false, &["名字"], 1);
     rig.rename.on_entry(&summary);
     rig.rename.on_entry(&goal);
+    for text in ["先跑一遍。", "", "全绿了。"] {
+        let answer = Message::Assistant(reply(text));
+        rig.rename.on_entry(&entry(EntryPayload::Message(answer)));
+    }
     assert!(rig.rename.again().await);
     rig.news().await;
     assert_eq!(
         rig.asked(),
-        ["Assistant: 在清理旧日志\n\nUser: /goal 测试全绿"]
+        ["Assistant: 在清理旧日志\n\nUser: /goal 测试全绿\nAssistant: 全绿了。"]
     );
 }
