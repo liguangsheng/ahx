@@ -10,6 +10,7 @@ use crate::{
     compaction::{CompactionError, SummaryOptions, summarize_request, summary_prompt},
     model::stamp,
     new_entry_id, now_iso8601, now_unix_ms,
+    queue::Choices,
     retry::{self, CallFailure, RetrySchedule},
     types::Asked,
 };
@@ -631,12 +632,41 @@ impl Agent {
         temperature: Option<f32>,
         max_tool_rounds: Option<usize>,
     ) {
-        self.model = Box::new(model);
+        self.replace_model(Box::new(model), temperature, max_tool_rounds);
+    }
+
+    fn replace_model(
+        &mut self,
+        model: Box<dyn Model>,
+        temperature: Option<f32>,
+        max_tool_rounds: Option<usize>,
+    ) {
+        self.model = model;
         self.refresh_system_prompt();
         self.config.temperature = temperature;
         self.config.max_tool_rounds = max_tool_rounds;
         self.thinking_level = self.model.thinking_settings().clamp(self.thinking_level);
         self.context_usage.context_window = self.model.context_window();
+    }
+
+    /// 换上用户选的模型和 thinking 档位，记进会话，见 [`AgentQueue::choose_model`]。
+    /// 一轮开始时，和插件让它接着跑时会自己换；空闲时宿主调用它，不必等到下一轮。
+    pub fn settle_choices(&mut self, mut emit: impl FnMut(AgentEvent)) {
+        let Choices {
+            model,
+            thinking_level,
+        } = self.queue.take_choices();
+        if let Some(chosen) = model {
+            let alias = chosen.alias.as_deref();
+            self.replace_model(chosen.model, chosen.temperature, chosen.max_tool_rounds);
+            self.record_model_change(&chosen.provider, &chosen.model_id, alias);
+            emit(AgentEvent::ContextUsageChanged {
+                context_usage: self.context_usage,
+            });
+        }
+        if let Some(level) = thinking_level {
+            self.set_thinking_level(level);
+        }
     }
 
     pub fn tools(&self) -> &ToolRegistry {
@@ -851,6 +881,8 @@ impl Agent {
                 }
             }
             if goes_on {
+                // 接着跑的算下一轮。先换模型再看要不要压缩：窗口可能变小了。
+                self.settle_choices(&mut *emit);
                 // 先压缩再写进它的话，免得刚写就被压掉。
                 self.compact_if_full(cancellation, emit).await;
             }
@@ -920,6 +952,7 @@ impl Agent {
         cancellation: CancellationToken,
         mut emit: impl FnMut(AgentEvent) + Send,
     ) -> TurnResult {
+        self.settle_choices(&mut emit);
         let blank = match &input {
             Some(
                 Message::User(UserMessage { content }) | Message::UserWithImages { content, .. },

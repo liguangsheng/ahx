@@ -4,7 +4,7 @@ use super::*;
 use crate::test_support::{
     self, chord, ctrl, entry, last_notice, outline, press, submit, type_text, user,
 };
-use ahx_core::{EntryLog, EntryPayload};
+use ahx_core::{CustomMessage, EntryLog, EntryPayload};
 use crossterm::event::{KeyCode, KeyModifiers};
 
 async fn model_app() -> App {
@@ -135,20 +135,68 @@ async fn cycling_with_a_single_model_says_so() {
     assert_eq!(last_notice(&app), "Only one model available");
 }
 
+/// 请求进行中也能选：正在跑的这一轮照旧，结束之后马上换上，那时才记进会话。
+/// 连着选了几次的，只算最后一次。
 #[tokio::test]
-async fn models_do_not_change_during_a_request_but_thinking_does() {
-    let mut app = model_app().await;
-    app.thinking_levels = vec![ThinkingLevel::Off, ThinkingLevel::High];
-    submit(&mut app, "hello").await;
-    assert!(app.main.busy);
-    assert!(!app.switch_model(0).await);
-    submit(&mut app, "/model glm").await;
-    assert_eq!(app.main.model, "test-model");
-    // 档位在下一轮开始时生效。
+async fn what_is_chosen_during_a_request_waits_for_the_turn_to_end() {
+    let mut app = test_support::app();
+    app.catalog = test_support::catalog_from_settings(REASONING).await;
+    let before = app.main.context_usage.context_window;
+    start_running(&mut app).await;
+    submit(&mut app, "/model plain").await;
+    assert_eq!(last_notice(&app), "Switched to plain from the next turn");
+    ctrl(&mut app, 'l').await;
+    type_text(&mut app, "reas").await;
+    press(&mut app, KeyCode::Enter).await;
+    assert!(app.main.dialog.is_none());
+    let said = "Switched to reasoner from the next turn";
+    assert_eq!(last_notice(&app), said);
+    // 档位按选好的模型来，跟它一起换。
     chord(&mut app, KeyModifiers::SHIFT, KeyCode::BackTab).await;
-    assert_eq!(app.main.thinking_level, ThinkingLevel::High);
-    assert_eq!(last_notice(&app), "Thinking level: high");
-    app.shutdown().await;
+    assert_eq!(last_notice(&app), "Thinking level: low");
+    assert_eq!(app.main.model, "reasoner");
+    // 上下文还是按正在用的模型量。
+    assert_eq!(app.main.context_usage.context_window, before);
+    assert!(app.main.busy && app.agent.try_lock().is_err());
+
+    press(&mut app, KeyCode::Esc).await;
+    let agent = Arc::clone(&app.agent);
+    let agent = agent.lock().await;
+    assert_eq!(agent.model_name(), "reasoner");
+    assert_eq!(agent.thinking_level(), ThinkingLevel::Low);
+    let entries = agent.entries().iter();
+    let kinds = entries.map(|entry| match &entry.payload {
+        EntryPayload::Message(Message::User(user)) => user.content.clone(),
+        EntryPayload::Message(_) => "reply".into(),
+        EntryPayload::TurnStatus { outcome, .. } => outcome.clone(),
+        EntryPayload::ModelChange { model_id, .. } => model_id.clone(),
+        EntryPayload::ThinkingLevelChange { level } => level.to_string(),
+        other => panic!("{other:?}"),
+    });
+    let expected = ["hello", "reply", "Cancelled", "reasoner", "low"];
+    assert_eq!(kinds.collect::<Vec<_>>(), expected);
+    drop(agent);
+    app.drain_events();
+    assert_eq!(app.main.context_usage.context_window, 4096);
+}
+
+/// 不用等到说下一句话：这一轮一结束就换上，`/new`、`/compact` 用的也是它。
+#[tokio::test]
+async fn the_chosen_model_is_in_place_as_soon_as_the_turn_ends() {
+    let mut app = model_app().await;
+    start_running(&mut app).await;
+    ctrl(&mut app, 'p').await;
+    let chosen = app.main.model.clone();
+    press(&mut app, KeyCode::Esc).await;
+    assert_eq!(app.agent.lock().await.model_name(), chosen);
+}
+
+/// 说一句话，等它真的跑起来。
+async fn start_running(app: &mut App) {
+    submit(app, "hello").await;
+    while app.agent.try_lock().is_ok() {
+        tokio::task::yield_now().await;
+    }
 }
 
 const REASONING: &str = r#"{
@@ -186,11 +234,19 @@ async fn the_thinking_picker_lists_what_the_model_supports() {
 
     // 换到不支持 thinking 的模型：档位归零，占用保留，窗口按新模型算。
     app.set_thinking_level(High);
-    app.main.context_usage.used_tokens = 37;
+    app.agent_queue.leave(CustomMessage {
+        custom_type: "note".into(),
+        content: "said before".into(),
+        display: false,
+        details: None,
+    });
+    app.settle_notices().await;
+    let used = app.main.context_usage.used_tokens;
+    assert!(used > 0);
     let plain = app.catalog.exact("plain").unwrap();
     assert!(app.switch_model(plain).await);
     assert_eq!(app.main.thinking_level, Off);
-    assert_eq!(app.main.context_usage.used_tokens, 37);
+    assert_eq!(app.main.context_usage.used_tokens, used);
     assert_eq!(app.main.context_usage.context_window, 2048);
 }
 

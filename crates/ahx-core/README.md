@@ -128,7 +128,7 @@ assert_eq!(registry.names(), ["count"]);
 | --- | --- |
 | `Agent` | 一段对话。`run_turn` 跑一轮，`run_queued` 为排着的话或后台的结果起一轮，`compact` 压缩，`set_model` 换模型，`open_branch` 换分支 |
 | `AgentEvent` | 跑的时候发生的每件事 |
-| `AgentQueue` | 从外面递进去的东西：`steer` 插进这一轮，`follow_up` 等这一轮结束，`post`、`leave` 送后台的结果，`name` 送会话名 |
+| `AgentQueue` | 从外面递进去的东西：`steer` 插进这一轮，`follow_up` 等这一轮结束，`post`、`leave` 送后台的结果，`name` 送会话名，`choose_model`、`choose_thinking_level` 送用户选好的，下一轮开始换上 |
 | `EntryLog` | 会话的全部条目存在哪里，由宿主实现；`Agent` 只留着上下文用得到的 |
 | `Model` | 适配器实现它。增量只用于显示，返回的整条回复才进历史 |
 | `ToolRegistry` | 先登记全部工具，再用 `retain_ordered` 留下选中的。工具一个都没选中的插件不启用，本来就没有工具的总是启用 |
@@ -151,7 +151,7 @@ assert_eq!(registry.names(), ["count"]);
 | `src/context.rs` | 从会话条目得出发给模型的消息，估算占了多少 |
 | `src/compaction/` | 什么时候压缩、留下哪些、摘要怎么写 |
 | `src/retry.rs` | 哪些失败值得重发，隔多久 |
-| `src/queue.rs` | 从外面递进来的话和通知 |
+| `src/queue.rs` | 从外面递进来的话、通知和选好的模型 |
 | `src/model.rs`、`src/plugin.rs`、`src/types.rs` | 各个 trait 和数据类型 |
 
 ## 测试

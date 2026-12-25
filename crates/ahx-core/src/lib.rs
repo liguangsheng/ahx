@@ -24,7 +24,7 @@ pub use plugin::{
     Boundary, History, Plugin, PluginManifest, Plugins, RegistryError, Stopping, Tool, ToolError,
     ToolOutput, ToolPrompt, ToolRegistry,
 };
-pub use queue::{AgentQueue, Naming, QueueSnapshot, Receipt};
+pub use queue::{AgentQueue, ChosenModel, Naming, QueueSnapshot, Receipt};
 pub use tokio_util::sync::CancellationToken;
 pub use types::{
     AgentConfig, AgentEvent, AssistantMessage, BashExecutionMessage, CompletionRequest,

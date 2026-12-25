@@ -1,10 +1,10 @@
 use ahx_core::{
-    Agent, AgentConfig, AgentEvent, AssistantMessage, Branch, CancellationToken, CompactionReason,
-    CompactionSettings, CompletionRequest, ContentBlock, EntryPayload, Message, Model, ModelError,
-    Plugin, PluginManifest, RegistryError, ReplyUsage, RetryConfig, RetryStrategy, StopReason,
-    TextSink, ThinkingFormat, ThinkingLevel, ThinkingSettings, Tool, ToolCall, ToolContext,
-    ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnEndReason, Usage, async_trait,
-    project_entries,
+    Agent, AgentConfig, AgentEvent, AssistantMessage, Branch, CancellationToken, ChosenModel,
+    CompactionReason, CompactionSettings, CompletionRequest, ContentBlock, EntryPayload, Message,
+    Model, ModelError, Plugin, PluginManifest, RegistryError, ReplyUsage, RetryConfig,
+    RetryStrategy, StopReason, TextSink, ThinkingFormat, ThinkingLevel, ThinkingSettings, Tool,
+    ToolCall, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolRegistry, TurnEndReason,
+    Usage, async_trait, project_entries,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -2116,6 +2116,128 @@ async fn switching_model_keeps_committed_history() {
     assert!(matches!(&seen[0], Message::User(user) if user.content == "one"));
     assert!(matches!(&seen[1], Message::Assistant(message) if message.text() == "first answer"));
     assert!(matches!(&seen[2], Message::User(user) if user.content == "two"));
+}
+
+fn chosen(script: &Arc<Mutex<Script>>, model_id: &str) -> ChosenModel {
+    ChosenModel {
+        model: Box::new(MockModel {
+            script: Arc::clone(script),
+        }),
+        temperature: None,
+        max_tool_rounds: None,
+        provider: "p".into(),
+        model_id: model_id.into(),
+        alias: Some(format!("my-{model_id}")),
+    }
+}
+
+/// 换了什么模型和档位，在哪条消息前面。
+fn changes(agent: &Agent) -> Vec<String> {
+    let entries = agent.entries().iter();
+    entries
+        .map(|entry| match &entry.payload {
+            EntryPayload::ModelChange {
+                provider,
+                model_id,
+                alias,
+            } => format!("{provider}/{model_id} {}", alias.as_deref().unwrap_or("-")),
+            EntryPayload::ThinkingLevelChange { level } => level.to_string(),
+            EntryPayload::Message(Message::User(user)) => user.content.clone(),
+            _ => "…".into(),
+        })
+        .collect()
+}
+
+/// 请求进行中选的，这一轮照旧，下一轮开始才换上、记进会话。连着选了几次的只算最后一次。
+#[tokio::test]
+async fn a_model_chosen_during_a_turn_takes_over_at_the_next_one() {
+    let call = ToolCall {
+        thought_signature: None,
+        id: "call-1".into(),
+        name: "echo".into(),
+        arguments: json!({"value": "ok"}),
+    };
+    let first = scripted(vec![
+        Ok(response("", vec![call])),
+        Ok(response("first answer", vec![])),
+    ]);
+    let passed_over = scripted(vec![]);
+    let second = scripted_with_context(vec![Ok(response("second answer", vec![]))], 64_000);
+    let mut registry = ToolRegistry::new();
+    registry.register_plugin(TestPlugin).unwrap();
+    let mut agent = Agent::new(
+        MockModel {
+            script: Arc::clone(&first),
+        },
+        registry,
+        AgentConfig {
+            thinking_level: ThinkingLevel::High,
+            ..AgentConfig::default()
+        },
+    );
+    let queue = agent.queue_handle();
+    agent
+        .run_turn("one", CancellationToken::new(), |event| {
+            if matches!(event, AgentEvent::ToolCallStarted { .. }) {
+                queue.choose_model(chosen(&passed_over, "passed-over"));
+                queue.choose_model(chosen(&second, "second"));
+                queue.choose_thinking_level(ThinkingLevel::Low);
+            }
+        })
+        .await;
+    assert_eq!(
+        first.lock().unwrap().thinking_levels,
+        [ThinkingLevel::High; 2]
+    );
+    assert_eq!(changes(&agent), ["one", "…", "…", "…"]);
+
+    let mut windows = Vec::new();
+    agent
+        .run_turn("two", CancellationToken::new(), |event| {
+            if let AgentEvent::ContextUsageChanged { context_usage } = event {
+                windows.push(context_usage.context_window);
+            }
+        })
+        .await;
+    assert!(passed_over.lock().unwrap().requests.is_empty());
+    assert_eq!(first.lock().unwrap().requests.len(), 2);
+    let second = second.lock().unwrap();
+    assert_eq!(second.requests[0].len(), 5);
+    assert_eq!(second.thinking_levels, [ThinkingLevel::Low]);
+    assert_eq!(windows, [64_000; 3]);
+    let expected = [
+        "one",
+        "…",
+        "…",
+        "…",
+        "p/second my-second",
+        "low",
+        "two",
+        "…",
+    ];
+    assert_eq!(changes(&agent), expected);
+}
+
+/// 空闲时宿主可以叫它马上换。换到别的会话之后，先前选的不算了。
+#[test]
+fn choices_can_be_settled_at_once_and_do_not_outlive_the_session() {
+    let model = || MockModel {
+        script: scripted(vec![]),
+    };
+    let mut agent = Agent::new(model(), ToolRegistry::new(), AgentConfig::default());
+    let queue = agent.queue_handle();
+    queue.choose_model(chosen(&scripted_with_context(vec![], 64_000), "second"));
+    agent.settle_choices(|_| {});
+    assert_eq!(agent.context_usage().context_window, 64_000);
+    assert_eq!(changes(&agent), ["p/second my-second"]);
+    agent.settle_choices(|event| panic!("没有要换的：{event:?}"));
+
+    queue.choose_model(chosen(&scripted(vec![]), "third"));
+    queue.choose_thinking_level(ThinkingLevel::High);
+    agent.replace_session(agent.session_id(), Vec::new());
+    agent.settle_choices(|event| panic!("不该还记着：{event:?}"));
+    assert_eq!(agent.context_usage().context_window, 64_000);
+    assert!(changes(&agent).is_empty());
 }
 
 #[tokio::test]

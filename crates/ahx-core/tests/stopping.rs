@@ -3,7 +3,7 @@
 mod common;
 
 use ahx_core::{
-    Agent, AgentConfig, AgentEvent, AgentQueue, AssistantMessage, CancellationToken,
+    Agent, AgentConfig, AgentEvent, AgentQueue, AssistantMessage, CancellationToken, ChosenModel,
     CompactionSettings, CompletionRequest, ContentBlock, CustomMessage, Entry, EntryPayload,
     History, Message, Model, ModelError, Plugin, PluginManifest, ReplyUsage, RetryConfig,
     SessionId, Stop, StopReason, Stopping, TextSink, ThinkingLevel, Tool, ToolCall, ToolContext,
@@ -33,6 +33,8 @@ enum Reply {
 struct Script {
     replies: VecDeque<(Reply, Option<Hook>)>,
     requests: Vec<Seen>,
+    /// 没有写时是 1000。
+    window: Option<u64>,
 }
 
 /// 一次请求里会影响缓存的全部内容。
@@ -59,7 +61,7 @@ impl Model for Mock {
     }
 
     fn context_window(&self) -> u64 {
-        1_000
+        self.0.lock().unwrap().window.unwrap_or(1_000)
     }
 
     fn thinking_settings(&self) -> ahx_core::ThinkingSettings {
@@ -620,6 +622,52 @@ async fn rounds_restart_after_a_plugin_message() {
     let result = rig.turn("go").await;
     assert_eq!(result.end_reason, TurnEndReason::Completed);
     assert_eq!(result.response, "two");
+}
+
+/// 目标可以跑一整夜，一直是同一次 `run_turn`。用户中途选的模型和档位，从插件让它接着跑的地方换上。
+/// 换成窗口小的，装不下时先压缩。
+#[tokio::test]
+async fn going_on_is_left_to_the_model_chosen_meanwhile() {
+    let mut rig = rig([Answer::GoesOn("NOT YET")]);
+    let answers = ["SUMMARY", "two"].map(|words| (Reply::Says(say(words)), None));
+    let next = Arc::new(Mutex::new(Script {
+        replies: answers.into(),
+        window: Some(400),
+        ..Script::default()
+    }));
+    let (queue, model) = (rig.queue(), Mock(Arc::clone(&next)));
+    let choose: Hook = Box::new(move || {
+        queue.choose_model(ChosenModel {
+            model: Box::new(model),
+            temperature: None,
+            max_tool_rounds: None,
+            provider: "there".into(),
+            model_id: "mock-2".into(),
+            alias: None,
+        });
+        queue.choose_thinking_level(ThinkingLevel::Low);
+    });
+    let mut half_full = say("one");
+    half_full.usage.total_tokens = 500;
+    rig.push(Reply::Says(work()), Some(choose)).then(half_full);
+    let result = rig.turn("go").await;
+    assert_eq!((result.response.as_str(), result.rounds), ("two", 3));
+
+    assert_eq!(rig.requests().len(), 2);
+    let next = &next.lock().unwrap().requests;
+    let last = next.last().unwrap();
+    assert_eq!(next.len(), 2);
+    assert!(last.fixed.contains(" low "), "{}", last.fixed);
+    assert_eq!(last.messages.last().unwrap(), "user:NOT YET");
+    let entries = rig.log.entries();
+    let kinds = entries[4..].iter().map(|entry| match &entry.payload {
+        EntryPayload::ModelChange { model_id, .. } => model_id.clone(),
+        EntryPayload::ThinkingLevelChange { level } => level.to_string(),
+        EntryPayload::Message(Message::Assistant(reply)) => reply.text(),
+        _ => brief(entry).unwrap(),
+    });
+    let expected = ["one", "mock-2", "low", "[compaction]", "NOT YET", "two"];
+    assert_eq!(kinds.collect::<Vec<_>>(), expected);
 }
 
 #[tokio::test]

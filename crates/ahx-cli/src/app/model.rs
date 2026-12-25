@@ -8,7 +8,6 @@ use crate::editor::Outcome;
 use crossterm::event::{KeyCode, KeyEvent};
 
 const NO_MODELS: &str = "没有可选模型：在 settings.json 的 providers 中配置";
-const BUSY: &str = "请求进行中，结束后再切换";
 
 impl App {
     pub(crate) fn toggle_thinking(&mut self) {
@@ -30,6 +29,22 @@ impl App {
         self.main
             .transcript
             .status(format!("Thinking level: {level}"));
+        // 空闲时改的，下一轮开始时再交给 Agent。
+        if self.main.busy {
+            self.agent_queue.choose_thinking_level(level);
+            tokio::spawn(self.settle_choices());
+        }
+    }
+
+    /// 让 Agent 换上选好的。请求进行中拿不到它，排在这一轮后面；目标接着跑时，它自己先换。
+    fn settle_choices(&self) -> impl Future<Output = ()> + use<> {
+        let (agent, events) = (Arc::clone(&self.agent), self.event_tx.clone());
+        async move {
+            let mut agent = agent.lock().await;
+            agent.settle_choices(|event| {
+                let _ = events.send(event);
+            });
+        }
     }
 
     fn can_think(&mut self) -> bool {
@@ -137,12 +152,8 @@ impl App {
         }
     }
 
-    /// 返回是否已切换。请求进行中不切换：新模型只在两轮之间接手。
+    /// 返回是否选中了。请求进行中也能选：这一轮照旧，下一轮开始换上。
     pub(super) async fn switch_model(&mut self, index: usize) -> bool {
-        if self.main.busy {
-            self.main.transcript.status(BUSY);
-            return false;
-        }
         let entry = &self.catalog.entries()[index];
         let target = entry.name.clone();
         let switch = match self.catalog.connect(index) {
@@ -157,21 +168,25 @@ impl App {
         };
         self.thinking_levels = switch.thinking.supported_levels();
         self.main.thinking_level = self.main.thinking_level.clamp(&self.thinking_levels);
-        {
-            let mut agent = self.agent.lock().await;
-            agent.set_model(switch.model, switch.temperature, switch.max_tool_rounds);
-            self.catalog.entries()[index].record(&mut agent);
-            self.main.context_usage.context_window = agent.context_usage().context_window;
-        }
         self.main.model = switch.name.clone();
         self.current_model = Some(index);
         let level = self.main.thinking_level;
-        self.main.transcript.status(if level == ThinkingLevel::Off {
-            format!("Switched to {}", switch.name)
+        let mut said = format!("Switched to {}", switch.name);
+        if level != ThinkingLevel::Off {
+            said.push_str(&format!(" (thinking: {level})"));
+        }
+        let missing_key = switch.missing_key.clone();
+        self.agent_queue.choose_model(entry.choose(switch));
+        self.agent_queue.choose_thinking_level(level);
+        if self.main.busy {
+            said.push_str(" from the next turn");
+            tokio::spawn(self.settle_choices());
         } else {
-            format!("Switched to {} (thinking: {level})", switch.name)
-        });
-        if let Some(name) = switch.missing_key {
+            self.settle_choices().await;
+            self.drain_events();
+        }
+        self.main.transcript.status(said);
+        if let Some(name) = missing_key {
             self.main
                 .transcript
                 .push(Item::warning(format!("未设置环境变量 {name}")));

@@ -1,4 +1,4 @@
-use crate::{CustomMessage, Message, ReplyUsage, UserMessage};
+use crate::{CustomMessage, Message, Model, ReplyUsage, ThinkingLevel, UserMessage};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex, Weak},
@@ -36,7 +36,25 @@ pub struct Naming {
     pub asked: Vec<ReplyUsage>,
 }
 
-/// 从外面递给 Agent 的东西：用户忙时说的话，后台的事的结果，和会话的新名字。
+/// 用户选的模型，和随它一起变的。
+pub struct ChosenModel {
+    pub model: Box<dyn Model>,
+    pub temperature: Option<f32>,
+    pub max_tool_rounds: Option<usize>,
+    /// 换上时怎么记进会话，见 [`EntryPayload::ModelChange`](crate::EntryPayload::ModelChange)。
+    pub provider: String,
+    pub model_id: String,
+    pub alias: Option<String>,
+}
+
+/// 用户选了、还没有换上的。
+#[derive(Default)]
+pub(crate) struct Choices {
+    pub(crate) model: Option<ChosenModel>,
+    pub(crate) thinking_level: Option<ThinkingLevel>,
+}
+
+/// 从外面递给 Agent 的东西：用户忙时说的话，后台的事的结果，会话的新名字，和用户选的模型。
 /// 克隆出来的几份是同一个队列。
 #[derive(Clone)]
 pub struct AgentQueue {
@@ -63,6 +81,7 @@ struct QueueState {
     /// 后台的事的结果，不是用户说的话，界面取回用户消息时不动它。
     notices: VecDeque<Posted<Notice>>,
     naming: Option<Naming>,
+    choices: Choices,
 }
 
 /// 队列里的一条；取走之后，它的回执就不再有效。
@@ -196,6 +215,25 @@ impl AgentQueue {
         state.naming.take()
     }
 
+    /// 换成用户选的模型。请求进行中也能递：这一轮照旧，下一轮开始时换上，那时才记进会话。
+    /// 换上之前又选了一次的，以后来的为准。空闲时想马上换，接着调用
+    /// [`settle_choices`](crate::Agent::settle_choices)。
+    pub fn choose_model(&self, chosen: ChosenModel) {
+        let mut state = self.state.lock().expect("agent queue poisoned");
+        state.choices.model = Some(chosen);
+    }
+
+    /// 换成用户选的 thinking 档位，同上。
+    pub fn choose_thinking_level(&self, level: ThinkingLevel) {
+        let mut state = self.state.lock().expect("agent queue poisoned");
+        state.choices.thinking_level = Some(level);
+    }
+
+    pub(crate) fn take_choices(&self) -> Choices {
+        let mut state = self.state.lock().expect("agent queue poisoned");
+        std::mem::take(&mut state.choices)
+    }
+
     /// 有值得起一轮的通知；[`leave`](Self::leave) 留下的不算。
     pub fn has_notices(&self) -> bool {
         let state = self.state.lock().expect("agent queue poisoned");
@@ -281,6 +319,7 @@ impl AgentQueue {
         self.clear();
         self.take_notices();
         self.take_naming();
+        self.take_choices();
     }
 
     /// 有用户消息在排队；通知另见 [`has_notices`](Self::has_notices)。

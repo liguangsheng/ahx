@@ -360,7 +360,7 @@ class Model(http.server.BaseHTTPRequestHandler):
             event = json.dumps({"choices": [{"index": 0, "delta": {"content": name}, "finish_reason": "stop"}]})
             self.wfile.write(f"data: {event}\n\ndata: [DONE]\n\n".encode())
             return
-        if str(user).startswith("slow: "):
+        if "slow: " in str(user):
             time.sleep(0.6)
         if user == "after switch":
             assert any(
@@ -756,6 +756,49 @@ def a_new_session_gets_a_name(command, env):
         assert process.wait(timeout=5) == 0
     finally:
         settings.write_text(original)
+        if process.poll() is None:
+            process.kill()
+            process.wait()
+        os.close(master)
+
+
+def a_model_chosen_while_busy_waits(command, env, server, workspace):
+    # 以请求里的 model 为准。
+    release = Path(workspace, "queue-release")
+    process, master = open_terminal(command, env)
+    screen, _, wait = watch(process, master)
+    window = lambda text, size: re.search(rf"─ {re.escape(size)} *$", text, re.M)
+    try:
+        # 正在跑的这一轮，连同插进来的话，都用原来的；排着的下一句才用新的。
+        wait("启动", lambda text: window(text, "128k"))
+        before = len(server.requests)
+        os.write(master, b"queue start\r")
+        wait("命令在跑", lambda text: "QUEUE_TOOL_WAIT" in text)
+        os.write(master, b"\x10")
+        wait("忙时选好", lambda text: "Switched to Alpha Mock from the next turn" in text)
+        os.write(master, b"QUEUE_STEER\rQUEUE_FOLLOW\x1b[13;3u")
+        wait("两条消息排队", lambda text: "↳ QUEUE_STEER" in text and "↳ QUEUE_FOLLOW" in text)
+        assert window(screen.text, "128k"), screen.text
+        release.touch()
+        wait("排着的那一轮", lambda text: "QUEUE_FOLLOW_DONE" in text and window(text, "1.0k"))
+        release.unlink()
+        models = [request["model"] for request in server.requests[before:]]
+        assert models == ["smoke-model"] * 3 + ["alpha-model-id"], models
+
+        # 目标每评估一次算一轮：评估还用原来的，接着做的、再评估的和复核的都用新的。
+        os.write(master, b"/new\r")
+        wait("新会话", lambda text: "New session started" in text)
+        before = len(server.requests)
+        os.write(master, b"/goal slow: both halves\r")
+        wait("目标在跑", lambda text: " ◎ slow: both halves" in text)
+        os.write(master, b"\x10")
+        wait("再选一个", lambda text: "Switched to Beta Mock from the next turn" in text)
+        wait("目标达成", lambda text: "● Goal met" in text and "● Completed in" in text)
+        models = [request["model"] for request in server.requests[before:]]
+        assert models == ["alpha-model-id"] * 2 + ["beta-model-id"] * 3, models
+        os.write(master, b"\x04")
+        assert process.wait(timeout=5) == 0
+    finally:
         if process.poll() is None:
             process.kill()
             process.wait()
@@ -1309,6 +1352,7 @@ def main():
             questions_wait_for_the_user(launch + ["--no-session"], env)
             goal_runs_until_it_is_met(launch + ["--no-session"], env)
             a_new_session_gets_a_name(launch + ["--no-session"], env)
+            a_model_chosen_while_busy_waits(launch + ["--no-session"], env, server, workspace)
             switched_model_survives_restart(
                 launch + ["--no-session"],
                 [str(binary), "--workspace", workspace, "--no-motion", "--no-session"],
@@ -1316,7 +1360,7 @@ def main():
             )
             closing_terminal_ends_commands(launch + ["--no-session"], env, workspace)
             closing_terminal_ends_an_idle_session(launch + ["--no-session"], env)
-            print("PASS: 信任对话框、步骤归并与点击展开、改动直接列出、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、/goal 跑到达成、新会话自动起名和 /rename、重启后沿用切换的模型、关闭终端时正常退出并结束命令")
+            print("PASS: 信任对话框、步骤归并与点击展开、改动直接列出、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、/goal 跑到达成、新会话自动起名和 /rename、忙时切换模型到下一轮生效、重启后沿用切换的模型、关闭终端时正常退出并结束命令")
     finally:
         if process and process.poll() is None:
             process.kill()

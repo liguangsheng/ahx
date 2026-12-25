@@ -14,6 +14,7 @@
 ## 模型
 
 - 同一个模型 ID 可以有几种配法：协议、是否流式、参数都写在模型上。所以不要拿 provider 加 ID 去认：手上是 `Config` 用 `Catalog::of`，会话里记着的用 `Catalog::locate`，要记进会话用 `ModelEntry::record`。
+- 请求进行中选的模型和 thinking 档位经 `AgentQueue::choose_model` 递进去，Agent 在两轮之间换上（`settle_choices`），那时才记进会话。子代理、起名都照会话里的记录选模型，提前记下的话，还在跑的这一轮就跟着变了。用户插的话还在这一轮里；插件让它接着跑的算下一轮，否则一跑一整夜的目标里换不了。
 - 适配器的回复有流式和整条 JSON 两种，读出来的 `AssistantMessage` 要完全一样。支持新的内容块或用量字段时两边都加，四个适配器都有对照测试 `a_whole_reply_reads_the_same_as_a_streamed_one`。
 - 流里的错误不一定按 SSE 写：网关先用注释行占住连接，之后才出错，就把 JSON 直接写在后面，没有 `data:`。按规范解析会丢掉它，看上去只是流断了，超长和拒绝都认不出来。读流一律经 `ahx-sse`，没有说完时把 `Stray` 留下的错误当整条 JSON 来读。按格式写的也没有状态码，该不该重发只能看文字，一律交给 `ModelError::in_stream`，不要在适配器里各列一份。
 - 历史里带回去的东西，例如推理的密文和编号，服务端可能不认，原样重发永远好不了。怎么改由适配器自己记着（`responses/replay.rs`、`Anthropic::move_images`），改过之后报成可重试的错误，重发仍归 core 的 `retry.rs`；没有可改的了就照原样报错，不然会一直重发。

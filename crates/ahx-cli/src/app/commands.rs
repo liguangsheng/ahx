@@ -39,7 +39,7 @@ const fn command(
 
 /// 顺序即空查询时的菜单顺序。
 pub(super) const COMMANDS: [Command; 19] = [
-    command("model", "<provider/model>", "Select model", Needs::IdleMain),
+    command("model", "<provider/model>", "Select model", Needs::Main),
     command(
         "tree",
         "",

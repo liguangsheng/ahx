@@ -8,8 +8,8 @@ use crate::{
 use ahx_agent::ModelChoice;
 use ahx_anthropic::{Anthropic, AnthropicConfig};
 use ahx_core::{
-    Agent, AssistantMessage, CompletionRequest, DEFAULT_CONTEXT_WINDOW, DeltaSink, Model,
-    ModelError, TextSink, ThinkingLevel, ThinkingSettings, async_trait,
+    Agent, AssistantMessage, ChosenModel, CompletionRequest, DEFAULT_CONTEXT_WINDOW, DeltaSink,
+    Model, ModelError, TextSink, ThinkingLevel, ThinkingSettings, async_trait,
 };
 use ahx_google::{Google, GoogleConfig};
 use ahx_openai::{OpenAiCompatible, OpenAiConfig, OpenAiResponses};
@@ -36,11 +36,29 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// 在会话里记下从这里起用的是它。别名和模型 ID 不同时才写，平常的记录同 Pi。
+    /// 在会话里记下从这里起用的是它。
     pub fn record(&self, agent: &mut Agent) {
+        agent.record_model_change(&self.provider, &self.model, self.recorded_alias());
+    }
+
+    /// 用户选了它，`switch` 是连好的：交给 [`AgentQueue::choose_model`]，换上时同样记一笔。
+    ///
+    /// [`AgentQueue::choose_model`]: ahx_core::AgentQueue::choose_model
+    pub fn choose(&self, switch: Switch) -> ChosenModel {
+        ChosenModel {
+            model: Box::new(switch.model),
+            temperature: switch.temperature,
+            max_tool_rounds: switch.max_tool_rounds,
+            provider: self.provider.clone(),
+            model_id: self.model.clone(),
+            alias: self.recorded_alias().map(str::to_owned),
+        }
+    }
+
+    /// 别名和模型 ID 不同时才写，平常的记录同 Pi。
+    fn recorded_alias(&self) -> Option<&str> {
         let alias = &self.reference.model;
-        let alias = (*alias != self.model).then_some(alias.as_str());
-        agent.record_model_change(&self.provider, &self.model, alias);
+        (*alias != self.model).then_some(alias.as_str())
     }
 }
 
