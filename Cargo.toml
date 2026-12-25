@@ -8,7 +8,6 @@ members = [
     "crates/ahx-anthropic",
     "crates/ahx-google",
     "crates/ahx-crew",
-    "crates/ahx-question",
     "crates/ahx-tools",
     "crates/ahx-view",
     "crates/ahx-host",
@@ -35,7 +34,6 @@ ahx-goal = { path = "plugins/ahx-goal" }
 ahx-google = { path = "crates/ahx-google" }
 ahx-host = { path = "crates/ahx-host" }
 ahx-memory = { path = "plugins/ahx-memory" }
-ahx-question = { path = "crates/ahx-question" }
 ahx-rename = { path = "plugins/ahx-rename" }
 ahx-sse = { path = "crates/ahx-sse" }
 ahx-todo = { path = "plugins/ahx-todo" }

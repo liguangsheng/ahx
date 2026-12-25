@@ -8,10 +8,10 @@ use ahx_core::{
     UserMessage, async_trait,
 };
 use ahx_host::{
-    ModelCatalog, Questions, SessionStore, StartupOptions, TrustDecider, TrustDecision,
-    TrustPrompt,
+    ModelCatalog, SessionStore, StartupOptions, TrustDecider, TrustDecision, TrustPrompt,
     jobs::{Ending, Launch, Report},
     prepare,
+    view::question::Questions,
 };
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};

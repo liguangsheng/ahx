@@ -5,7 +5,7 @@ use crate::{
     app::{App, Dialog},
     test_support::{app_and_questions, chord, describe, fixture_lines, press, type_text},
 };
-use ahx_host::{QuestionOption, Reply};
+use ahx_host::view::question::{QuestionOption, Reply};
 use crossterm::event::{KeyCode, KeyModifiers};
 use serde_json::Value;
 

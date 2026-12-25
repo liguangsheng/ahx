@@ -14,7 +14,7 @@ use crate::{
     text::{line_width, truncate, wrap, wrap_spans},
     theme::{Theme, Token},
 };
-use ahx_host::{Answer, Question};
+use ahx_host::view::question::{Answer, Question};
 use ratatui::{
     layout::Rect,
     style::{Modifier, Style},

@@ -4,7 +4,9 @@ use super::*;
 use crate::test_support::{Screen, chord, last_notice, outline_of, press, submit, type_text, user};
 use crate::theme::Token;
 use ahx_core::{ToolContext, ToolResultMessage};
-use ahx_host::{Question, StartupOptions, TrustDecider, TrustDecision, TrustPrompt, prepare};
+use ahx_host::{
+    StartupOptions, TrustDecider, TrustDecision, TrustPrompt, prepare, view::question::Question,
+};
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use serde_json::{Value, json};
 use std::{

@@ -68,13 +68,13 @@ use crate::{
 };
 use ahx_host::{
     Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage,
-    ImageContent, LastModel, Message, ModelCatalog, Questions, QueueSnapshot, SessionLog,
-    SessionStore, Shell, Subagents, ThinkingLevel, TurnEndReason, Usage,
+    ImageContent, LastModel, Message, ModelCatalog, QueueSnapshot, SessionLog, SessionStore, Shell,
+    Subagents, ThinkingLevel, TurnEndReason, Usage,
     goals::{self, Goal},
     jobs::Jobs,
     memories::Memory,
     names::Rename,
-    view::{LiveView, PluginView},
+    view::{LiveView, PluginView, question::Questions},
 };
 use ratatui::{layout::Rect, style::Color, text::Line};
 use std::{

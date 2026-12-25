@@ -778,8 +778,7 @@ ahx --mode json "检查工具调用" > events.jsonl
 | [`ahx-tools`](crates/ahx-tools/README.md) | 内置工具：read、bash、edit、write、grep、find、ls，以及输入框的 !命令、后台命令的登记处 |
 | [`ahx-diff`](crates/ahx-diff/README.md) | 逐行和逐词比较，供 edit、write 工具和界面使用 |
 | [`ahx-crew`](crates/ahx-crew/README.md) | 子代理的登记处：启动、排队、进度、说话、停下、交报告 |
-| [`ahx-question`](crates/ahx-question/README.md) | 插件向用户提问的通道 |
-| [`ahx-view`](crates/ahx-view/README.md) | 插件给界面的内容：工具调用怎么显示，状态栏标签和面板 |
+| [`ahx-view`](crates/ahx-view/README.md) | 插件和界面之间的接口：工具调用怎么显示，状态栏标签和面板，向用户提问 |
 
 | `plugins/` | 内容 |
 | --- | --- |
@@ -848,7 +847,7 @@ registry.register_plugin(MyPlugin)?;
 
 后台的事有了结果时，用 `AgentQueue::post` 送进对话：Agent 正在跑时随下一次请求送达，排在用户的话之前；空闲时界面用 `Agent::run_queued` 为它起一轮。不值得为它起一轮的用 `leave`：随下一次请求送达，空闲时界面用 `Agent::settle_notices` 先把它记进会话。例子见 `crates/ahx-crew` 和 `crates/ahx-tools/src/shell/jobs.rs`。
 
-插件要向用户提问时，在构造时接收一个 `ahx_question::Questions`，工具执行时用它的 `ask` 提问并等待回答，本轮中断时停止等待；例子见 `plugins/ahx-ask`。这个通道由宿主创建，另一份交给界面取问题、交答案；没有界面时宿主不提供这样的工具。`ahx-core` 不经手提问。
+插件要向用户提问时，在构造时接收一个 `ahx_view::question::Questions`，工具执行时用它的 `ask` 提问并等待回答，本轮中断时停止等待；例子见 `plugins/ahx-ask`。这个通道由宿主创建，另一份交给界面取问题、交答案；没有界面时宿主不提供这样的工具。`ahx-core` 不经手提问。
 
 有些文件读写时另有规矩的，实现 `ahx_tools::FileRules`，由宿主在建文件工具时交进去：可以在读到的结果后面接一句话，改掉要写进去的内容，或者不让写。文件工具不认识具体的插件；例子见 `plugins/ahx-memory`。
 

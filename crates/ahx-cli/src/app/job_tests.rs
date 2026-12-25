@@ -14,7 +14,7 @@ use crate::{
 use ahx_core::{CompactionReason, CompactionResult};
 use ahx_host::{
     CustomMessage,
-    view::{Part, Role},
+    view::{Part, Role, question::Question},
 };
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use serde_json::{Value, json};
@@ -577,7 +577,7 @@ async fn a_question_waits_below_the_output() {
     app.poll_subagents().await;
     press(&mut app, KeyCode::Tab).await;
     let questions = app.questions.clone();
-    let asked = ahx_host::Question {
+    let asked = Question {
         header: "Way".into(),
         text: "Which way?".into(),
         options: Vec::new(),

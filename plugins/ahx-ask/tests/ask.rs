@@ -1,7 +1,7 @@
 //! 期望值由 scripts/pi_ask_fixtures.mjs 驱动原扩展生成。
 use ahx_ask::AskPlugin;
 use ahx_core::{CancellationToken, Plugin, SessionId, Tool, ToolContext, ToolError, ToolOutput};
-use ahx_question::{Answer, Question, Questions, Reply};
+use ahx_view::question::{Answer, Question, Questions, Reply};
 use serde_json::{Value, json};
 use std::time::Duration;
 

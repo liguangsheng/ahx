@@ -8,9 +8,9 @@ use crate::{
     transcript::{Command, Exit, Item, Target, Transcript},
 };
 use ahx_host::{
-    AgentEvent, ContextUsage, CustomMessage, Message, Moment, Question, QuestionOption, StopReason,
-    ThinkingLevel, Watch,
+    AgentEvent, ContextUsage, CustomMessage, Message, Moment, StopReason, ThinkingLevel, Watch,
     jobs::{Ending, Past, Stopper},
+    view::question::{Question, QuestionOption},
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,

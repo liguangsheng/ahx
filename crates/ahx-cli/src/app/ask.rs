@@ -9,7 +9,7 @@ use crate::{
     editor::Outcome,
     text::{Markdown, plain},
 };
-use ahx_host::{Answer, Question, QuestionOption, Reply};
+use ahx_host::view::question::{Answer, Question, QuestionOption, Reply};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 /// 正在打字时先不弹出，停下这么久才弹：免得手上的数字或回车被当成回答。

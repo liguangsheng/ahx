@@ -4,14 +4,14 @@
 
 怎么启用、怎么作答，见[根 README](../../README.md#向用户提问)。
 
-这里只管参数和给模型的话。提问的通道是 [`ahx-question`](../../crates/ahx-question/README.md)，对话框在 `ahx-cli` 的 `src/app/ask.rs` 和 `src/ui/ask.rs`。
+这里只管参数和给模型的话。提问的通道在 [`ahx-view`](../../crates/ahx-view/README.md#向用户提问)，对话框在 `ahx-cli` 的 `src/app/ask.rs` 和 `src/ui/ask.rs`。
 
 ## 接到宿主上
 
 ```rust
 use ahx_ask::{AskPlugin, TOOL_NAME};
 use ahx_core::ToolRegistry;
-use ahx_question::Questions;
+use ahx_view::question::Questions;
 
 // 另一份交给界面，由它取走问题、交回答案。
 let questions = Questions::default();

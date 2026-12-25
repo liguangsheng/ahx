@@ -1,10 +1,11 @@
 //! 目标要知道的别处的事：花了多少钱、几点了、后台有什么在跑。
 
-use crate::{Questions, models::Catalog, session};
+use crate::{models::Catalog, session};
 use ahx_core::ReplyUsage;
 use ahx_crew::{Crew, Progress};
 use ahx_goal::{Running, Surroundings};
 use ahx_tools::jobs::{Job, Jobs};
+use ahx_view::question::Questions;
 use std::{sync::Arc, time::Duration};
 
 pub(crate) struct Around {

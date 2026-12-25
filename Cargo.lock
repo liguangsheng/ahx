@@ -74,7 +74,6 @@ name = "ahx-ask"
 version = "0.1.0"
 dependencies = [
  "ahx-core",
- "ahx-question",
  "ahx-view",
  "serde",
  "serde_json",
@@ -163,7 +162,6 @@ dependencies = [
  "ahx-google",
  "ahx-memory",
  "ahx-openai",
- "ahx-question",
  "ahx-rename",
  "ahx-todo",
  "ahx-tools",
@@ -204,13 +202,6 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "ahx-question"
-version = "0.1.0"
-dependencies = [
  "tokio",
 ]
 
@@ -268,6 +259,7 @@ name = "ahx-view"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 use super::{ask::QUIET, *};
 use crate::test_support::{Screen, app_and_questions, ctrl, press, type_text};
-use ahx_host::{Answer, Question, QuestionOption, Reply};
+use ahx_host::view::question::{Answer, Question, QuestionOption, Reply};
 use crossterm::event::{Event, KeyCode};
 use tokio::task::JoinHandle;
 

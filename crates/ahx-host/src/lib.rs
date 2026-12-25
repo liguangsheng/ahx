@@ -30,6 +30,7 @@ use ahx_goal::Goal;
 use ahx_memory::Memory;
 use ahx_rename::Rename;
 use ahx_tools::{FileRules, FileTools, jobs::Jobs};
+use ahx_view::question::Questions;
 use ahx_web::Web;
 use anyhow::{Context, Result, bail};
 use config::{Overrides, Reference, Settings};
@@ -52,7 +53,6 @@ pub use ahx_core::{
     QueueSnapshot, ReplyUsage, SessionId, StopReason, ThinkingLevel, ToolResultMessage,
     TurnEndReason, TurnResult, Usage, async_trait,
 };
-pub use ahx_question::{Answer, Question, QuestionOption, Questions, Reply};
 pub use ahx_tools::{BashRun, Shell, format_size};
 pub use ahx_view as view;
 pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_header};

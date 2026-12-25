@@ -12,7 +12,7 @@ use ahx_core::{
     Plugin, PluginManifest, Tool, ToolContext, ToolDefinition, ToolError, ToolOutput, ToolPrompt,
     async_trait,
 };
-use ahx_question::Questions;
+use ahx_view::question::Questions;
 use serde_json::{Value, json};
 
 // README 里的例子随测试一起编译。

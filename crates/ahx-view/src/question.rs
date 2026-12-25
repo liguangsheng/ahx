@@ -1,4 +1,4 @@
-//! 工具向用户提问的通道。宿主建一个 [`Questions`]，一份交给会提问的插件，用来提问并等待回答；
+//! 向用户提问的通道。宿主建一个 [`Questions`]，一份交给会提问的插件，用来提问并等待回答；
 //! 一份交给界面，用来取走问题、交回答案。
 
 use std::{
@@ -7,11 +7,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::oneshot;
-
-// README 里的例子随测试一起编译。
-#[cfg(doctest)]
-#[doc = include_str!("../README.md")]
-struct Readme;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Question {

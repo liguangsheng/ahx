@@ -2,7 +2,7 @@
 
 use crate::parse::Problem;
 use ahx_core::ToolOutput;
-use ahx_question::{Answer, Question, Reply};
+use ahx_view::question::{Answer, Question, Reply};
 use serde_json::{Value, json};
 
 const DECLINED: &str = "User declined to answer questions";

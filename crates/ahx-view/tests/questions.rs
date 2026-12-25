@@ -1,4 +1,4 @@
-use ahx_question::{Answer, Question, Questions, Reply};
+use ahx_view::question::{Answer, Question, Questions, Reply};
 use std::time::Duration;
 
 fn question(text: &str) -> Vec<Question> {
