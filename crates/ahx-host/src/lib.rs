@@ -636,7 +636,7 @@ pub async fn prepare(
     if let Some(name) = &options.session_name {
         resumed_name = agent.record_session_name(Some(name.clone()));
     }
-    let namer = (options.interactive && config.auto_name).then(|| {
+    let namer = (options.interactive && config.auto_name.enabled).then(|| {
         let queue = agent.queue_handle();
         Namer::new(Arc::clone(&catalog), Arc::clone(&config), queue, fresh)
     });

@@ -722,7 +722,7 @@ def goal_runs_until_it_is_met(command, env):
 def a_new_session_gets_a_name(command, env):
     settings = Path(env["AHX_HOME"], "settings.json")
     original = settings.read_text()
-    settings.write_text(json.dumps({**json.loads(original), "autoName": True}))
+    settings.write_text(json.dumps({**json.loads(original), "autoName": {"enabled": True}}))
     process, master = open_terminal(command, env)
     screen, output, wait = watch(process, master)
     done = lambda count: lambda text: text.count("● Completed in") == count
@@ -965,7 +965,7 @@ def main():
                 "compaction": {"enabled": True, "reserveTokens": 0, "keepRecentTokens": 1},
                 "externalEditor": f"{ahx_home}/editor --wait",
                 # 多出来的请求会打乱下面对请求次序的检查，单独测。
-                "autoName": False,
+                "autoName": {"enabled": False},
             }, ensure_ascii=False))
             editor = Path(ahx_home, "editor")
             editor.write_text("#!/bin/sh\nprintf 'EDITED %s' \"$(cat \"$2\")\" > \"$2\"\n")

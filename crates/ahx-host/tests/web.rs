@@ -54,7 +54,7 @@ impl Gateway {
     async fn open(&self, model: &str, extra: Value) -> PreparedHost {
         let model_of = |id: &str, api: &str| json!({"model":id, "api":api, "stream":false});
         let mut settings = json!({
-            "defaultModel":model, "autoName":false,
+            "defaultModel":model, "autoName":{"enabled":false},
             "defaultTools":["+web_search", "+web_fetch", "+agent"],
             "providers":{"gateway":{"apiKey":"x", "baseUrl":format!("{}/v1", self.root), "models":{
                 "chat":model_of("chat-id", "openai-completions"),

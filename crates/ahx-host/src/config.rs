@@ -69,12 +69,32 @@ pub(crate) struct Settings {
     pub(crate) skills: Vec<PathBuf>,
     /// 打开持久记忆，放在配置目录的 `memory` 下面。
     pub(crate) memory: bool,
-    /// 新会话自动起名，没写时打开。
-    pub(crate) auto_name: Option<bool>,
+    pub(crate) auto_name: AutoName,
     /// 联网时由哪个模型来搜、来读长页，写法同 `/model`；没写时是会话正在用的。
     pub(crate) web_model: Option<String>,
     pub(crate) retry: RetrySettings,
     pub(crate) compaction: CompactionSettingsConfig,
+}
+
+/// 新会话自动起名。写错的键会报错，不然名字不合要求时看不出原因。
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct AutoName {
+    pub(crate) enabled: bool,
+    /// 用什么语言起，原样写给模型看，例如 `English`、`中文`。
+    pub(crate) language: String,
+    /// 最多多少个字符，汉字、字母和空格都各算一个。
+    pub(crate) max_length: usize,
+}
+
+impl Default for AutoName {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            language: "English".into(),
+            max_length: 60,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -341,7 +361,7 @@ pub(crate) struct Config {
     pub(crate) interface: InterfaceSettings,
     pub(crate) skills: Vec<PathBuf>,
     pub(crate) memory: bool,
-    pub(crate) auto_name: bool,
+    pub(crate) auto_name: AutoName,
     pub(crate) web_model: Option<String>,
     pub(crate) retry: RetryConfig,
     pub(crate) compaction: ahx_core::CompactionSettings,
@@ -371,6 +391,11 @@ impl Settings {
         if value.get("allow_write").is_some() || value.get("allowWrite").is_some() {
             bail!(
                 "settings: allowWrite 已移除；请使用 defaultTools: [\"+write\"]，或命令行 --tools read,write"
+            );
+        }
+        if let Some(enabled) = value.get("autoName").and_then(|value| value.as_bool()) {
+            bail!(
+                "settings: autoName 改成了一组设置；请写成 \"autoName\": {{\"enabled\": {enabled}}}"
             );
         }
         serde_json::from_value(value)
@@ -549,6 +574,12 @@ impl Settings {
         if max_tokens == 0 {
             bail!("settings: model.maxTokens 必须大于 0");
         }
+        if self.auto_name.language.trim().is_empty() {
+            bail!("settings: autoName.language 不能为空，例如 \"English\"、\"中文\"");
+        }
+        if self.auto_name.max_length == 0 {
+            bail!("settings: autoName.maxLength 必须大于 0；不要自动起名时写 \"enabled\": false");
+        }
 
         Ok(Config {
             reference,
@@ -588,7 +619,7 @@ impl Settings {
             interface: self.interface.clone(),
             skills: self.skills.clone(),
             memory: self.memory,
-            auto_name: self.auto_name.unwrap_or(true),
+            auto_name: self.auto_name.clone(),
             web_model: self.web_model.clone(),
             retry,
             compaction: self.compaction.clone().into(),
@@ -841,6 +872,47 @@ mod tests {
                 keep_recent_tokens: 456,
             }
         );
+    }
+
+    #[test]
+    fn auto_name_settings_have_defaults_and_say_what_is_wrong() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("settings.json");
+        let resolve = |settings: &str| {
+            fs::write(&path, settings).unwrap();
+            let config = Settings::load(&path, true)?.resolve(Overrides::default())?;
+            anyhow::Ok(config.auto_name)
+        };
+        let written = |enabled, language: &str, max_length| AutoName {
+            enabled,
+            language: language.into(),
+            max_length,
+        };
+        for (settings, expected) in [
+            ("{}", written(true, "English", 60)),
+            (
+                r#"{"autoName": {"language": "中文", "maxLength": 10}}"#,
+                written(true, "中文", 10),
+            ),
+            (
+                r#"{"autoName": {"enabled": false}}"#,
+                written(false, "English", 60),
+            ),
+        ] {
+            assert_eq!(resolve(settings).unwrap(), expected, "{settings}");
+        }
+        for (settings, reason) in [
+            (
+                r#"{"autoName": false}"#,
+                r#"请写成 "autoName": {"enabled": false}"#,
+            ),
+            (r#"{"autoName": {"language": " "}}"#, "autoName.language"),
+            (r#"{"autoName": {"maxLength": 0}}"#, "autoName.maxLength"),
+            (r#"{"autoName": {"lang": "中文"}}"#, "unknown field `lang`"),
+        ] {
+            let error = format!("{:#}", resolve(settings).unwrap_err());
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     #[test]

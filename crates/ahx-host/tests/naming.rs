@@ -58,6 +58,14 @@ async fn say(rig: &Rig, host: &mut PreparedHost, words: &str, asked: usize) {
     assert_eq!(naming(rig).len(), asked);
 }
 
+/// 改设置里的 `autoName`，下次打开时生效。
+fn configure(rig: &Rig, auto_name: Value) {
+    let path = rig.options().config_path.unwrap();
+    let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    settings["autoName"] = auto_name;
+    fs::write(path, settings.to_string()).unwrap();
+}
+
 /// 会话文件里起名的那几条。
 fn recorded(host: &PreparedHost) -> Vec<Value> {
     let file = fs::read_to_string(host.session_log.path().unwrap()).unwrap();
@@ -88,6 +96,8 @@ async fn a_new_session_is_named_after_what_the_user_typed() {
             "<session>\n看看会话树里的编号为什么对不上\n</session>".to_owned()
         )]
     );
+    assert!(system(request).contains("Write in English,"));
+    assert!(system(request).contains("at most 60 characters"));
     assert_eq!(request["model"], "deep-1");
     assert_eq!(request["reasoning_effort"], "low", "主会话是 high");
     assert!(request.get("tools").is_none_or(|tools| tools == &json!([])));
@@ -114,6 +124,36 @@ async fn a_new_session_is_named_after_what_the_user_typed() {
     let used: Vec<u64> = host.replies.iter().map(|r| r.usage.total_tokens).collect();
     assert_eq!(used, [12, 12, 12]);
     say(&rig, &mut host, "接着做", 1).await;
+}
+
+/// 照设置的语言和长度起。太长的带着字数再问一次，两次的花费记在一起。
+#[tokio::test]
+async fn names_follow_the_language_and_length_in_the_settings() {
+    let rig = rig(&["会话树里的编号对不上的原因", "会话树的编号"]);
+    configure(&rig, json!({"language":"中文", "maxLength":10}));
+    let mut host = rig.open(rig.options()).await;
+    let words = "why are the numbers in the session tree off";
+    namer(&host).heard(words, host.current_model);
+    turn(&mut host, words).await;
+    while !host.agent.queue_handle().has_only_left() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    host.agent.settle_notices(|_| {});
+
+    let requests = naming(&rig);
+    assert_eq!(requests.len(), 2);
+    for request in &requests {
+        assert!(system(request).contains("Write in 中文,"));
+        assert!(system(request).contains("at most 10 characters"));
+    }
+    let again = "You answered \"会话树里的编号对不上的原因\", which is 13 characters. Give a name of at most 10.";
+    let again = format!("<session>\n{words}\n</session>\n\n{again}");
+    assert_eq!(said(&requests[1]), [("user".to_owned(), again)]);
+
+    let entries = recorded(&host);
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["name"], "会话树的编号");
+    assert_eq!(entries[0]["asked"].as_array().unwrap().len(), 2);
 }
 
 /// 看不出要做什么的先不起，连同后面的话再问；最多三次。
@@ -217,10 +257,7 @@ async fn naming_can_be_called_off() {
     say(&rig, &mut host, "看看会话树", 1).await;
     assert_eq!(namer(&host).name().as_deref(), Some("名字"));
 
-    let path = rig.options().config_path.unwrap();
-    let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-    settings["autoName"] = json!(false);
-    fs::write(path, settings.to_string()).unwrap();
+    configure(&rig, json!({"enabled":false}));
     assert!(rig.open(rig.options()).await.namer.is_none());
     let printing = self::rig(&["-"]);
     let options = StartupOptions {

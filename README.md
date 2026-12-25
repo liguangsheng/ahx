@@ -662,7 +662,17 @@ Describe only what you can see. Quote text exactly.
 
 新会话自动起名，写在输入框的边线、终端标题和 `/resume` 的列表里。你说第一句话的同时，用当前的模型另发一个很小的请求，thinking 开到最低，不进对话，花费计入会话合计。第一句话看不出要做什么的，例如“继续”，先不起，连同下一句再问，最多三次。
 
-续接的会话、已经有名字的会话不起；`/name` 和 `--name` 起的以你的为准。打印模式和 JSON 模式不起名。`settings.json` 里写 `"autoName": false` 关掉。
+默认用英文起，最长 60 个字符，在 `settings.json` 里改：
+
+```json
+{ "autoName": { "language": "中文", "maxLength": 10 } }
+```
+
+- `language` 原样写给模型看，例如 `中文`、`Japanese`。你用别的语言说话时，名字也用它；代码里的名字不翻译。
+- `maxLength` 是最多多少个字符，汉字、字母和空格都各算一个。模型起长了就带着字数再问一次，还是长的截断，末尾是 `…`。
+- 不要自动起名时写 `"enabled": false`。
+
+续接的会话、已经有名字的会话不起；`/name` 和 `--name` 起的以你的为准，也不管长度。打印模式和 JSON 模式不起名。
 
 ### 持久记忆
 
