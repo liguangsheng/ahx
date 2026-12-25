@@ -736,7 +736,8 @@ def a_new_session_gets_a_name(command, env):
         os.write(master, b"tidy the logs\r")
         wait("名字", lambda text: "Tidy the logs" in text)
         wait("第一轮", done(1))
-        assert b"ahx - Tidy the logs - " in output, "终端标题也要写"
+        # 标题在画完这一帧之后才写，要等。
+        wait("终端标题", lambda _: b"ahx - Tidy the logs - " in output)
 
         os.write(master, b"/name My own\r")
         wait("自己起的", lambda text: "Session name set: My own" in text and "Tidy the logs" not in text)
