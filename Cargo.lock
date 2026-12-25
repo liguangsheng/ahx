@@ -168,6 +168,7 @@ dependencies = [
  "ahx-question",
  "ahx-rename",
  "ahx-search",
+ "ahx-strict",
  "ahx-todo",
  "ahx-tools",
  "ahx-view",
@@ -240,6 +241,17 @@ dependencies = [
  "eventsource-stream",
  "futures",
  "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "ahx-strict"
+version = "0.1.0"
+dependencies = [
+ "ahx-core",
+ "ahx-question",
+ "ahx-tools",
+ "regex",
  "tokio",
 ]
 

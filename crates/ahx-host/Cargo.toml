@@ -19,6 +19,7 @@ ahx-memory.workspace = true
 ahx-question.workspace = true
 ahx-rename.workspace = true
 ahx-search.workspace = true
+ahx-strict.workspace = true
 ahx-todo.workspace = true
 ahx-tools.workspace = true
 ahx-view.workspace = true

@@ -70,6 +70,8 @@ pub(crate) struct Settings {
     /// 打开持久记忆，放在配置目录的 `memory` 下面。
     pub(crate) memory: bool,
     pub(crate) auto_name: AutoName,
+    /// 弱一些的模型的严格约束。
+    pub(crate) agents_strict: Option<AgentsStrict>,
     /// 联网时由哪个模型来搜、来读长页，写法同 `/model`；没写时是会话正在用的。
     pub(crate) web_model: Option<String>,
     pub(crate) retry: RetrySettings,
@@ -85,6 +87,14 @@ pub(crate) struct AutoName {
     pub(crate) language: String,
     /// 最多多少个字符，汉字、字母和空格都各算一个。
     pub(crate) max_length: usize,
+}
+
+/// 对哪些模型不加严格约束。写错的键会报错，不然该约束的没约束，或者反过来，都看不出原因。
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct AgentsStrict {
+    /// 按模型 ID 匹配，不分大小写，`*` 代表任意字符，例如 `claude-opus-*`。
+    pub(crate) exempt: Vec<String>,
 }
 
 impl Default for AutoName {
@@ -362,6 +372,7 @@ pub(crate) struct Config {
     pub(crate) skills: Vec<PathBuf>,
     pub(crate) memory: bool,
     pub(crate) auto_name: AutoName,
+    pub(crate) agents_strict: Option<AgentsStrict>,
     pub(crate) web_model: Option<String>,
     pub(crate) retry: RetryConfig,
     pub(crate) compaction: ahx_core::CompactionSettings,
@@ -620,6 +631,7 @@ impl Settings {
             skills: self.skills.clone(),
             memory: self.memory,
             auto_name: self.auto_name.clone(),
+            agents_strict: self.agents_strict.clone(),
             web_model: self.web_model.clone(),
             retry,
             compaction: self.compaction.clone().into(),
@@ -911,6 +923,30 @@ mod tests {
             (r#"{"autoName": {"lang": "中文"}}"#, "unknown field `lang`"),
         ] {
             let error = format!("{:#}", resolve(settings).unwrap_err());
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn agents_strict_settings_say_what_is_wrong() {
+        let written = |settings: &str| {
+            let settings: Settings = serde_json::from_str(settings)?;
+            anyhow::Ok(settings.resolve(Overrides::default())?.agents_strict)
+        };
+        assert_eq!(written("{}").unwrap(), None);
+        let exempt = written(r#"{"agentsStrict": {"exempt": ["good-*"]}}"#).unwrap();
+        assert_eq!(exempt.unwrap().exempt, ["good-*"]);
+        for (settings, reason) in [
+            (
+                r#"{"agentsStrict": {"except": []}}"#,
+                "unknown field `except`",
+            ),
+            (
+                r#"{"agentsStrict": {"exempt": "good-*"}}"#,
+                "expected a sequence",
+            ),
+        ] {
+            let error = format!("{:#}", written(settings).unwrap_err());
             assert!(error.contains(reason), "{error}");
         }
     }

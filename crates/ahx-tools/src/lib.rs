@@ -5,5 +5,13 @@ mod shell;
 mod truncate;
 
 pub use files::{FileRules, FileTools, Revision};
-pub use shell::{BashRun, Shell, jobs};
+pub use shell::{BashRun, CommandRules, Permit, Shell, jobs};
 pub use truncate::format_size;
+
+/// 说明接在结果后面，写法同其他的提示，例如 `[3 more lines in file. …]`。
+fn remarked(result: String, remark: Option<String>) -> String {
+    match remark {
+        Some(remark) => format!("{result}\n\n[{remark}]"),
+        None => result,
+    }
+}

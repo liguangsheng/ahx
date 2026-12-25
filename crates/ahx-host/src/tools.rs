@@ -225,7 +225,7 @@ fn apply(mut names: Vec<String>, entries: &[String]) -> Vec<String> {
 
 /// `*` 匹配任意字符（含空串），其余字符原样比较，整串匹配、区分大小写，同 Pi。
 /// 例如 "re*" 匹配 "read"，"*e*" 匹配 read、grep、write。Pi 不支持 `?` 和 `[...]`，所以不用通用 glob 库。
-fn matches(pattern: &str, name: &str) -> bool {
+pub(crate) fn matches(pattern: &str, name: &str) -> bool {
     let mut parts = pattern.split('*');
     let Some(mut rest) = parts.next().and_then(|head| name.strip_prefix(head)) else {
         return false;

@@ -12,6 +12,7 @@ mod prompt;
 mod roles;
 mod session;
 mod skills;
+mod strict;
 mod subagents;
 pub use session::{
     CANCELLED, DONE, FAILED, LoadedSession, STOPPED, SavedBranch, SavedModel, SessionLog,
@@ -28,7 +29,8 @@ use ahx_crew::Crew;
 use ahx_goal::Goal;
 use ahx_memory::Memory;
 use ahx_rename::Rename;
-use ahx_tools::{FileRules, FileTools, jobs::Jobs};
+use ahx_strict::Strict;
+use ahx_tools::{CommandRules, FileRules, FileTools, jobs::Jobs};
 use ahx_web::Web;
 use anyhow::{Context, Result, bail};
 use config::{Overrides, Reference, Settings};
@@ -39,6 +41,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+use strict::Exempt;
 use subagents::Kit;
 use tools::Choice;
 use trust::{Decision, TrustStore};
@@ -472,6 +475,7 @@ pub async fn prepare(
         global: &home,
         workspace: &workspace,
         no_context_files: options.no_context_files,
+        exempt: Exempt::load(&config, &home),
     };
     let skill_sources = skills::Sources::new(
         &home,
@@ -521,7 +525,13 @@ pub async fn prepare(
             }
         }
     };
-    let prompt = sources.assemble(trusted)?;
+    let mut prompt = sources.assemble(trusted)?;
+    if let Some(strict) = &prompt.strict
+        && strict.exempt.binds(ahx_core::Model::model_id(&model))
+    {
+        let files = strict.files.iter().map(|file| file.path.clone());
+        prompt.sources.extend(files.map(PromptSource::File));
+    }
     let mut skipped_prompt_files = prompt.skipped.clone();
     skipped_prompt_files.extend(skill_sources.skipped(trusted));
     skipped_prompt_files.extend(role_files.into_iter().filter(|_| !trusted));
@@ -557,10 +567,12 @@ pub async fn prepare(
         goal,
         rename,
         memory,
+        strict,
         web,
         ..
     } = toolset;
     file_warnings.extend(memory.as_ref().and_then(Memory::problem));
+    file_warnings.extend(strict::problem(&config, &home));
     file_warnings.extend(web_problem);
     let prompt_template = prompt::render(&prompt, &registry, &workspace, &loaded_skills.skills);
     let system_prompt = prompt_template.render(Some(&model));
@@ -632,7 +644,7 @@ pub async fn prepare(
             prompt: prompt.clone(),
             workspace: workspace.clone(),
             files,
-            shell: shell.clone(),
+            shell: guarded(shell.clone(), strict.map(|strict| strict.for_subagents())),
             tools: subagent_tools,
             goal: goal.clone(),
             memory: memory.clone(),
@@ -728,6 +740,8 @@ struct Toolset {
     goal: Goal,
     rename: Rename,
     memory: Option<Memory>,
+    /// 启用了严格约束时才有。
+    strict: Option<Strict>,
     web: Online,
 }
 
@@ -776,7 +790,11 @@ fn toolset(
         config: Arc::clone(config),
     };
     let rename = Rename::new(naming::rules(config, interactive), Arc::new(around));
-    let shell = shell(config).with_jobs(jobs.clone());
+    let strict = Exempt::load(config, home).map(|exempt| {
+        let binds = move |model: Option<&str>| exempt.binds(model);
+        Strict::new(binds, interactive.then(|| questions.clone()))
+    });
+    let shell = guarded(shell(config).with_jobs(jobs.clone()), strict.clone());
     let todo = ahx_todo::TodoPlugin::default();
     let mut registry = ToolRegistry::new();
     registry.register_tools(files.tools())?;
@@ -788,6 +806,9 @@ fn toolset(
     registry.register_plugin(rename.clone())?;
     if let Some(memory) = &memory {
         registry.register_plugin(memory.plugin())?;
+    }
+    if let Some(strict) = &strict {
+        registry.register_plugin(strict.clone())?;
     }
     let web = Online {
         pages: Web::default(),
@@ -831,6 +852,7 @@ fn toolset(
         goal,
         rename,
         memory,
+        strict,
         web,
     })
 }
@@ -874,6 +896,11 @@ fn shell(config: &config::Config) -> Shell {
         config.shell_path.clone(),
         config.shell_command_prefix.clone(),
     )
+}
+
+/// 模型执行命令之前先过 `strict` 这一道；用户自己用 `!` 执行的不过。
+fn guarded(shell: Shell, strict: Option<Strict>) -> Shell {
+    shell.with_rules(strict.map(|strict| Arc::new(strict) as Arc<dyn CommandRules>))
 }
 
 #[cfg(test)]
