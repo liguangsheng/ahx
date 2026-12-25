@@ -322,6 +322,7 @@ async fn settings_headers_override_defaults_across_protocols_and_model_switches(
     .unwrap();
     let mut prepared = prepare(
         StartupOptions {
+            home: Some(settings_root.path().to_path_buf()),
             config_path: Some(config),
             workspace: Some(workspace.path().to_path_buf()),
             no_session: true,
@@ -401,6 +402,7 @@ async fn authentication_headers_work_without_a_separate_api_key() {
         .unwrap();
         let mut prepared = prepare(
             StartupOptions {
+                home: Some(settings_root.path().to_path_buf()),
                 config_path: Some(config),
                 workspace: Some(workspace.path().to_path_buf()),
                 no_session: true,
@@ -455,6 +457,7 @@ async fn developer_prompt_tracks_current_model_after_switch_and_resume() {
     )
     .unwrap();
     let mut options = StartupOptions {
+        home: Some(settings_root.path().to_path_buf()),
         config_path: Some(config),
         workspace: Some(workspace.path().to_path_buf()),
         session_dir: Some(settings_root.path().join("sessions")),
@@ -555,6 +558,7 @@ async fn responses_developer_request_contains_tools_skills_and_model_sections() 
     .unwrap();
     let mut prepared = prepare(
         StartupOptions {
+            home: Some(root.path().to_path_buf()),
             config_path: Some(config),
             workspace: Some(workspace.path().to_path_buf()),
             system_prompt: Some(String::new()),
@@ -617,6 +621,7 @@ async fn one_agent_session_switches_across_all_four_protocol_adapters() {
     let mut trust = NoProjectTrust;
     let mut prepared = prepare(
         StartupOptions {
+            home: Some(settings_root.path().to_path_buf()),
             config_path: Some(config),
             workspace: Some(workspace.path().to_path_buf()),
             system_prompt: Some("multi-protocol-system".into()),
