@@ -34,3 +34,8 @@ pub use types::{
     ToolContext, ToolDefinition, ToolResultMessage, TurnEndReason, TurnResult, Usage, UserMessage,
     new_entry_id, now_iso8601, now_unix_ms,
 };
+
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

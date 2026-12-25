@@ -26,6 +26,11 @@ use std::{
 };
 use store::{Page, Store};
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 /// 送索引的消息的来源标识。
 const KIND: &str = "memory";
 

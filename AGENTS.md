@@ -1,6 +1,6 @@
 # 开发约定
 
-功能和用法见 `README.md`，这里只记容易做错的地方。
+功能和用法见 `README.md`；每个 crate 和插件的接口、接法和文件分工，见各自目录里的 `README.md`。这里只记容易做错的地方。
 
 ## 分层
 
@@ -96,6 +96,7 @@
 ## 检查
 
 - 提交前跑 `make verify`。
+- 改了公开的接口、文件分工，或者写进会话的字段，一起改那个 crate 的 `README.md`。里面的 Rust 例子随 `cargo test` 编译；新建的库照别的 `lib.rs` 加上 `Readme`，例子才会被检查。
 - 宿主的测试用 `tests/support` 的 `Rig`，它把 `StartupOptions::home` 指到临时目录。不指的话读写的是开发者自己的 `~/.ahx`：有一项测试曾靠那里的 `SYSTEM.md` 才通过。
 - 改了发给模型的内容，用模拟服务抓实际的请求体，与 Pi 发出的逐字段对照；只看界面显示不算确认。
 - 改了界面，在真实终端里看一遍：窄窗口、展开和收起、忙时和空闲时。改动较大时多跑随机操作：`AHX_RANDOM_SEEDS=200 cargo test random_input`。

@@ -6,6 +6,11 @@
 use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 /// 读出插件现在要显示的内容。界面每次刷新都同步调用，只应读写内存。
 pub type LiveView = Arc<dyn Fn() -> PluginView + Send + Sync>;
 

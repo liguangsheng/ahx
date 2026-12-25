@@ -9,6 +9,11 @@ mod words;
 pub use lines::{diff_lines, diff_lines_within};
 pub use words::diff_words;
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 /// 一段连续的新增、删除或相同内容。按行比较时含行尾换行，例如 "a\nb\n"。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Change {

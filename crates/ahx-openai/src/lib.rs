@@ -16,6 +16,11 @@ use serde::de::IgnoredAny;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 // 地址不通时尽快失败，不必等满空闲超时。固定值，不做成配置项。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 

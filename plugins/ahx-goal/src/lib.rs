@@ -34,6 +34,11 @@ use std::{
 use tokio::{runtime::Handle, sync::watch, task::AbortHandle};
 use verdict::Verdict;
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 /// 连着这么多次说没达成，之间却没有用过工具，就停下来等用户。
 const MAX_IDLE: usize = 8;
 

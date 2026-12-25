@@ -15,6 +15,11 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use tokio::task::JoinHandle;
 use turns::Turns;
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 /// 自动起名只在前几句话里试。还看不出要做什么的，例如“继续”，等下一句。
 const TRIES: usize = 3;
 

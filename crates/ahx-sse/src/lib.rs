@@ -6,6 +6,11 @@ use eventsource_stream::Eventsource;
 use futures::{Stream, TryStreamExt};
 use serde_json::Value;
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 /// 错误说明用不了更多，再长的不留。
 const LIMIT: usize = 64 * 1024;
 

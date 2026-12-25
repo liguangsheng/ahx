@@ -16,6 +16,11 @@ use std::{
     time::Duration,
 };
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
 const BETA_HEADER: &str = "anthropic-beta";

@@ -24,6 +24,11 @@ use std::{
 use ticket::State;
 use tokio::sync::{oneshot, watch};
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 /// 同时最多跑几个，多的排队。再多容易碰到服务端的并发上限。
 const SLOTS: usize = 8;
 

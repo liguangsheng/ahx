@@ -24,6 +24,11 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tool::{AgentTool, SendTool, StopTool};
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 pub const TOOL_NAME: &str = "agent";
 const SEND_TOOL: &str = "agent_send";
 const STOP_TOOL: &str = "agent_stop";

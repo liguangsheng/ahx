@@ -769,25 +769,35 @@ ahx --mode json "检查工具调用" > events.jsonl
 
 ## Workspace
 
-```text
-crates/ahx-core       Model/Tool/Plugin trait、消息、会话与工具循环
-crates/ahx-host       配置、模型目录、提示词、信任、工具选择与 Agent 组装
-crates/ahx-diff       逐行和逐词比较，供 edit、write 工具和界面使用
-crates/ahx-openai     OpenAI Chat Completions 兼容适配器，支持 JSON/SSE
-crates/ahx-search     模型接口自带的联网搜索，由各协议的适配器实现
-crates/ahx-tools      内置工具：read、bash、edit、write、grep、find、ls，以及输入框的 !命令、后台命令的登记处
-crates/ahx-question   插件向用户提问的通道
-crates/ahx-crew       子代理的登记处：启动、排队、进度、说话、停下、交报告
-crates/ahx-view       插件给界面的内容：工具调用怎么显示，状态栏标签和面板
-crates/ahx-cli        命令行入口与 fullscreen ratatui 前端
-plugins/ahx-todo      todo 工具：分阶段的任务计划
-plugins/ahx-ask       ask_user_question 工具：把拿不准的地方列成选项问用户
-plugins/ahx-agent     agent 工具：把一件事交给子代理做
-plugins/ahx-background  bash_background 工具：长命令放到后台跑
-plugins/ahx-web       web_search、web_fetch 工具：搜索网页，读一个网页
-plugins/ahx-goal      /goal：一直做下去，直到条件满足
-plugins/ahx-memory    持久记忆：把按项目分开的笔记索引送进对话
-```
+点名字看各自的 README：公开的接口、怎么接、文件分工和测试。
+
+| `crates/` | 内容 |
+| --- | --- |
+| [`ahx-core`](crates/ahx-core/README.md) | Model/Tool/Plugin trait、消息、会话与工具循环 |
+| [`ahx-host`](crates/ahx-host/README.md) | 配置、模型目录、提示词、信任、工具选择与 Agent 组装 |
+| [`ahx-cli`](crates/ahx-cli/README.md) | 命令行入口与 fullscreen ratatui 前端 |
+| [`ahx-openai`](crates/ahx-openai/README.md) | OpenAI 的 Chat Completions 和 Responses 适配器 |
+| [`ahx-anthropic`](crates/ahx-anthropic/README.md) | Anthropic Messages 适配器 |
+| [`ahx-google`](crates/ahx-google/README.md) | Gemini 适配器 |
+| [`ahx-search`](crates/ahx-search/README.md) | 模型接口自带的联网搜索，由各协议的适配器实现 |
+| [`ahx-sse`](crates/ahx-sse/README.md) | 读服务端用 SSE 发来的回复，适配器共用 |
+| [`ahx-tools`](crates/ahx-tools/README.md) | 内置工具：read、bash、edit、write、grep、find、ls，以及输入框的 !命令、后台命令的登记处 |
+| [`ahx-diff`](crates/ahx-diff/README.md) | 逐行和逐词比较，供 edit、write 工具和界面使用 |
+| [`ahx-crew`](crates/ahx-crew/README.md) | 子代理的登记处：启动、排队、进度、说话、停下、交报告 |
+| [`ahx-question`](crates/ahx-question/README.md) | 插件向用户提问的通道 |
+| [`ahx-view`](crates/ahx-view/README.md) | 插件给界面的内容：工具调用怎么显示，状态栏标签和面板 |
+
+| `plugins/` | 内容 |
+| --- | --- |
+| [`ahx-todo`](plugins/ahx-todo/README.md) | todo 工具：分阶段的任务计划 |
+| [`ahx-ask`](plugins/ahx-ask/README.md) | ask_user_question 工具：把拿不准的地方列成选项问用户 |
+| [`ahx-agent`](plugins/ahx-agent/README.md) | agent 工具：把一件事交给子代理做 |
+| [`ahx-background`](plugins/ahx-background/README.md) | bash_background 工具：长命令放到后台跑 |
+| [`ahx-web`](plugins/ahx-web/README.md) | web_search、web_fetch 工具：搜索网页，读一个网页 |
+| [`ahx-goal`](plugins/ahx-goal/README.md) | /goal：一直做下去，直到条件满足 |
+| [`ahx-memory`](plugins/ahx-memory/README.md) | 持久记忆：把按项目分开的笔记索引送进对话 |
+| [`ahx-rename`](plugins/ahx-rename/README.md) | 会话名：新会话自动起，/rename 重新起 |
+| [`ahx-strict`](plugins/ahx-strict/README.md) | 严格约束：弱一些的模型执行收不回来的命令之前先问用户 |
 
 `plugins/` 只放去掉后不影响基本使用的功能，`/plugins` 列出的也只有它们；读写文件和执行命令属于基本功能，放在 `crates/`。
 

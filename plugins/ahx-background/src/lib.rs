@@ -19,6 +19,11 @@ use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tool::{StartTool, StopTool};
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 pub const TOOL_NAME: &str = "bash_background";
 const STOP_TOOL: &str = "bash_stop";
 

@@ -63,6 +63,11 @@ pub use prompt::PromptSource;
 pub use subagents::{Moment, Subagents, Watch};
 pub use trust::TrustChoice;
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 /// 子代理的情况，见 [`Subagents`]。
 pub mod crew {
     pub use ahx_crew::{Call, Ending, Progress, Report, Stopper};

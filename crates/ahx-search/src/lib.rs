@@ -3,6 +3,11 @@
 
 use ahx_core::{AssistantMessage, CompletionRequest, DeltaSink, ModelError, async_trait};
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 #[async_trait]
 pub trait Search: Send + Sync {
     /// 同 `Model::complete_with_deltas`，只是模型可以先联网搜索。

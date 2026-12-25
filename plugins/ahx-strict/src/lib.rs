@@ -18,6 +18,11 @@ use std::{
     time::Duration,
 };
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 /// 这么久没有人应就不等了，不然用户不在时整件事会停在这里。
 const PATIENCE: Duration = Duration::from_secs(60);
 

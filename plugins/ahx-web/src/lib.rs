@@ -22,6 +22,11 @@ use fetch::FetchTool;
 use search::SearchTool;
 use std::sync::{Arc, OnceLock};
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 pub const SEARCH_TOOL: &str = "web_search";
 pub const FETCH_TOOL: &str = "web_fetch";
 

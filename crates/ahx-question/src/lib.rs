@@ -8,6 +8,11 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Question {
     /// 短标签，例如 "Auth method"；可以为空。

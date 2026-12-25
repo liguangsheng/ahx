@@ -26,6 +26,11 @@ use std::{
     time::{Duration, Instant},
 };
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 pub const TOOL_NAME: &str = "todo";
 
 /// 全部任务结束后，面板再保留一会儿，让人看到最终结果。

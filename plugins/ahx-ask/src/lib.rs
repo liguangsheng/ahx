@@ -15,6 +15,11 @@ use ahx_core::{
 use ahx_question::Questions;
 use serde_json::{Value, json};
 
+// README 里的例子随测试一起编译。
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 pub const TOOL_NAME: &str = "ask_user_question";
 
 pub struct AskPlugin {
