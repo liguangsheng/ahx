@@ -66,15 +66,7 @@ impl Tool for BashTool {
     }
 
     async fn execute(&self, input: Value, context: ToolContext) -> Result<ToolOutput, ToolError> {
-        let input = parse(input)?;
-        let permit = self.shell.permit(&input.command, &context).await?;
-        permit.remark(self.run(input, context).await)
-    }
-}
-
-impl BashTool {
-    async fn run(&self, input: BashInput, context: ToolContext) -> Result<ToolOutput, ToolError> {
-        let BashInput { command, timeout } = input;
+        let BashInput { command, timeout } = parse(input)?;
         context.report_progress(ToolOutput {
             content: String::new(),
             images: Vec::new(),

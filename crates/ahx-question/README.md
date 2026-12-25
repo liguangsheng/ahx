@@ -2,7 +2,7 @@
 
 工具向用户提问的通道。宿主建一个 `Questions`，克隆出两份：一份给会提问的插件，用来提问并等待回答；一份给界面，用来取走问题、交回答案。
 
-单独成一个 crate，是因为 `ahx-core` 用不到它，而插件和界面不该互相依赖。提问的有 [`ahx-ask`](../../plugins/ahx-ask/README.md) 和 [`ahx-strict`](../../plugins/ahx-strict/README.md)；对话框在 `ahx-cli` 的 `src/app/ask.rs`。
+单独成一个 crate，是因为 `ahx-core` 用不到它，而插件和界面不该互相依赖。提问的是 [`ahx-ask`](../../plugins/ahx-ask/README.md)；对话框在 `ahx-cli` 的 `src/app/ask.rs`。
 
 ## 用法
 
@@ -65,7 +65,7 @@ async fn main() {
 ## 要注意的
 
 - 同时提出的几组排成一队，界面一次只看得到最早的一组。
-- 没有人在另一头回答时，`ask` 会一直等下去。没有界面时不要提供会提问的工具；一定要问的，像 `ahx-strict` 那样自己加时限。
+- 没有人在另一头回答时，`ask` 会一直等下去。没有界面时不要提供会提问的工具；一定要问的，自己加时限。
 - 工具执行时要同时等 `ToolContext::cancellation_token`，中断才来得及，例子见 `plugins/ahx-ask/src/lib.rs`。
 - 这里不检查问题写得对不对，也不写给模型看的话，那是插件的事。
 

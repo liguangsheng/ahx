@@ -65,11 +65,9 @@ impl Tool for StartTool {
             None => label_of(command),
         };
         let (shell, root) = (&self.0.shell, &context.working_dir);
-        let permit = shell.permit(command, &context).await?;
         let timeout = seconds(&input["timeout"]);
         let job = self.0.jobs.start(shell, root, command, label, timeout);
-        let started = job.map(|job| report::started(&job));
-        permit.remark(started.map_err(ToolError::Direct))
+        Ok(report::started(&job.map_err(ToolError::Direct)?))
     }
 }
 

@@ -29,8 +29,7 @@ use ahx_crew::Crew;
 use ahx_goal::Goal;
 use ahx_memory::Memory;
 use ahx_rename::Rename;
-use ahx_strict::Strict;
-use ahx_tools::{CommandRules, FileRules, FileTools, jobs::Jobs};
+use ahx_tools::{FileRules, FileTools, jobs::Jobs};
 use ahx_web::Web;
 use anyhow::{Context, Result, bail};
 use config::{Overrides, Reference, Settings};
@@ -41,7 +40,6 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use strict::Exempt;
 use subagents::Kit;
 use tools::Choice;
 use trust::{Decision, TrustStore};
@@ -60,6 +58,7 @@ pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_
 pub use last_model::LastModel;
 pub use models::{ConnectedModel, Entry as ModelEntry, Switch as ModelSwitch};
 pub use prompt::PromptSource;
+pub use strict::strict_message;
 pub use subagents::{Moment, Subagents, Watch};
 pub use trust::TrustChoice;
 
@@ -203,6 +202,8 @@ pub struct PreparedHost {
     pub memory: Option<Memory>,
     /// 给新会话起名，和 `/rename`。
     pub rename: Rename,
+    /// `/strict` 要放进对话的约定，不一定存在；见 [`strict_message`]。
+    pub strict_rules: PathBuf,
     pub workspace: PathBuf,
     pub catalog: ModelCatalog,
     pub current_model: Option<usize>,
@@ -215,7 +216,7 @@ pub struct PreparedHost {
     pub skills: Vec<String>,
     /// 从角色文件载入的角色。
     pub roles: Vec<String>,
-    /// 技能、角色和记忆文件里的问题。
+    /// 设置、技能、角色和记忆文件里的问题。
     pub file_warnings: Vec<String>,
     pub no_motion: bool,
     /// 上下文快满时会自动压缩。
@@ -251,6 +252,7 @@ pub async fn prepare(
     let settings_path = options.config_path.clone();
     let settings_path = settings_path.unwrap_or_else(|| home.join("settings.json"));
     let settings = Settings::load(&settings_path, options.config_path.is_some())?;
+    let outdated = settings.outdated();
 
     // 只补 settings 的空缺。用 --config 另指文件时也不用：那份配置里未必有同一个模型。
     let last_model = (options.config_path.is_none() && !settings.has_default_model())
@@ -480,7 +482,6 @@ pub async fn prepare(
         global: &home,
         workspace: &workspace,
         no_context_files: options.no_context_files,
-        exempt: Exempt::load(&config, &home),
     };
     let skill_sources = skills::Sources::new(
         &home,
@@ -530,13 +531,7 @@ pub async fn prepare(
             }
         }
     };
-    let mut prompt = sources.assemble(trusted)?;
-    if let Some(strict) = &prompt.strict
-        && strict.exempt.binds(ahx_core::Model::model_id(&model))
-    {
-        let files = strict.files.iter().map(|file| file.path.clone());
-        prompt.sources.extend(files.map(PromptSource::File));
-    }
+    let prompt = sources.assemble(trusted)?;
     let mut skipped_prompt_files = prompt.skipped.clone();
     skipped_prompt_files.extend(skill_sources.skipped(trusted));
     skipped_prompt_files.extend(role_files.into_iter().filter(|_| !trusted));
@@ -572,12 +567,11 @@ pub async fn prepare(
         goal,
         rename,
         memory,
-        strict,
         web,
         ..
     } = toolset;
+    file_warnings.extend(outdated);
     file_warnings.extend(memory.as_ref().and_then(Memory::problem));
-    file_warnings.extend(strict::problem(&config, &home));
     file_warnings.extend(web_problem);
     let prompt_template = prompt::render(&prompt, &registry, &workspace, &loaded_skills.skills);
     let system_prompt = prompt_template.render(Some(&model));
@@ -649,7 +643,7 @@ pub async fn prepare(
             prompt: prompt.clone(),
             workspace: workspace.clone(),
             files,
-            shell: guarded(shell.clone(), strict.map(|strict| strict.for_subagents())),
+            shell: shell.clone(),
             tools: subagent_tools,
             goal: goal.clone(),
             memory: memory.clone(),
@@ -678,6 +672,7 @@ pub async fn prepare(
         goal,
         memory,
         rename,
+        strict_rules: home.join(strict::FILE),
         workspace,
         catalog,
         current_model,
@@ -716,6 +711,7 @@ pub fn tool_view(name: &str) -> Option<view::ToolView> {
         ahx_todo::TOOL_NAME => Some(ahx_todo::record),
         ahx_ask::TOOL_NAME => Some(ahx_ask::record),
         ahx_goal::KIND => Some(ahx_goal::record),
+        strict::KIND => Some(strict::record),
         name => ahx_agent::tool_view(name)
             .or_else(|| ahx_background::tool_view(name))
             .or_else(|| ahx_web::tool_view(name)),
@@ -745,8 +741,6 @@ struct Toolset {
     goal: Goal,
     rename: Rename,
     memory: Option<Memory>,
-    /// 启用了严格约束时才有。
-    strict: Option<Strict>,
     web: Online,
 }
 
@@ -795,11 +789,7 @@ fn toolset(
         config: Arc::clone(config),
     };
     let rename = Rename::new(naming::rules(config, interactive), Arc::new(around));
-    let strict = Exempt::load(config, home).map(|exempt| {
-        let binds = move |model: Option<&str>| exempt.binds(model);
-        Strict::new(binds, interactive.then(|| questions.clone()))
-    });
-    let shell = guarded(shell(config).with_jobs(jobs.clone()), strict.clone());
+    let shell = shell(config).with_jobs(jobs.clone());
     let todo = ahx_todo::TodoPlugin::default();
     let mut registry = ToolRegistry::new();
     registry.register_tools(files.tools())?;
@@ -811,9 +801,6 @@ fn toolset(
     registry.register_plugin(rename.clone())?;
     if let Some(memory) = &memory {
         registry.register_plugin(memory.plugin())?;
-    }
-    if let Some(strict) = &strict {
-        registry.register_plugin(strict.clone())?;
     }
     let web = Online {
         pages: Web::default(),
@@ -857,7 +844,6 @@ fn toolset(
         goal,
         rename,
         memory,
-        strict,
         web,
     })
 }
@@ -901,11 +887,6 @@ fn shell(config: &config::Config) -> Shell {
         config.shell_path.clone(),
         config.shell_command_prefix.clone(),
     )
-}
-
-/// 模型执行命令之前先过 `strict` 这一道；用户自己用 `!` 执行的不过。
-fn guarded(shell: Shell, strict: Option<Strict>) -> Shell {
-    shell.with_rules(strict.map(|strict| Arc::new(strict) as Arc<dyn CommandRules>))
 }
 
 #[cfg(test)]

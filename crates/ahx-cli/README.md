@@ -40,7 +40,7 @@ main.rs        主循环：按键、Agent 的事件、退出信号和定时，�
 | 命令行里的 `@文件`，启动时的提问 | `src/files.rs`、`src/startup.rs` |
 | 会话树、会话选择器 | `src/app/tree.rs`、`src/ui/tree.rs`；`src/app/sessions.rs` |
 | 模型和 thinking 的选择器 | `src/app/dialog.rs`、`src/app/model.rs`、`src/ui/dialogs.rs` |
-| `/goal`、`/memory`、`/rename` | `src/app/goal.rs`、`src/app/memory.rs`、`src/app/naming.rs` |
+| `/goal`、`/strict`、`/memory`、`/rename` | `src/app/goal.rs`、`src/app/strict.rs`、`src/app/memory.rs`、`src/app/naming.rs` |
 | 提问的对话框 | `src/app/ask.rs`、`src/ui/ask.rs` |
 | 进到子代理、后台命令里看 | `src/app/visit.rs`；`src/app/job_view.rs`、`src/transcript/job.rs` |
 | 对话流里每种内容怎么画 | `src/transcript/item.rs`、`src/transcript/block.rs` |

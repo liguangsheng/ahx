@@ -3,10 +3,10 @@
 use ahx_background::{BackgroundPlugin, WORDING, tool_view};
 use ahx_core::{
     AgentQueue, Boundary, CustomMessage, Entry, EntryPayload, History, Message, Plugin, SessionId,
-    Tool, ToolContext, ToolOutput, ToolResultMessage, async_trait,
+    Tool, ToolContext, ToolOutput, ToolResultMessage,
 };
 use ahx_tools::{
-    CommandRules, Shell,
+    Shell,
     jobs::{Ending, Jobs, Launch, Report, Stopper},
 };
 use ahx_view::{Call, Output, Record, Role, Stage};
@@ -479,25 +479,4 @@ fn starting_counts_as_a_command_and_its_end_stays() {
     let late = Some((notice.content.as_str(), &details));
     let record = view("bash_background", &Value::Null, late, true);
     assert_eq!(shown(&record), ["$ Full test suite", "boom", "exit 2"]);
-}
-
-struct Refuses;
-
-#[async_trait]
-impl CommandRules for Refuses {
-    async fn before_run(&self, command: &str, _: &ToolContext) -> Result<Option<String>, String> {
-        Err(format!("not {command}"))
-    }
-}
-
-/// 和 `bash` 一样先过规矩，不让执行的不启动。
-#[tokio::test]
-async fn commands_go_through_the_rules_first() {
-    let mut rig = rig();
-    let shell = Shell::default().with_rules(Some(Arc::new(Refuses)));
-    rig.plugin = BackgroundPlugin::new(rig.jobs.clone(), shell);
-    let input = json!({ "command": "sleep 60", "description": "Wait" });
-    let refused = rig.call("bash_background", input).await;
-    assert_eq!(refused.unwrap_err(), "not sleep 60");
-    assert!(rig.jobs.list().is_empty());
 }

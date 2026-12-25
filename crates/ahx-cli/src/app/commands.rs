@@ -38,7 +38,7 @@ const fn command(
 }
 
 /// 顺序即空查询时的菜单顺序。
-pub(super) const COMMANDS: [Command; 18] = [
+pub(super) const COMMANDS: [Command; 19] = [
     command("model", "<provider/model>", "Select model", Needs::IdleMain),
     command(
         "tree",
@@ -87,6 +87,7 @@ pub(super) const COMMANDS: [Command; 18] = [
         "Keep working until a condition holds; /goal clear removes it",
         Needs::Main,
     ),
+    command("strict", "", "把 AGENTS.strict.md 放进对话", Needs::Main),
     command(
         "stop",
         "",
@@ -191,6 +192,7 @@ impl App {
             }
             "resume" => self.open_resume_picker(),
             "goal" => self.goal_command(goals::Command::parse(argument)).await,
+            "strict" => self.strict_command().await,
             "stop" => self.stop_command().await,
             "memory" => self.memory_command(argument),
             "plugins" => {

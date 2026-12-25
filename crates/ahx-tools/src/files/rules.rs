@@ -23,3 +23,11 @@ pub struct Revision {
     pub text: String,
     pub remark: Option<String>,
 }
+
+/// 说明接在结果后面，写法同其他的提示，例如 `[3 more lines in file. …]`。
+pub(super) fn remarked(result: String, remark: Option<String>) -> String {
+    match remark {
+        Some(remark) => format!("{result}\n\n[{remark}]"),
+        None => result,
+    }
+}

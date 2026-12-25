@@ -67,7 +67,8 @@ async fn main() -> anyhow::Result<()> {
 | 路径 | 谁写 | 内容 |
 | --- | --- | --- |
 | `settings.json` | 用户 | 全部设置 |
-| `AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md`、`AGENTS.strict.md` | 用户 | 提示词 |
+| `AGENTS.md`、`SYSTEM.md`、`APPEND_SYSTEM.md` | 用户 | 提示词 |
+| `AGENTS.strict.md` | 用户 | `/strict` 放进对话的约定 |
 | `skills/`、`agents/`、`themes/` | 用户 | 技能、子代理的角色、主题 |
 | `state.json`、`trust.json` | ahx | 上次切换的模型；信任过哪些目录 |
 | `sessions/` | ahx | 会话，每个工作目录一个子目录 |
@@ -81,7 +82,8 @@ async fn main() -> anyhow::Result<()> {
 | `src/models.rs`、`src/last_model.rs` | 模型目录和连接；上次切换的模型 |
 | `src/tools.rs` | `--tools`、`defaultTools` 的规则 |
 | `src/prompt.rs`、`src/skills.rs`、`src/roles.rs` | 系统提示词；技能；角色文件 |
-| `src/trust.rs`、`src/strict.rs` | 项目信任；严格约束对哪些模型生效 |
+| `src/trust.rs` | 项目信任 |
+| `src/strict.rs` | `/strict` 放进对话的那条消息：来源标识是 `strict`，`details` 里的 `path` 是读的哪个文件 |
 | `src/session.rs`、`src/session/` | 会话文件：记录、目录、分支、子代理的记录 |
 | `src/subagents.rs`、`src/subagents/watch.rs` | 造子代理；进到里面看 |
 | `src/goal.rs`、`src/naming.rs`、`src/web.rs` | 三个插件要知道的别处的事 |

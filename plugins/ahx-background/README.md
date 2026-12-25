@@ -39,7 +39,7 @@ fn assemble(model: impl Model + 'static) -> (Agent, Jobs) {
 | `bash_background` | `command`、`description`；可选 `timeout`，单位是秒，默认不限 |
 | `bash_stop` | `id` |
 
-用户选了第一个，第二个自动带上。命令执行之前和 `bash` 一样，要先过 `Shell::permit`。
+用户选了第一个，第二个自动带上。
 
 ## 留在会话里的
 

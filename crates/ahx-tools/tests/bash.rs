@@ -1,9 +1,9 @@
 //! bash 工具的回归测试；期望值来自 Pi 1.9.0（`tests/fixtures/pi_bash.json`，由 Node 生成）。
 
-use ahx_core::{SessionId, ToolContext, ToolRegistry, async_trait};
-use ahx_tools::{CommandRules, Shell};
+use ahx_core::{SessionId, ToolContext, ToolRegistry};
+use ahx_tools::Shell;
 use serde_json::{Value, json};
-use std::{path::Path, process::Command, sync::Arc, time::Duration};
+use std::{path::Path, process::Command, time::Duration};
 use tempfile::tempdir;
 use tokio_util::sync::CancellationToken;
 
@@ -313,54 +313,4 @@ async fn timeout_kills_the_process_group() {
         "Command timed out after 0.3 seconds"
     );
     assert!(wait_for_group_exit(pgid).await, "进程组 {pgid} 仍在运行");
-}
-
-/// `echo no` 不让执行，`echo wait` 一直不答复，别的执行完带上一句话。
-struct Rules;
-
-#[async_trait]
-impl CommandRules for Rules {
-    async fn before_run(&self, command: &str, _: &ToolContext) -> Result<Option<String>, String> {
-        match command {
-            "echo no" => Err("not this one".into()),
-            "echo wait" => std::future::pending().await,
-            _ => Ok(Some("said".into())),
-        }
-    }
-}
-
-#[tokio::test]
-async fn commands_go_through_the_rules_first() {
-    let root = tempdir().unwrap();
-    let mut registry = ToolRegistry::new();
-    let shell = Shell::default().with_rules(Some(Arc::new(Rules)));
-    registry.register_tools(shell.tools()).unwrap();
-    let bash = registry.get("bash").unwrap();
-    let run = async |command: &str, cancellation: CancellationToken| {
-        let context = context(root.path(), cancellation);
-        let result = bash.execute(json!({"command":command}), context).await;
-        result
-            .map(|output| output.content)
-            .map_err(|error| error.to_string())
-    };
-
-    let token = CancellationToken::new();
-    assert_eq!(
-        run("echo no", token.clone()).await,
-        Err("not this one".into())
-    );
-    assert_eq!(
-        run("echo yes", token.clone()).await,
-        Ok("yes\n\n\n[said]".into())
-    );
-    let failed = run("exit 3", token.clone()).await.unwrap_err();
-    assert!(failed.ends_with("exited with code 3\n\n[said]"), "{failed}");
-
-    // 等答复的时候中断，马上结束。
-    let (waited, ()) = tokio::join!(run("echo wait", token.clone()), async { token.cancel() });
-    assert_eq!(waited, Err("Command aborted".into()));
-
-    // 用户自己执行的不过这一道。
-    let own = shell.run(root.path(), "echo no", None, &mut |_| {}).await;
-    assert_eq!(own.unwrap().output, "no\n");
 }

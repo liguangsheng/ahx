@@ -374,6 +374,7 @@ async fn run_tui(options: StartupOptions, messages: Vec<InitialPrompt>) -> Resul
     app.goal = Some(prepared.goal);
     app.memory = prepared.memory;
     app.rename = Some(prepared.rename);
+    app.strict_rules = prepared.strict_rules;
     app.auto_compact = prepared.auto_compact;
     app.shell = prepared.shell;
     app.session_store = Some(prepared.session_store);

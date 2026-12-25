@@ -39,36 +39,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | 类型 | 用途 |
 | --- | --- |
 | `FileTools` | 文件工具。改同一个文件的调用在里面排队，所以主会话和子代理要共用一个 |
-| `Shell` | 用哪个 shell、每条命令前加什么。`with_jobs` 接上后台命令，`with_rules` 接上执行之前的规矩 |
+| `Shell` | 用哪个 shell、每条命令前加什么。`with_jobs` 接上后台命令 |
 | `jobs::Jobs` | 后台命令的登记处 |
 | `FileRules` | 有些文件读写时另有规矩：读到时接一句话，写入时改掉内容或者不让写。例子是 [`ahx-memory`](../../plugins/ahx-memory/README.md) |
-| `CommandRules` | 模型的命令执行之前先过一道。例子是 [`ahx-strict`](../../plugins/ahx-strict/README.md) |
 
 规矩由宿主在建工具时交进来，工具不认识具体的插件。
-
-自己写会执行模型命令的工具时，先问 `Shell::permit`，再执行：
-
-```rust
-use ahx_core::{ToolContext, ToolError, ToolOutput};
-use ahx_tools::{Shell, jobs::Jobs};
-
-async fn start(
-    shell: &Shell,
-    jobs: &Jobs,
-    command: &str,
-    context: &ToolContext,
-) -> Result<ToolOutput, ToolError> {
-    let permit = shell.permit(command, context).await?;
-    let job = jobs.start(shell, &context.working_dir, command, "My job".into(), None);
-    let started = job.map(|job| ToolOutput {
-        content: format!("Started {}", job.id),
-        images: Vec::new(),
-        details: None,
-    });
-    // 规矩有话要说时，成功失败都接上。
-    permit.remark(started.map_err(ToolError::Direct))
-}
-```
 
 ## 后台命令
 
@@ -93,7 +68,7 @@ async fn start(
 | `src/shell/tools.rs`、`src/shell/direct.rs` | `bash` 工具；用户的 `!` 命令 |
 | `src/shell/driver.rs` | 选 shell，起进程，停下整个进程组。进程只经过这里 |
 | `src/shell/jobs.rs`、`src/shell/jobs/follow.rs` | 后台命令；跟着输出文件往下读 |
-| `src/files/rules.rs`、`src/shell/rules.rs` | `FileRules`；`CommandRules` 和 `Shell::permit` |
+| `src/files/rules.rs` | `FileRules` |
 | `src/shell/accumulator.rs`、`src/truncate.rs` | 收输出；截断规则 |
 
 ## 测试

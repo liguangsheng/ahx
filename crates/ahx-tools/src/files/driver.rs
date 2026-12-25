@@ -11,8 +11,8 @@ use tokio::sync::Mutex as AsyncMutex;
 use url::Url;
 
 use super::edit_diff::{self, EditBlock};
-use super::rules::{FileRules, Revision};
-use crate::{remarked, truncate};
+use super::rules::{FileRules, Revision, remarked};
+use crate::truncate;
 
 const READ_MAX_LINES: usize = truncate::MAX_LINES;
 const READ_MAX_BYTES: usize = truncate::MAX_BYTES;

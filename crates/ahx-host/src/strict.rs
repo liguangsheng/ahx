@@ -1,36 +1,44 @@
-//! 严格约束对哪些模型生效。受约束的多读一份 `AGENTS.strict.md`（见 `prompt`），
-//! 命令由插件 `ahx-strict` 把关。
+//! `/strict` 放进对话的约定，写在配置目录的 `AGENTS.strict.md` 里。
 
-use crate::{config::Config, tools::matches};
-use std::path::Path;
+use ahx_core::CustomMessage;
+use ahx_view::{Call, Lead, Part, Record, Role, Row, Stage};
+use serde_json::json;
+use std::{fs, io, path::Path};
 
 pub(crate) const FILE: &str = "AGENTS.strict.md";
 
-/// 不受约束的模型。
-#[derive(Clone, Debug)]
-pub(crate) struct Exempt(Vec<String>);
+/// 这条消息的来源标识。
+pub(crate) const KIND: &str = "strict";
 
-impl Exempt {
-    /// 全局配置目录里有约定文件才算启用。
-    pub(crate) fn load(config: &Config, home: &Path) -> Option<Self> {
-        let written = config.agents_strict.clone().unwrap_or_default();
-        home.join(FILE).is_file().then_some(Self(written.exempt))
-    }
-
-    /// 没有列出来的都受约束，认不出是哪个模型时也一样。
-    pub(crate) fn binds(&self, model: Option<&str>) -> bool {
-        let id = model.unwrap_or_default().to_lowercase();
-        let mut exempt = self.0.iter().map(|pattern| pattern.to_lowercase());
-        !exempt.any(|pattern| matches(&pattern, &id))
-    }
+/// 把 `path` 里的约定写成放进对话的消息。每次都重新读，改完再输入一次 `/strict` 就行。
+pub fn strict_message(path: &Path) -> io::Result<CustomMessage> {
+    let rules = fs::read_to_string(path)?;
+    let path = path.display().to_string();
+    Ok(CustomMessage {
+        custom_type: KIND.into(),
+        content: format!(
+            "[strict]\n用户输入了 /strict：从现在起也要遵守下面的约定，和其他约定不一致时以它为准。不用专门回复这条消息。\n\n<project_instructions path=\"{path}\">\n{rules}\n</project_instructions>"
+        ),
+        display: true,
+        details: Some(json!({ "path": path })),
+    })
 }
 
-/// 写了名单，却没有约定文件：说清楚没有启用。
-pub(crate) fn problem(config: &Config, home: &Path) -> Option<String> {
-    let path = home.join(FILE);
-    let idle = config.agents_strict.is_some() && !path.is_file();
-    idle.then(|| {
-        let path = path.display();
-        format!("agentsStrict：没有 {path}，严格约束没有启用；把约定写在这个文件里")
+/// 在对话流里占一行，展开后是放进去的原文。
+pub(crate) fn record(call: &Call<'_>) -> Option<Record> {
+    let output = call.output.as_ref()?;
+    let path = output.details["path"].as_str()?;
+    let mut rows = vec![Row::clipped(Lead::None, [Part::new(Role::Title, "Strict")])];
+    if call.expanded {
+        let lines = output.text.lines().skip(1);
+        rows.extend(lines.map(|line| Row::wrapped(Lead::None, [Part::new(Role::Dim, line)])));
+    }
+    let stage = Stage::Remark {
+        mark: "●",
+        role: Role::Muted,
+    };
+    Some(Record {
+        result: Some(Part::new(Role::Muted, path)),
+        ..Record::new(stage, rows)
     })
 }

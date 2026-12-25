@@ -306,7 +306,7 @@ Claude 4.6 及以后的模型自己决定想多久，按 effort 档位调节：�
 2. **`<tools>`**：选中工具的 snippet，按工具选择顺序，例如 `- read: Read file contents`。
 3. **`<rules>`**：只有 bash 时给出 `Use bash for file operations like ls, rg, find`，随后是各启用工具的准则，最后是 `Be concise in your responses`、`Show file paths clearly when working with files`。
 4. **`<addendum>`**：`--append-system-prompt`（可多次，空行拼接）> 已信任的项目 `.ahx/APPEND_SYSTEM.md` > `~/.ahx/APPEND_SYSTEM.md`。
-5. **`<project_context>`**：上下文文件，见下；受[严格约束](#严格约束)的模型末尾多一份约定。
+5. **`<project_context>`**：上下文文件，见下。
 6. **`<skills>`**：可用技能的名称、描述和绝对路径，供模型按需读取；需要启用 `read` 或 `bash`。
 7. **`<model>`**：当前模型的显示名、模型 ID 和 provider；显示名与 ID 相同时省略重复 ID。启动、切换模型和恢复会话时使用当前选择。
 8. **`<cwd>`**：工作区路径。
@@ -402,6 +402,7 @@ AHX 按 Agent Skills 格式发现技能：目录内的 `SKILL.md` 使用 YAML fr
 | `/rename`、`/name <名字>` | 照最近几轮重新起[会话名](#会话名)；直接写一个。`/rename <名字>` 同 `/name` |
 | `/compact [指令]` | 压缩上下文 |
 | `/goal <完成条件>` | 一直做下去，直到条件满足；`/goal` 看现在怎么样，`/goal clear` 去掉，见[目标](#目标) |
+| `/strict` | 把[严格约定](#严格约定)放进对话 |
 | `/copy` | 复制最后一条回复 |
 | `/stop` | 停下全部子代理和后台命令；进到一个子代理或命令里时只停它 |
 | `/memory` | 查看这个项目的[持久记忆](#持久记忆)；`/memory search <词>` 查找，`/memory read` 看索引原文 |
@@ -710,20 +711,11 @@ Describe only what you can see. Quote text exactly.
 
 与 Claude Code 不同的地方：默认关闭；没有后台自动提取、按相关性召回和定期整理，这几样都要另发模型请求；索引变得太多时重放整份，不逐行说；子代理没有各自的记忆目录。
 
-### 严格约束
+### 严格约定
 
-推理弱一些的模型，多半不是不听规则，是想不到后果。可以单独给它们加一层约束，好的模型不受影响。默认没有；放一份 `~/.ahx/AGENTS.strict.md` 就启用，不受约束的模型写在 `settings.json` 里：
+推理弱一些的模型，多半不是不听规则，是想不到后果。把要它们格外注意的写进 `~/.ahx/AGENTS.strict.md`，需要时输入 `/strict`：内容放进对话，模型从这时起照着做。不输入就没有。
 
-```json
-{ "agentsStrict": { "exempt": ["claude-opus-*", "gpt-*-sol*"] } }
-```
-
-- `exempt` 按模型 ID 匹配，不分大小写，`*` 代表任意字符。没列出的都受约束，新加的模型也是。
-- 受约束的模型，在各份 `AGENTS.md` 之后多读到 `AGENTS.strict.md`。项目的 `AGENTS.md` 旁边也可以放一份，只管那个项目。
-- 它们执行收不回来的命令之前先问你：推送、部署、安装或发布、改数据库、丢弃没提交的改动、删除目录、按名字结束进程、启停容器和服务、重启桌面、关机。对话框默认停在“不执行”；可以放行一次，或者这个会话里同一种都放行，也可以直接写下要它怎么做。
-- 60 秒没人应就不执行。打印模式、JSON 模式和子代理里问不到你，一律不执行。模型会把命令和原因写给你。
-- 换模型时跟着变。子代理看它自己用的模型，和派活的是谁无关。
-- 只认 `bash` 和 `bash_background` 里的常见写法；测试用的库、临时目录和容器里的文件不问，你自己用 `!` 执行的也不问。防的是想不到后果，不防有意绕过。
+只多这一条消息，不拦命令，子代理也读不到。每次输入都重新读文件；压缩之后想再强调，就再输入一次。
 
 ## 无界面运行
 
@@ -797,7 +789,6 @@ ahx --mode json "检查工具调用" > events.jsonl
 | [`ahx-goal`](plugins/ahx-goal/README.md) | /goal：一直做下去，直到条件满足 |
 | [`ahx-memory`](plugins/ahx-memory/README.md) | 持久记忆：把按项目分开的笔记索引送进对话 |
 | [`ahx-rename`](plugins/ahx-rename/README.md) | 会话名：新会话自动起，/rename 重新起 |
-| [`ahx-strict`](plugins/ahx-strict/README.md) | 严格约束：弱一些的模型执行收不回来的命令之前先问用户 |
 
 `plugins/` 只放去掉后不影响基本使用的功能，`/plugins` 列出的也只有它们；读写文件和执行命令属于基本功能，放在 `crates/`。
 
@@ -867,7 +858,7 @@ registry.register_plugin(MyPlugin)?;
 
 ## 安全边界
 
-ahx 与 Pi 一样没有内置沙箱或逐次操作审批；[严格约束](#严格约束)只对一部分模型问几类命令，不是安全边界。工具以当前操作系统用户的权限运行；工作区只决定相对路径的解析基准，不限制文件工具能访问的路径。绝对路径、`~/` 路径和符号链接均可访问。项目文件信任只控制提示词资源是否加载，不构成文件访问边界。
+ahx 与 Pi 一样没有内置沙箱或逐次操作审批。工具以当前操作系统用户的权限运行；工作区只决定相对路径的解析基准，不限制文件工具能访问的路径。绝对路径、`~/` 路径和符号链接均可访问。项目文件信任只控制提示词资源是否加载，不构成文件访问边界。
 
 - `--tools`、`defaultTools` 与 `--exclude-tools` 只决定模型能调用哪些工具，不限制已启用工具的文件系统访问能力，也不会回滚外部副作用。需要隔离时使用操作系统权限、容器或其他沙箱。
 - 默认工具是 `read`、`bash`、`edit`、`write`（同 Pi），因此默认就能读写文件并执行 shell 命令；要收紧权限，用 `--tools` / `defaultTools` 移除它们。每个工具只有被选中才声明给模型，直接调用未选中的工具会作为未知工具拒绝。

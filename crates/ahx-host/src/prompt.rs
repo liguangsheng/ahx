@@ -3,10 +3,8 @@
 //! 基础段：--system-prompt > 已信任的项目 .ahx/SYSTEM.md > 全局 SYSTEM.md > 内置 preamble。
 //! 追加段：--append-system-prompt（可多次，按空行拼接）> 已信任的项目 .ahx/APPEND_SYSTEM.md > 全局 APPEND_SYSTEM.md。
 //! 上下文文件：全局目录的 AGENTS/CLAUDE，再从工作区根到 cwd 逐级；不要求项目信任。
-//! 严格约定：全局目录和每个上下文文件旁边的 AGENTS.strict.md，只有受约束的模型读得到。
 //! 自定义基础段存在时仍保留 addendum、project_context、skills、model、cwd，不含默认工具与准则。
 
-use crate::strict::{self, Exempt};
 use ahx_core::ToolRegistry;
 use anyhow::{Context, Result};
 use std::{
@@ -40,8 +38,6 @@ pub(crate) struct Sources<'a> {
     pub(crate) workspace: &'a Path,
     /// --no-context-files：不加载 AGENTS.md、CLAUDE.md。
     pub(crate) no_context_files: bool,
-    /// 启用了严格约束时，不受约束的模型。
-    pub(crate) exempt: Option<Exempt>,
 }
 
 /// 系统提示词的一个来源。
@@ -64,17 +60,9 @@ pub(crate) struct Prompt {
     pub(crate) preamble: Option<String>,
     pub(crate) append: Option<String>,
     pub(crate) context: Vec<ContextFile>,
-    pub(crate) strict: Option<Strict>,
     pub(crate) sources: Vec<PromptSource>,
     /// 存在但因未信任而跳过的项目提示词文件。
     pub(crate) skipped: Vec<PathBuf>,
-}
-
-/// 只有受约束的模型读得到的约定。
-#[derive(Clone, Debug)]
-pub(crate) struct Strict {
-    pub(crate) exempt: Exempt,
-    pub(crate) files: Vec<ContextFile>,
 }
 
 impl Sources<'_> {
@@ -142,16 +130,10 @@ impl Sources<'_> {
             files
         };
 
-        let strict = self.exempt.clone().map(|exempt| Strict {
-            exempt,
-            files: self.strict_files(&context),
-        });
-
         Ok(Prompt {
             preamble,
             append,
             context,
-            strict,
             sources,
             skipped,
         })
@@ -213,25 +195,6 @@ impl Sources<'_> {
         files
     }
 
-    /// 全局的那份总是带上，不读 AGENTS.md 时也一样；`context` 里每个文件旁边也可以放一份，
-    /// 只管那个目录。越具体的越靠后。
-    fn strict_files(&self, context: &[ContextFile]) -> Vec<ContextFile> {
-        let mut seen = Vec::new();
-        let beside = context.iter().filter_map(|file| file.path.parent());
-        std::iter::once(self.global)
-            .chain(beside)
-            .filter_map(|directory| {
-                let path = directory.join(strict::FILE);
-                let real = path.canonicalize().ok()?;
-                if seen.contains(&real) {
-                    return None;
-                }
-                seen.push(real);
-                load(path)
-            })
-            .collect()
-    }
-
     // 工作区就是 home 时，<workspace>/.ahx 与全局目录是同一个，按全局处理，无需信任。
     pub(crate) fn project_is_global(&self) -> bool {
         match (self.project.canonicalize(), self.global.canonicalize()) {
@@ -241,20 +204,20 @@ impl Sources<'_> {
     }
 }
 
-/// 目录里第一个存在的候选文件。
+/// 目录里第一个存在的候选文件；内容只去掉 BOM，不做裁剪。
 fn load_context_file(directory: &Path) -> Option<ContextFile> {
-    let mut candidates = CONTEXT_CANDIDATES.iter().map(|name| directory.join(name));
-    candidates.find_map(load)
-}
-
-/// 内容只去掉 BOM，不做裁剪；读不出来的跳过。
-fn load(path: PathBuf) -> Option<ContextFile> {
-    if !path.is_file() {
-        return None;
+    for name in CONTEXT_CANDIDATES {
+        let path = directory.join(name);
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let content = text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned();
+        return Some(ContextFile { path, content });
     }
-    let text = fs::read_to_string(&path).ok()?;
-    let content = text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned();
-    Some(ContextFile { path, content })
+    None
 }
 
 // 与 Pi 一致：已存在的文件按文件读取，否则当作字面文本。
@@ -278,22 +241,8 @@ fn wrap(name: &str, content: &str) -> String {
 }
 
 pub(crate) struct Template {
-    parts: Vec<Part>,
-    /// 启用了严格约束时，不受约束的模型。
-    exempt: Option<Exempt>,
+    parts: Vec<String>,
     cwd: String,
-}
-
-struct Part {
-    text: String,
-    /// 受约束的模型读到的；和别的模型一样时没有。
-    strict: Option<String>,
-}
-
-impl From<String> for Part {
-    fn from(text: String) -> Self {
-        Self { text, strict: None }
-    }
 }
 
 impl Template {
@@ -312,15 +261,9 @@ impl Template {
                 &format!("You are powered by the model {name} ({details})."),
             ))
         });
-        let id = model.and_then(ahx_core::Model::model_id);
-        let bound = self.exempt.as_ref().is_some_and(|exempt| exempt.binds(id));
         self.parts
             .iter()
-            .map(|part| match &part.strict {
-                Some(strict) if bound => strict.as_str(),
-                _ => part.text.as_str(),
-            })
-            .filter(|text| !text.is_empty())
+            .map(String::as_str)
             .chain(identity.as_deref())
             .chain(std::iter::once(self.cwd.as_str()))
             .collect::<Vec<_>>()
@@ -335,8 +278,7 @@ pub(crate) fn render(
     cwd: &Path,
     skills: &[crate::skills::Skill],
 ) -> Template {
-    let parts = base(prompt, registry);
-    assemble(parts, prompt, registry, cwd, skills)
+    assemble(base(prompt, registry), prompt, registry, cwd, skills)
 }
 
 /// 子代理用的：基础段之后接角色的要求，不带技能清单。清单往往占提示词的大半，
@@ -365,52 +307,38 @@ fn base(prompt: &Prompt, registry: &ToolRegistry) -> Vec<String> {
 }
 
 fn assemble(
-    parts: Vec<String>,
+    mut parts: Vec<String>,
     prompt: &Prompt,
     registry: &ToolRegistry,
     cwd: &Path,
     skills: &[crate::skills::Skill],
 ) -> Template {
-    let mut parts: Vec<Part> = parts.into_iter().map(Part::from).collect();
     if let Some(append) = prompt.append.as_deref().filter(|text| !text.is_empty()) {
-        parts.push(wrap("addendum", append).into());
+        parts.push(wrap("addendum", append));
     }
-    let strict = prompt.strict.as_ref();
-    parts.push(Part {
-        text: project_context(prompt.context.iter()),
-        strict: strict.map(|strict| project_context(prompt.context.iter().chain(&strict.files))),
-    });
+    if !prompt.context.is_empty() {
+        let mut body = String::from("Project-specific instructions and guidelines:");
+        for file in &prompt.context {
+            body.push_str(&format!(
+                "\n\n<project_instructions path=\"{}\">\n{}\n</project_instructions>",
+                file.path.display(),
+                file.content
+            ));
+        }
+        parts.push(wrap("project_context", &body));
+    }
     let reader = ["read", "bash"]
         .into_iter()
         .find(|name| registry.get(name).is_some());
     if let Some(reader) = reader
         && let Some(skills) = crate::skills::format(skills, reader)
     {
-        parts.push(wrap("skills", &skills).into());
+        parts.push(wrap("skills", &skills));
     }
     Template {
         parts,
-        exempt: strict.map(|strict| strict.exempt.clone()),
         cwd: wrap("cwd", &cwd.to_string_lossy().replace('\\', "/")),
     }
-}
-
-/// 没有文件时是空串。
-fn project_context<'a>(files: impl Iterator<Item = &'a ContextFile>) -> String {
-    let sections: Vec<_> = files
-        .map(|file| {
-            format!(
-                "\n\n<project_instructions path=\"{}\">\n{}\n</project_instructions>",
-                file.path.display(),
-                file.content
-            )
-        })
-        .collect();
-    if sections.is_empty() {
-        return String::new();
-    }
-    let title = "Project-specific instructions and guidelines:";
-    wrap("project_context", &format!("{title}{}", sections.concat()))
 }
 
 fn tools_section(registry: &ToolRegistry) -> String {

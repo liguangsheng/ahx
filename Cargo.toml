@@ -40,7 +40,6 @@ ahx-question = { path = "crates/ahx-question" }
 ahx-rename = { path = "plugins/ahx-rename" }
 ahx-search = { path = "crates/ahx-search" }
 ahx-sse = { path = "crates/ahx-sse" }
-ahx-strict = { path = "plugins/ahx-strict" }
 ahx-todo = { path = "plugins/ahx-todo" }
 ahx-tools = { path = "crates/ahx-tools" }
 ahx-view = { path = "crates/ahx-view" }

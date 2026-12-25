@@ -327,7 +327,6 @@ fn render_prompt_case(
             .get("no_context_files")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        exempt: None,
     };
     let prompt = sources
         .assemble(

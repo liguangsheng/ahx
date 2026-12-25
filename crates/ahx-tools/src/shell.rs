@@ -2,18 +2,13 @@ mod accumulator;
 mod direct;
 mod driver;
 pub mod jobs;
-mod rules;
 mod tools;
 
 use accumulator::OutputAccumulator;
 use ahx_core::Tool;
 use driver::{ExecError, Process};
 use jobs::Jobs;
-pub use rules::{CommandRules, Permit};
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 use tools::BashTool;
 
@@ -26,7 +21,6 @@ pub struct Shell {
     path: Option<PathBuf>,
     command_prefix: Option<String>,
     jobs: Jobs,
-    rules: Option<Arc<dyn CommandRules>>,
 }
 
 impl Shell {
@@ -35,18 +29,12 @@ impl Shell {
             path,
             command_prefix,
             jobs: Jobs::default(),
-            rules: None,
         }
     }
 
     /// `bash` 等着一条命令时用户插了话，就把命令交给 `jobs`，让它在后台接着跑。
     pub fn with_jobs(self, jobs: Jobs) -> Self {
         Self { jobs, ..self }
-    }
-
-    /// 模型要执行的命令先问过 `rules`。
-    pub fn with_rules(self, rules: Option<Arc<dyn CommandRules>>) -> Self {
-        Self { rules, ..self }
     }
 
     /// `bash` 工具，名字同 Pi。是否声明给模型由宿主的工具选择决定。

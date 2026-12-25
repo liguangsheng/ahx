@@ -30,6 +30,7 @@ mod queue_tests;
 mod session_tests;
 mod sessions;
 mod shell;
+mod strict;
 #[cfg(test)]
 mod subagent_tests;
 mod subagents;
@@ -234,6 +235,8 @@ pub(crate) struct App {
     pub(crate) goal_line: Option<GoalLine>,
     /// 这个项目的持久记忆；没打开时为 None。
     pub(crate) memory: Option<Memory>,
+    /// `/strict` 要放进对话的约定，不一定存在。
+    pub(crate) strict_rules: PathBuf,
     /// 用户刚中断过，后台送来的结果先留着，等他说话时一起送达。
     quiet: bool,
 
@@ -282,6 +285,7 @@ impl App {
             goal: None,
             goal_line: None,
             memory: None,
+            strict_rules: PathBuf::new(),
             quiet: false,
             live_views: Vec::new(),
             plugin_views: Vec::new(),
