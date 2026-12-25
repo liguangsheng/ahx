@@ -195,21 +195,30 @@ fn named(name: &str) -> News {
     News::Named(name.into())
 }
 
-/// 还在问的时候又说了话，而那一次没有起出来：不用等到下一句。
+/// 还在问的时候又说了话，而那一次没有起出来：不用等到下一句，也不会同时问两个。
 #[tokio::test(start_paused = true)]
 async fn words_said_meanwhile_are_asked_about_right_away() {
     let mut rig = rig(true, &["-", "日志清理"], 0);
+    // 例如只贴了一张图。
+    rig.say("  ");
+    let quiet = || tokio::time::sleep(Duration::from_secs(60));
+    quiet().await;
+    assert!(rig.asked().is_empty());
     rig.say("继续");
     rig.until_asked(1).await;
     rig.say("清理旧日志");
-    rig.say("  ");
+    quiet().await;
+    assert_eq!(rig.asked().len(), 1);
     rig.world.gate.add_permits(2);
     assert_eq!(rig.news().await, named("日志清理"));
     assert_eq!(rig.asked(), ["继续", "继续\n\n清理旧日志"]);
-    assert_eq!(rig.settled(), Some((Some("日志清理".into()), 2)));
 
+    // 起好就不再问，还没有记进会话时也一样。
     rig.say("再看看别的");
-    tokio::time::sleep(Duration::from_secs(60)).await;
+    quiet().await;
+    assert_eq!(rig.settled(), Some((Some("日志清理".into()), 2)));
+    rig.say("还有一件事");
+    quiet().await;
     assert_eq!(rig.asked().len(), 2);
 }
 
@@ -232,9 +241,18 @@ async fn stopping_halfway_still_hands_in_the_bill() {
     }
 
     // 一次都没问过的没有可交的。
-    let mut rig = rig(true, &[], 0);
+    let mut rig = rig(true, &["日志清理"], 1);
     rig.rename.leave().await;
     assert_eq!(rig.settled(), None);
+
+    // 起好了、界面还没来得及取走的，不留到下一个会话。
+    rig.say("清理旧日志");
+    while !rig.agent.queue_handle().has_only_left() {
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    rig.rename.leave().await;
+    assert_eq!(rig.rename.news(), None);
 }
 
 /// 重新起名取代正在自动起的；起不出来时说明原因，之后还会自动起。
