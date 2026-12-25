@@ -38,10 +38,15 @@ pub(crate) fn record(
     )
 }
 
-/// 例如 `2026-12-23 11:52:49 +08:00`。
+/// 现在的本地时间，写法见 [`local_timestamp_at`]。
 pub fn local_timestamp() -> String {
+    local_timestamp_at(now_unix_ms())
+}
+
+/// 例如 `2026-12-23 11:52:49 +08:00`。
+pub fn local_timestamp_at(unix_ms: u64) -> String {
     local_time(
-        now_unix_ms(),
+        unix_ms,
         "[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory]:[offset_minute]",
     )
 }

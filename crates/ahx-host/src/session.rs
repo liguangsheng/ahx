@@ -4,7 +4,9 @@ mod log;
 mod subagent;
 
 pub use directory::{SavedBranch, SavedModel};
-pub use ending::{CANCELLED, DONE, FAILED, STOPPED, local_timestamp, record_ending};
+pub use ending::{
+    CANCELLED, DONE, FAILED, STOPPED, local_timestamp, local_timestamp_at, record_ending,
+};
 pub(crate) use ending::{ROUND_LIMIT, TRUNCATED, local_time, record};
 pub use log::SessionLog;
 

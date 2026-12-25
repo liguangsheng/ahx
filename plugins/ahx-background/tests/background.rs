@@ -7,7 +7,7 @@ use ahx_core::{
 };
 use ahx_tools::{
     CommandRules, Shell,
-    jobs::{Ending, Jobs, Report, Stopper},
+    jobs::{Ending, Jobs, Launch, Report, Stopper},
 };
 use ahx_view::{Call, Output, Record, Role, Stage};
 use serde_json::{Value, json};
@@ -131,11 +131,17 @@ fn report(ending: Ending, output: &str) -> Report {
     Report {
         id: "3fa9c1d2".into(),
         label: "Full test suite".into(),
+        launch: Arc::new(Launch {
+            command: "make test".into(),
+            at_ms: 0,
+            timeout: None,
+        }),
         ending,
         output: output.into(),
         size: output.len(),
         file: Ok("/tmp/ahx-bash-1.log".into()),
         took: Duration::from_secs(130),
+        ended_ms: 130_000,
     }
 }
 

@@ -11,6 +11,7 @@ impl App {
         }
         self.main.editor.remember(&prompt);
         self.completion = None;
+        self.back_unless_stop(&prompt);
         self.main.transcript.follow();
         if !self.run_command(&prompt).await {
             self.main.queued_messages = self.agent_queue.follow_up(prompt);

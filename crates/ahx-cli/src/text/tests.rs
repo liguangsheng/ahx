@@ -196,3 +196,17 @@ fn first_difference(ours: &[Line<'_>], theirs: &Value) -> Option<String> {
         theirs.get(row)
     ))
 }
+
+#[test]
+fn wrapping_anywhere_loses_nothing() {
+    let rows = |text: &str, limit| -> Vec<String> {
+        let rows = wrap::wrap_anywhere(&Line::raw(text), limit);
+        rows.iter().map(ToString::to_string).collect()
+    };
+    assert_eq!(rows("", 4), [""]);
+    assert_eq!(rows("abcd", 4), ["abcd"]);
+    assert_eq!(rows("ab  cd  ", 3), ["ab ", " cd", "  "]);
+    // 汉字放不下半个；窗口比一个字还窄时也不会停在原地。
+    assert_eq!(rows("a汉字", 3), ["a汉", "字"]);
+    assert_eq!(rows("汉字", 1), ["汉", "字"]);
+}

@@ -1,5 +1,5 @@
 //! 进到一个子代理里：看它的过程，直接对它说话，停下它，再回到主会话。
-//! 进出都不影响它和主会话在做的事。
+//! 进出都不影响它和主会话在做的事。进到后台命令里看见 [`super::job_view`]。
 
 use super::*;
 use ahx_host::{Moment, Watch};
@@ -37,9 +37,14 @@ impl Visits {
 }
 
 impl App {
-    /// 进到编号是 `id` 的子代理里，在跑的和已经结束的都可以。
+    /// 进到编号是 `id` 的子代理或者命令里，在跑的和已经结束的都可以。
     pub(super) fn enter(&mut self, id: &str) {
-        if self.visit.as_ref().is_some_and(|visit| visit.id == id) {
+        if self.inside() == Some(id) {
+            return;
+        }
+        let mut roster = self.roster.iter();
+        if roster.any(|member| member.id == id && member.kind == MemberKind::Command) {
+            self.enter_command(id);
             return;
         }
         let Some(subagents) = &self.subagents else {
@@ -70,7 +75,6 @@ impl App {
             conversation,
             events: watch.events,
         });
-        self.visits.left = None;
         self.poll_visit();
         self.poll_roster();
     }
@@ -81,6 +85,7 @@ impl App {
             let editor = visit.conversation.editor;
             self.visits.drafts.insert(visit.id, editor);
         }
+        self.viewed = None;
         // 这些说的都是刚才那一屏。
         self.selection = None;
         self.drag = None;
@@ -89,6 +94,7 @@ impl App {
         self.scrolled_at = None;
         self.awaiting_files = false;
         self.last_escape = None;
+        self.visits.left = None;
     }
 
     /// 换了会话，原来那些都不要了。
@@ -109,19 +115,16 @@ impl App {
         recent
     }
 
-    /// Tab：名单里的下一个子代理，到头后回主会话。一个都没有时返回 false。
+    /// Tab：进到名单里的下一个，到头后回主会话。名单空着时返回 false。
     pub(super) fn visit_next(&mut self) -> bool {
-        let roster = self.roster.iter();
-        let subagents = roster.filter(|member| member.kind == MemberKind::Subagent);
-        let subagents: Vec<&String> = subagents.map(|member| &member.id).collect();
-        let current = self.visit.as_ref().and_then(|visit| {
-            let mut subagents = subagents.iter();
-            subagents.position(|id| **id == visit.id)
-        });
+        let mut roster = self.roster.iter();
+        let current = self
+            .inside()
+            .and_then(|id| roster.position(|member| member.id == id));
         let next = current.map_or(0, |current| current + 1);
-        match subagents.get(next).map(|id| (*id).clone()) {
+        match self.roster.get(next).map(|member| member.id.clone()) {
             Some(id) => self.enter(&id),
-            None if self.visit.is_some() => self.close_visit(),
+            None if self.inside().is_some() => self.close_visit(),
             None => return false,
         }
         true

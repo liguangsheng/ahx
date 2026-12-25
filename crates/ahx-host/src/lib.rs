@@ -16,7 +16,7 @@ mod strict;
 mod subagents;
 pub use session::{
     CANCELLED, DONE, FAILED, LoadedSession, STOPPED, SavedBranch, SavedModel, SessionLog,
-    SessionStore, SessionSummary, local_timestamp, record_ending,
+    SessionStore, SessionSummary, local_timestamp, local_timestamp_at, record_ending,
 };
 mod tools;
 mod trust;
@@ -54,7 +54,7 @@ pub use ahx_core::{
     TurnEndReason, TurnResult, Usage, async_trait,
 };
 pub use ahx_question::{Answer, Question, QuestionOption, Questions, Reply};
-pub use ahx_tools::{BashRun, Shell};
+pub use ahx_tools::{BashRun, Shell, format_size};
 pub use ahx_view as view;
 pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_header};
 pub use last_model::LastModel;
@@ -70,7 +70,7 @@ pub mod crew {
 
 /// 在后台跑的命令。
 pub mod jobs {
-    pub use ahx_tools::jobs::{Ending, Job, Jobs, Report, Stopper};
+    pub use ahx_tools::jobs::{Ending, Follow, Job, Jobs, Launch, Report, Stopper};
 }
 
 /// 用户设下的目标。

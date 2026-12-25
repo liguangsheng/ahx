@@ -17,7 +17,7 @@ const DOCK: usize = usize::MAX;
 /// 名单里点了有反应的地方。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Spot {
-    /// 进到这个编号的子代理里；None 是回到主会话。
+    /// 进到这个编号的子代理或者命令里；None 是回到主会话。
     Enter(Option<String>),
     /// 停下这一个。
     Stop(String),
@@ -27,14 +27,20 @@ pub(crate) enum Spot {
 
 pub(super) enum Drag {
     /// 选择文字，记下指针现在的位置。
-    Select {
-        column: u16,
-        row: u16,
-        /// 从对话区下面开始选的，只在那几行里选。
-        docked: bool,
-    },
+    Select { column: u16, row: u16, zone: Zone },
     /// 按在滑块顶端往下第几行。
     Scrollbar { grab: usize },
+}
+
+/// 从哪一块开始选字，就只在那一块里选：另外两块和它中间隔着没显示出来的内容。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Zone {
+    /// 钉在对话区最上面的几行。
+    Head,
+    /// 对话区里滚动的部分。
+    Flow,
+    /// 对话区下面。
+    Dock,
 }
 
 pub(super) struct Click {
@@ -155,7 +161,7 @@ impl App {
             return None;
         }
         let at = *self.visible.get(usize::from(row - chat.y))?;
-        let (target, columns) = self.here().transcript.target(at)?;
+        let (target, columns) = self.page().target(at)?;
         columns
             .contains(&usize::from(column - chat.x))
             .then_some(target)
@@ -182,7 +188,7 @@ impl App {
         // 按下时看得到的才算点到。
         self.pressed = self.spot_at(point);
         if self.regions.jump.contains(point) {
-            self.here_mut().transcript.scroll_to_end();
+            self.page_mut().scroll_to_end();
             return;
         }
         if self.regions.scrollbar.contains(point) {
@@ -201,17 +207,13 @@ impl App {
             2 => Unit::Word,
             _ => Unit::Line,
         };
-        let docked = !self.regions.chat.contains(point);
-        if let Some((at, column)) = self.pointed(column, row, docked)
+        let zone = self.zone_at(point);
+        if let Some((at, column)) = self.pointed(column, row, zone)
             && let Some(line) = self.line_at(at)
         {
             self.selection = Some(Selection::new(at, column, line, unit));
         }
-        self.drag = Some(Drag::Select {
-            column,
-            row,
-            docked,
-        });
+        self.drag = Some(Drag::Select { column, row, zone });
     }
 
     /// 同一处连点几下；第四下重新从一开始数。
@@ -254,15 +256,10 @@ impl App {
 
     /// 让选择跟到指针处。
     fn extend_selection(&mut self) {
-        let Some(Drag::Select {
-            column,
-            row,
-            docked,
-        }) = self.drag
-        else {
+        let Some(Drag::Select { column, row, zone }) = self.drag else {
             return;
         };
-        let Some((at, column)) = self.pointed(column, row, docked) else {
+        let Some((at, column)) = self.pointed(column, row, zone) else {
             return;
         };
         let Some(line) = self.line_at(at).cloned() else {
@@ -276,7 +273,9 @@ impl App {
     /// 拖到对话区上下边缘之外时自动滚动，每次重画调用一次。
     pub(crate) fn auto_scroll(&mut self) {
         let Some(Drag::Select {
-            row, docked: false, ..
+            row,
+            zone: Zone::Flow,
+            ..
         }) = self.drag
         else {
             return;
@@ -284,10 +283,9 @@ impl App {
         if self.last_click.is_some() {
             return;
         }
-        let chat = self.regions.chat;
-        if row <= chat.top() {
+        if row <= self.flow_top() {
             self.scroll(-1);
-        } else if row >= chat.bottom().saturating_sub(1) {
+        } else if row >= self.regions.chat.bottom().saturating_sub(1) {
             self.scroll(1);
         } else {
             return;
@@ -296,7 +294,7 @@ impl App {
     }
 
     async fn release(&mut self, column: u16, row: u16) {
-        let Some(Drag::Select { docked, .. }) = self.drag.take() else {
+        let Some(Drag::Select { zone, .. }) = self.drag.take() else {
             return;
         };
         let clicked = self
@@ -305,7 +303,7 @@ impl App {
             .is_some_and(|click| (click.column, click.row, click.count) == (column, row, 1));
         if clicked {
             self.selection = None;
-            if docked {
+            if zone == Zone::Dock {
                 match self.pressed.take() {
                     Some(Spot::Enter(Some(id))) => self.enter(&id),
                     Some(Spot::Enter(None)) => self.close_visit(),
@@ -332,23 +330,39 @@ impl App {
             }
             return;
         }
-        let (expanded, hidden) = (self.expand_tools, self.hide_thinking);
-        self.here_mut().transcript.click(target, expanded, hidden);
+        let (expanded, hidden) = (self.expanded(), self.hide_thinking);
+        self.page_mut().click(target, expanded, hidden);
     }
 
-    /// 屏幕位置是哪一行的哪一列；指针离开起点所在的区域时取最近的一行。
-    fn pointed(&self, column: u16, row: u16, docked: bool) -> Option<(Position, usize)> {
+    /// 对话区里滚动的部分从哪一行开始，上面是钉住的。
+    fn flow_top(&self) -> u16 {
+        self.regions.chat.y + self.page().head() as u16
+    }
+
+    fn zone_at(&self, at: ratatui::layout::Position) -> Zone {
+        if !self.regions.chat.contains(at) {
+            Zone::Dock
+        } else if at.y < self.flow_top() {
+            Zone::Head
+        } else {
+            Zone::Flow
+        }
+    }
+
+    /// 屏幕位置是哪一行的哪一列；指针离开起点所在的那一块时取最近的一行。
+    fn pointed(&self, column: u16, row: u16, zone: Zone) -> Option<(Position, usize)> {
         let chat = self.regions.chat;
-        let (rows, top) = if docked {
-            (self.dock.len(), chat.bottom())
-        } else {
-            (self.visible.len(), chat.y)
+        let head = self.page().head();
+        let (rows, top) = match zone {
+            Zone::Head => (0..head, chat.y),
+            Zone::Flow => (head..self.visible.len(), self.flow_top()),
+            Zone::Dock => (0..self.dock.len(), chat.bottom()),
         };
-        let row = usize::from(row.saturating_sub(top)).min(rows.checked_sub(1)?);
-        let at = if docked {
-            Position { entry: DOCK, row }
-        } else {
-            self.visible[row]
+        let last = rows.len().checked_sub(1)?;
+        let row = rows.start + usize::from(row.saturating_sub(top)).min(last);
+        let at = match zone {
+            Zone::Dock => Position { entry: DOCK, row },
+            Zone::Head | Zone::Flow => *self.visible.get(row)?,
         };
         let column = column.min(chat.width.saturating_sub(1));
         Some((at, usize::from(column)))
@@ -358,7 +372,7 @@ impl App {
         if at.entry == DOCK {
             self.dock.get(at.row)
         } else {
-            self.here().transcript.line(at)
+            self.page().line(at)
         }
     }
 
@@ -379,33 +393,38 @@ impl App {
             let margin = if at.entry == DOCK {
                 dock_margin(line)
             } else {
-                self.here().transcript.text_start(at)
+                self.page().text_start(at)
             };
             columns.start = columns.start.max(margin).min(columns.end);
-            slice(line, columns).trim_end().to_owned()
+            slice(line, columns)
         };
-        let lines: Vec<String> = if from.at.entry == DOCK {
-            (from.at.row..=to.at.row)
-                .map(|row| Position { entry: DOCK, row })
-                .filter_map(|at| Some(copy(at, self.line_at(at)?)))
-                .collect()
+        let mut lines: Vec<String> = Vec::new();
+        if from.at.entry == DOCK {
+            let rows = (from.at.row..=to.at.row).map(|row| Position { entry: DOCK, row });
+            lines.extend(rows.filter_map(|at| Some(copy(at, self.line_at(at)?))));
         } else {
-            self.here()
-                .transcript
-                .lines_between(from.at, to.at)
-                .map(|(at, line)| copy(at, line))
-                .collect()
-        };
+            for (at, line) in self.page().lines_between(from.at, to.at) {
+                match (lines.last_mut(), self.page().continues(at)) {
+                    (Some(last), Some(gap)) => {
+                        last.truncate(last.trim_end().len());
+                        last.push_str(gap);
+                        last.push_str(&copy(at, line));
+                    }
+                    _ => lines.push(copy(at, line)),
+                }
+            }
+        }
+        let lines: Vec<&str> = lines.iter().map(|line| line.trim_end()).collect();
         lines.join("\n")
     }
 
     /// 按在滑块上时从原处拖动；按在别处时滑块中点先跳过去。
     fn grab_scrollbar(&mut self, row: u16) {
-        let chat = self.regions.chat;
-        let Some(thumb) = self.here().transcript.thumb(usize::from(chat.width)) else {
+        let width = usize::from(self.regions.chat.width);
+        let Some(thumb) = self.page().thumb(width) else {
             return;
         };
-        let pointer = usize::from(row - chat.y);
+        let pointer = usize::from(row.saturating_sub(self.flow_top()));
         let grab = if thumb.contains(&pointer) {
             pointer - thumb.start
         } else {
@@ -418,11 +437,9 @@ impl App {
     }
 
     fn drag_scrollbar(&mut self, row: u16, grab: usize) {
-        let chat = self.regions.chat;
-        let top = usize::from(row.saturating_sub(chat.y)).saturating_sub(grab);
-        self.here_mut()
-            .transcript
-            .drag_thumb(top, usize::from(chat.width));
+        let width = usize::from(self.regions.chat.width);
+        let top = usize::from(row.saturating_sub(self.flow_top())).saturating_sub(grab);
+        self.page_mut().drag_thumb(top, width);
         self.scrolled_at = Some(self.motion.now);
     }
 

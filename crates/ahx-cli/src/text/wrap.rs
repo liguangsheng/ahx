@@ -148,6 +148,22 @@ pub(crate) fn wrap(line: &Line<'_>, limit: usize) -> Vec<Line<'static>> {
     rows
 }
 
+/// 写满一行就折，不管词在哪里断，空格也不丢，和终端自己折的一样。
+pub(crate) fn wrap_anywhere(line: &Line<'_>, limit: usize) -> Vec<Line<'static>> {
+    let cells = cells(line);
+    let mut rows = Vec::new();
+    let (mut start, mut used) = (0, 0);
+    for (at, cell) in cells.iter().enumerate() {
+        if used + cell.width > limit && at > start {
+            rows.push(build(&cells[start..at], line));
+            (start, used) = (at, 0);
+        }
+        used += cell.width;
+    }
+    rows.push(build(&cells[start..], line));
+    rows
+}
+
 /// 同 [`wrap`]，折出来的行从第 `indent` 列开始，与第一行里那一列的字对齐，
 /// 例如 diff 对齐到行号后面。窗口窄到剩不下几列时不缩进。
 pub(crate) fn wrap_hanging(line: &Line<'_>, indent: usize, limit: usize) -> Vec<Line<'static>> {

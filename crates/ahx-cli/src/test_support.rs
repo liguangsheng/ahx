@@ -9,7 +9,9 @@ use ahx_core::{
 };
 use ahx_host::{
     ModelCatalog, Questions, SessionStore, StartupOptions, TrustDecider, TrustDecision,
-    TrustPrompt, prepare,
+    TrustPrompt,
+    jobs::{Ending, Launch, Report},
+    prepare,
 };
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
@@ -18,7 +20,7 @@ use ratatui::{
     backend::TestBackend,
     buffer::{Buffer, Cell},
 };
-use std::{fs, time::Duration};
+use std::{fs, sync::Arc, time::Duration};
 use tempfile::tempdir;
 use unicode_width::UnicodeWidthStr;
 
@@ -199,6 +201,25 @@ pub(crate) fn tool_result(id: &str, name: &str, content: &str, is_error: bool) -
     })
 }
 
+/// 一条后台命令跑了两分十秒，输出了 `size` 字节。
+pub(crate) fn ended_job(ending: Ending, size: usize) -> Report {
+    Report {
+        id: "3fa9c1d2".into(),
+        label: "Full test suite".into(),
+        launch: Arc::new(Launch {
+            command: "make test".into(),
+            at_ms: 0,
+            timeout: None,
+        }),
+        ending,
+        output: String::new(),
+        size,
+        file: Ok("/tmp/ahx-bash-1.log".into()),
+        took: Duration::from_secs(130),
+        ended_ms: 130_000,
+    }
+}
+
 pub(crate) fn entry(id: &str, parent: Option<&str>, payload: EntryPayload) -> Entry {
     Entry {
         id: id.into(),
@@ -239,6 +260,7 @@ pub(crate) fn outline_of(conversation: &Conversation) -> Vec<String> {
         .filter_map(|item| {
             Some(match item {
                 Item::Header(_) | Item::Work(_) => return None,
+                Item::Command(_) | Item::Output(_) | Item::Exit(_) => return None,
                 Item::User(text) => format!("user: {text}"),
                 Item::Told(text) => format!("told: {text}"),
                 Item::Thinking(thought) => format!("thinking: {}", thought.text.trim()),

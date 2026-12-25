@@ -76,6 +76,7 @@ impl Shell {
         };
         let process = Process::spawn(&shell, &script, cwd, timeout);
         Ok(Run {
+            command: command.to_owned(),
             process: process.map_err(|error| error.to_string())?,
             output: OutputAccumulator::new(TEMP_FILE_PREFIX),
         })
@@ -84,6 +85,8 @@ impl Shell {
 
 /// 跑着的一条命令，和它到现在为止的输出。
 struct Run {
+    /// 交代要执行的，不含前缀。
+    command: String,
     process: Process,
     output: OutputAccumulator,
 }
@@ -95,7 +98,9 @@ impl Run {
         cancel: Option<&CancellationToken>,
         on_output: &mut (dyn FnMut(&mut OutputAccumulator, &[u8]) + Send),
     ) -> Result<i32, ExecError> {
-        let Self { process, output } = self;
+        let Self {
+            process, output, ..
+        } = self;
         let mut on_data = |chunk: &[u8]| {
             output.append(chunk);
             on_output(output, chunk);

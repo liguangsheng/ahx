@@ -26,8 +26,8 @@
 | Key | Action |
 |-----|--------|
 | `Tab` | Path completion / accept autocomplete |
-| `Tab` on empty input | Next subagent, then back to the main session |
-| `Escape` | Leave a subagent / abort streaming or running bash command |
+| `Tab` on empty input | Next subagent or background command, then back to the main session |
+| `Escape` | Leave a subagent or background command / abort streaming or running bash command |
 | `Escape` twice | Open session tree |
 | `Ctrl+C` | Clear editor (first) / exit (second) |
 | `Ctrl+D` | Exit (when editor is empty) |

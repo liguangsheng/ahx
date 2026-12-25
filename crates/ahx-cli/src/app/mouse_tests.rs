@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::test_support::{self, Screen, press, type_text};
-use crate::transcript::Thought;
+use crate::transcript::{Command, Thought};
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use serde_json::json;
 
@@ -496,4 +496,154 @@ async fn clicks_place_the_cursor_and_choose_suggestions() {
     click(&mut app, motion).await;
     assert_eq!(app.main.editor.text(), "/motion ");
     assert!(app.completion.is_none());
+}
+
+// ---- 看命令时，它钉在最上面 ----
+
+/// 正在看一条命令，已经输出了 `lines` 行。
+fn viewing(command: &str, lines: usize) -> App {
+    let mut page = Transcript::of_command(Command {
+        text: command.into(),
+        started: "18:08:28".into(),
+        limit: None,
+        file: Some("/tmp/a.log".into()),
+    });
+    let output: Vec<String> = (1..=lines).map(|line| format!("line {line}")).collect();
+    page.print(&output.join("\n"));
+    let mut app = test_support::app();
+    app.open_view(JobView::of("3fa9c1d2", page));
+    app
+}
+
+/// 上面钉住的和下面滚动的之间隔着没显示出来的，从哪一块开始选就只在哪一块里选。
+#[tokio::test]
+async fn the_command_and_its_output_are_selected_apart() {
+    let mut app = viewing("make all", 50);
+    let screen = draw(&mut app);
+    let (last, command) = (screen.find("line 50"), screen.find("make all"));
+    // 停在命令的任何一行上都往回滚。
+    let above = (0, command.1 + 1);
+    down(&mut app, (last.0 + 6, last.1)).await;
+    drag(&mut app, above).await;
+    for _ in 0..4 {
+        draw(&mut app);
+    }
+    up(&mut app, above).await;
+    let copied = crate::clipboard::copied();
+    // 选到的一行不缺，也没有命令。
+    let shown = usize::from(app.regions.chat.height) - app.page().head();
+    let lines: Vec<&str> = copied.lines().collect();
+    assert!(lines.len() > shown, "{copied}");
+    let expected = (51 - lines.len()..=50).map(|line| format!("line {line}"));
+    assert_eq!(lines, expected.collect::<Vec<_>>());
+
+    down(&mut app, command).await;
+    drag(&mut app, last).await;
+    up(&mut app, last).await;
+    let copied = crate::clipboard::copied();
+    assert!(
+        copied.starts_with("make all\nstarted 18:08:28 · /tmp"),
+        "{copied}"
+    );
+    assert!(!copied.contains("line"));
+
+    // 连点三下选中一行，不带 `$`。
+    for _ in 0..3 {
+        click(&mut app, command).await;
+    }
+    assert_eq!(crate::clipboard::copied(), "make all");
+}
+
+#[tokio::test]
+async fn only_the_output_scrolls() {
+    let mut app = viewing("make all", 50);
+    draw(&mut app);
+    let head = app.page().head() as u16;
+    assert_eq!(head, 3);
+    let right = SIZE.0 - 1;
+    send(&mut app, MouseEventKind::Moved, (right, 0)).await;
+    draw(&mut app);
+    let track = app.regions.scrollbar;
+    assert_eq!((track.y, track.bottom()), (head, app.regions.chat.bottom()));
+
+    down(&mut app, (right, head)).await;
+    let screen = draw(&mut app);
+    assert_eq!(
+        (screen.find("$ make all").1, screen.find("line 1").1),
+        (0, 3)
+    );
+    drag(&mut app, (right, track.bottom() + 5)).await;
+    up(&mut app, (right, track.bottom() + 5)).await;
+    assert!(draw(&mut app).contains("line 50"));
+
+    send(&mut app, MouseEventKind::ScrollUp, (9, 9)).await;
+    let screen = draw(&mut app);
+    assert!(!screen.contains("line 50"));
+    let jump = screen.find("Jump to latest output");
+    click(&mut app, jump).await;
+    assert!(draw(&mut app).contains("line 50"));
+}
+
+/// 太长的命令只有第一行和省略的说明点得到；点开之后从头看，再点回到原来看的地方。
+#[tokio::test]
+async fn a_long_command_unfolds_when_clicked() {
+    let script: Vec<String> = (1..=20).map(|line| format!("step {line}")).collect();
+    let mut app = viewing(&script.join("\n"), 50);
+    let screen = draw(&mut app);
+    let (title, body) = (screen.find("step 1"), screen.find("step 2"));
+    let more = screen.find("… 17 more lines");
+    let before = screen.rows();
+
+    click(&mut app, body).await;
+    assert_eq!(draw(&mut app).rows(), before);
+    // 展开步骤的开关管不到这里。
+    app.toggle_tools();
+    app.flash = None;
+    assert_eq!(draw(&mut app).rows(), before);
+    send(&mut app, MouseEventKind::Moved, more).await;
+    let lit = |screen: &Screen, at: (u16, u16)| screen.at(at.0, at.1).bg != screen.at(0, at.1).bg;
+    let screen = draw(&mut app);
+    let underlined = ratatui::style::Modifier::UNDERLINED;
+    let marked =
+        |at: (u16, u16)| lit(&screen, at) || screen.at(at.0, at.1).modifier.contains(underlined);
+    assert!(marked(more) && !marked(title) && !marked(body));
+
+    click(&mut app, more).await;
+    let screen = draw(&mut app);
+    assert_eq!(screen.find("step 1"), title);
+    assert!(!screen.contains("more lines") && !screen.contains("line 50"));
+    click(&mut app, title).await;
+    assert_eq!(draw(&mut app).rows(), before);
+}
+
+/// 窗口放不下而折开的一行，复制出来还是一行：命令粘到 shell 里才能用。
+#[tokio::test]
+async fn wrapped_lines_are_copied_whole() {
+    let command = "cargo test --workspace --locked  -- --nocapture --test-threads 4 retry";
+    let mut app = viewing(&format!("cd demo\n{command}"), 0);
+    let error = "error: ".to_owned() + &"path/to/a/file.rs ".repeat(6) + "not found";
+    app.page_mut().print(&format!("one\n{error}\n\ntwo\n"));
+    let screen = draw(&mut app);
+    let whole = format!("cd demo\n{command}\nstarted 18:08:28 · /tmp/a.log");
+    let output = format!("one\n{error}\n\ntwo");
+    for (from, to, expected) in [
+        (screen.find("cd demo"), screen.find("/tmp/a.log"), whole),
+        (screen.find("one"), screen.find("two"), output),
+    ] {
+        down(&mut app, from).await;
+        drag(&mut app, (SIZE.0 - 2, to.1)).await;
+        up(&mut app, (SIZE.0 - 2, to.1)).await;
+        assert_eq!(crate::clipboard::copied(), expected);
+    }
+    // 收起了一部分时，省略的说明另起一行。
+    let mut app = viewing(&"word ".repeat(80), 0);
+    let screen = draw(&mut app);
+    let (more, from) = (screen.find("more lines"), screen.find("word"));
+    down(&mut app, from).await;
+    drag(&mut app, (SIZE.0 - 2, more.1)).await;
+    up(&mut app, (SIZE.0 - 2, more.1)).await;
+    let copied = crate::clipboard::copied();
+    let lines: Vec<&str> = copied.lines().collect();
+    assert_eq!(lines.len(), 2, "{copied}");
+    assert!(lines[1].starts_with("… "), "{copied}");
 }

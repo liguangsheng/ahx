@@ -15,17 +15,19 @@ use ratatui::{
 use std::ops::Range;
 
 const JUMP: &str = " ↓ Jump to latest message · Ctrl+End ";
+/// 看命令的输出时。
+const JUMP_OUTPUT: &str = " ↓ Jump to latest output · Ctrl+End ";
 
 pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     app.regions.chat = area;
     if area.is_empty() {
         return;
     }
-    let mut transcript = std::mem::take(&mut app.here_mut().transcript);
+    let mut transcript = std::mem::take(app.page_mut());
     let env = Env {
         theme: &app.theme,
         width: usize::from(area.width),
-        fold: if app.expand_tools {
+        fold: if app.expanded() {
             Fold::Open
         } else {
             Fold::Usual
@@ -35,8 +37,8 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         home: app.home.as_deref(),
     };
     app.visible = transcript.lay_out(&env, usize::from(area.height));
-    app.here_mut().transcript = transcript;
-    let transcript = &app.here().transcript;
+    *app.page_mut() = transcript;
+    let transcript = app.page();
     let hovered = app.hovered();
     for (index, at) in app.visible.iter().enumerate() {
         let Some(line) = transcript.line(*at) else {
@@ -56,8 +58,12 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     highlight_selection(frame, area, app);
 
     scrollbar(frame, area, app);
-    if !app.here().transcript.following() {
-        let size = (text_width(JUMP) as u16).min(area.width);
+    if !app.page().following() {
+        let jump = match app.viewed {
+            Some(_) => JUMP_OUTPUT,
+            None => JUMP,
+        };
+        let size = (text_width(jump) as u16).min(area.width);
         let place = Rect::new(area.x + (area.width - size) / 2, area.bottom() - 1, size, 1);
         let style = app
             .theme
@@ -65,7 +71,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
             .patch(app.theme.bg(Token::SelectedBg));
         frame
             .buffer_mut()
-            .set_stringn(place.x, place.y, JUMP, size.into(), style);
+            .set_stringn(place.x, place.y, jump, size.into(), style);
         app.regions.jump = place;
     } else {
         app.regions.jump = Rect::ZERO;
@@ -98,12 +104,19 @@ fn light_up(
 /// 滚动后显示一小会儿，指针移到右边缘时也显示。
 fn scrollbar(frame: &mut Frame, area: Rect, app: &mut App) {
     app.regions.scrollbar = Rect::ZERO;
-    let Some(thumb) = app.here().transcript.thumb(usize::from(area.width)) else {
+    let Some(thumb) = app.page().thumb(usize::from(area.width)) else {
         return;
     };
     if !app.scrollbar_visible() {
         return;
     }
+    // 钉住的几行不滚动。
+    let head = app.page().head() as u16;
+    let area = Rect {
+        y: area.y + head,
+        height: area.height - head,
+        ..area
+    };
     let x = area.right() - 1;
     app.regions.scrollbar = Rect::new(x, area.y, 1, area.height);
     let handle = if app.scrollbar_active() { "█" } else { "┃" };

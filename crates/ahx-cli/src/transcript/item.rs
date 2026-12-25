@@ -4,6 +4,7 @@ use super::{
     Env, Fold, Gap, Place,
     block::{Block, GUTTER, Gutter},
     header::Header,
+    job::{Command, Exit, Output},
     shell::ShellRun,
     tool::{SLOW, ToolCall, duration, ticking, with_time},
     turn::{TurnSummary, Work},
@@ -32,6 +33,10 @@ pub(crate) enum Item {
     /// 一段零碎的步骤并成的一行。
     Work(Work),
     Shell(ShellRun),
+    /// 进到一条后台命令里时，它自己、一段输出和怎么结束的。
+    Command(Command),
+    Output(Output),
+    Exit(Exit),
     /// 压缩后的摘要。
     Compaction {
         summary: String,
@@ -98,6 +103,8 @@ pub(super) struct Drawn {
     pub(super) more: Option<usize>,
     /// 点内容的第几行，进到哪个子代理里。
     pub(super) inside: Option<(usize, String)>,
+    /// 内容的哪几行是从上一行折过来的，和断开处的空格，复制时接回去。只有看命令时才记。
+    pub(super) continued: Vec<(usize, String)>,
 }
 
 impl Item {
@@ -141,6 +148,7 @@ impl Item {
             Self::Reply(text) => !text.trim().is_empty(),
             Self::Work(work) => !work.is_empty(),
             Self::Tool(call) => call.has_content(),
+            Self::Output(output) => output.has_content(),
             _ => true,
         }
     }
@@ -168,6 +176,7 @@ impl Item {
                 Self::Header(_)
                     | Self::Work(_)
                     | Self::Shell(_)
+                    | Self::Command(_)
                     | Self::Compaction { .. }
                     | Self::Notice { .. }
             ),
@@ -212,6 +221,7 @@ impl Item {
             | Self::Plugin { text, .. } => text,
             Self::Tool(call) => return call.estimated_rows(),
             Self::Shell(_) => return 12,
+            Self::Output(output) => return output.estimated_rows(width),
             _ => return 2,
         };
         let width = width.max(1);
@@ -290,6 +300,9 @@ impl Item {
             Self::Thinking(thought) => thought.draw(env, &mut block, markdown).over(block, &gutter),
             Self::Tool(call) => call.draw(env, place),
             Self::Shell(run) => run.draw(env),
+            Self::Command(command) => command.draw(env),
+            Self::Output(output) => output.draw(env),
+            Self::Exit(exit) => exit.draw(env),
             Self::Work(work) => {
                 let line = work.line(env, width);
                 let lit = lit(&line);
@@ -396,10 +409,9 @@ impl Lit {
         Drawn {
             nested_from: block.nested_from(),
             handle: block.nested_from().unwrap_or(block.len()),
-            more: None,
-            inside: None,
             rows: block.finish(gutter),
             lit: self.0,
+            ..Drawn::default()
         }
     }
 }

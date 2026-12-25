@@ -13,4 +13,6 @@ pub(crate) use highlight::{Highlighter, language_of, warm_up};
 pub(crate) use markdown::{Format, Markdown};
 pub(crate) use plain::plain;
 use wrap::wrap_hanging;
-pub(crate) use wrap::{breaks_anywhere, clip_path, line_width, truncate, width, wrap, wrap_spans};
+pub(crate) use wrap::{
+    breaks_anywhere, clip_path, line_width, truncate, width, wrap, wrap_anywhere, wrap_spans,
+};

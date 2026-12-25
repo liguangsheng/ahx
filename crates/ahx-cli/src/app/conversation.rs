@@ -9,7 +9,8 @@ use ahx_core::{
     CompactionReason, ContentBlock, Entry, EntryPayload, ToolResultMessage, UserMessage,
 };
 use ahx_host::{
-    AssistantMessage, CustomMessage, StopReason, Watch, local_timestamp, said_by_user, tool_view,
+    AssistantMessage, CustomMessage, StopReason, Watch, local_timestamp, local_timestamp_at,
+    said_by_user, tool_view,
 };
 use serde_json::Value;
 
@@ -602,6 +603,13 @@ impl Conversation {
         }
         self.transcript.fail_running_tools(NO_RESULT);
     }
+}
+
+/// 一个时刻在界面上怎么写，见 [`shown_time`]。
+pub(super) fn clock_time(unix_ms: u64) -> String {
+    let today = local_timestamp();
+    let today = today.split(' ').next().unwrap_or_default();
+    shown_time(&local_timestamp_at(unix_ms), today)
 }
 
 /// 记下的结束时间在界面上怎么写：今天的只写 `18:10:38`，别的日子写 `12-21 18:10`。

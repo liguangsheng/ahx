@@ -1,14 +1,21 @@
-//! 后台的命令：在名单里怎么写、怎么停，在对话流里怎么写，换会话、换分支和退出时怎么收。
+//! 后台的命令：在名单里怎么写、怎么停，进到里面看什么，在对话流里怎么写，
+//! 换会话、换分支和退出时怎么收。
 
 use super::{
     subagent_tests::{app, call, jump, launch, until},
     *,
 };
 use crate::{
-    test_support::{self, Screen, ctrl, last_notice, press, reply, submit, tool_result, user},
+    test_support::{
+        self, Screen, chord, ctrl, last_notice, press, reply, submit, tool_result, user,
+    },
     theme::Token,
 };
-use ahx_host::CustomMessage;
+use ahx_core::{CompactionReason, CompactionResult};
+use ahx_host::{
+    CustomMessage,
+    view::{Part, Role},
+};
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use serde_json::{Value, json};
 
@@ -30,6 +37,37 @@ async fn run(app: &App, script: &str) -> Saved {
     Saved(details["file"].as_str().unwrap().into())
 }
 
+/// 命令等在这里，打开之后才往下走。
+struct Gate {
+    file: PathBuf,
+    wait: String,
+}
+
+impl Gate {
+    fn new(root: &tempfile::TempDir) -> Self {
+        let file = root.path().join("gate");
+        let wait = format!("until [ -e {} ]; do sleep 0.01; done", file.display());
+        Self { file, wait }
+    }
+
+    fn open(&self) {
+        std::fs::write(&self.file, "").unwrap();
+    }
+}
+
+/// 像主循环那样一遍遍刷新，直到画面里有 `text`。
+async fn see(app: &mut App, text: &str) -> Screen {
+    for _ in 0..5_000 {
+        app.poll_subagents().await;
+        let screen = Screen::of(app, 80, 20);
+        if screen.contains(text) {
+            return screen;
+        }
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("一直没有 {text:?}：\n{}", Screen::of(app, 80, 20).text());
+}
+
 async fn click(app: &mut App, at: (u16, u16)) {
     let left = MouseButton::Left;
     for kind in [
@@ -48,7 +86,7 @@ async fn click(app: &mut App, at: (u16, u16)) {
     }
 }
 
-/// 名单里写着名字和最近一行输出；点不进去，点 `×` 停下，不为它起一轮。
+/// 名单里写着名字和最近一行输出；点 `×` 停下，不为它起一轮。
 #[tokio::test]
 async fn a_command_sits_in_the_roster_until_it_is_stopped() {
     let (mut app, _root) = app(false).await;
@@ -60,36 +98,26 @@ async fn a_command_sits_in_the_roster_until_it_is_stopped() {
     let row = &screen.rows()[usize::from(y)];
     assert!(x == 1 && row.trim_end().ends_with(" · linking"), "{row}");
 
-    // 名字不亮，点了也没有反应。
-    click(&mut app, (3, y)).await;
-    assert!(
-        app.spots
-            .iter()
-            .all(|(_, spot)| matches!(spot, Spot::Stop(_)))
-    );
-    press(&mut app, KeyCode::Tab).await;
-    assert!(app.visit.is_none());
-    // 按键之后指针不算数，要再动一下。
     click(&mut app, (78, y)).await;
+    assert!(app.inside().is_none());
     until(|| app.jobs.list().is_empty()).await;
     assert!(app.agent_queue.has_only_left() && !app.start_queued_turn());
     app.poll_subagents().await;
     assert!(app.roster.is_empty());
 }
 
-/// 做完了、模型还没读到的留在名单里；用 `Tab` 走的时候跳过命令。
+/// 做完了、模型还没读到的留在名单里；`Tab` 按名单的次序走，子代理和命令都进得去。
 #[tokio::test]
 async fn finished_commands_stay_until_they_are_read() {
     let (mut app, root) = app(false).await;
-    let gate = root.path().join("gate");
-    let wait = format!("until [ -e {} ]; do sleep 0.01; done", gate.display());
+    let gate = Gate::new(&root);
     let mut saved = Vec::new();
     for code in [0, 3] {
-        saved.push(run(&app, &format!("echo hi; {wait}; exit {code}")).await);
+        saved.push(run(&app, &format!("echo hi; {}; exit {code}", gate.wait)).await);
     }
     launch(&app).await;
     app.poll_subagents().await;
-    std::fs::write(gate, "").unwrap();
+    gate.open();
     until(|| app.jobs.reported().len() == 2).await;
     app.poll_subagents().await;
     let states: Vec<_> = app.roster.iter().map(|member| member.state).collect();
@@ -98,12 +126,12 @@ async fn finished_commands_stay_until_they_are_read() {
         assert!(states.contains(&MemberState::Ended(how)), "{states:?}");
     }
 
-    press(&mut app, KeyCode::Tab).await;
-    let inside = app.visit.as_ref().map(|visit| visit.id.clone());
-    let subagents = app.subagents.as_ref().unwrap().list();
-    assert_eq!(inside.as_deref(), Some(&*subagents[0].id));
-    press(&mut app, KeyCode::Tab).await;
-    assert!(app.visit.is_none());
+    let ids: Vec<String> = app.roster.iter().map(|member| member.id.clone()).collect();
+    for expected in ids.iter().map(Some).chain([None, ids.first()]) {
+        press(&mut app, KeyCode::Tab).await;
+        assert_eq!(app.inside(), expected.map(String::as_str));
+        assert!(app.visit.is_none() || app.viewed.is_none());
+    }
     app.shutdown().await;
 }
 
@@ -249,4 +277,334 @@ async fn its_end_is_a_line_that_stays_and_opens() {
         "{}",
         screen.text()
     );
+}
+
+// ---- 进到里面 ----
+
+/// 点名字进去：上面是命令，下面是实时的输出，最后写怎么结束的；输入框还是主会话的。
+#[tokio::test]
+async fn inside_you_see_the_command_and_its_output() {
+    let (mut app, root) = app(true).await;
+    app.session_name = Some("主会话的名字".into());
+    app.main
+        .transcript
+        .push(Item::Reply("在主会话里说的".into()));
+    let gate = Gate::new(&root);
+    let script = format!("echo compiling; {}; echo boom; exit 101", gate.wait);
+    let _saved = run(&app, &script).await;
+    let screen = see(&mut app, "$  Full build").await;
+    let (x, y) = screen.find("Full build");
+    click(&mut app, (x, y)).await;
+    let id = app.jobs.list()[0].id.clone();
+    assert_eq!(app.inside(), Some(&*id));
+
+    let screen = see(&mut app, "   compiling").await;
+    assert!(app.watching_output());
+    let rows = screen.rows();
+    assert!(
+        rows[0].starts_with("▌  $ echo compiling; until"),
+        "{rows:?}"
+    );
+    assert!(screen.contains("started ") && !screen.contains("stops after"));
+    assert!(!screen.contains("在主会话里说的"));
+    assert!(screen.contains("─ 主会话的名字"), "{}", screen.text());
+    // 名单第一行回主会话；正看着的不再写最后一行输出。
+    let (_, main) = screen.find("main");
+    let row = &rows[usize::from(main) + 1];
+    assert!(row.starts_with(" $  Full build · ") && !row.contains("compiling"));
+
+    gate.open();
+    let screen = see(&mut app, "● Exit 101 after").await;
+    assert!(!app.watching_output());
+    assert!(screen.contains("   boom") && screen.contains(" · 15B"));
+    assert!(
+        screen.contains("$  Full build · failed"),
+        "{}",
+        screen.text()
+    );
+
+    // 模型读到之后，正看着的还留着；回去之后就不在名单里了。
+    assert!(app.start_queued_turn());
+    until(|| app.jobs.reported().is_empty()).await;
+    app.poll_subagents().await;
+    let screen = Screen::of(&mut app, 80, 20);
+    assert!(screen.contains("$  Full build · failed") && screen.contains("boom"));
+    let (_, main) = screen.find("main");
+    click(&mut app, (2, main)).await;
+    assert_eq!(app.inside(), None);
+    app.poll_subagents().await;
+    assert!(app.roster.is_empty());
+    assert!(Screen::of(&mut app, 80, 20).contains("在主会话里说的"));
+}
+
+/// 已经结束的也能进去看，从头到尾都在；输出文件没了时说明原因。
+#[tokio::test]
+async fn a_finished_command_can_still_be_opened() {
+    let (mut app, _root) = app(false).await;
+    let input = json!({"command": "echo one; echo two", "description": "Quick", "timeout": 900});
+    let details = call(&app, "bash_background", input).await;
+    let saved = Saved(details["file"].as_str().unwrap().into());
+    until(|| app.jobs.list().is_empty()).await;
+    app.poll_subagents().await;
+    press(&mut app, KeyCode::Tab).await;
+    let screen = Screen::of(&mut app, 80, 20);
+    for shown in ["$ echo one; echo two", "   one", "   two", "● Completed in"] {
+        assert!(screen.contains(shown), "{}", screen.text());
+    }
+    assert!(!screen.contains("stops after"));
+
+    press(&mut app, KeyCode::Esc).await;
+    std::fs::remove_file(&saved.0).unwrap();
+    press(&mut app, KeyCode::Tab).await;
+    let screen = Screen::of(&mut app, 80, 20);
+    assert!(
+        screen.contains("× 无法读取输出：No such file"),
+        "{}",
+        screen.text()
+    );
+    assert!(screen.contains("● Completed in"));
+}
+
+/// 在里面打的字是给主会话的：回去看它怎么答，写了一半的也还在。`Esc` 不停下任何东西。
+#[tokio::test]
+async fn words_typed_there_go_to_the_main_session() {
+    let (mut app, _root) = app(false).await;
+    let _saved = run(&app, "echo hi; sleep 60").await;
+    app.poll_subagents().await;
+    app.begin_work();
+    press(&mut app, KeyCode::Tab).await;
+    app.main.editor.set_text("half a thou");
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Esc).await;
+    }
+    assert!(app.inside().is_none() && app.main.busy);
+    assert_eq!(app.main.editor.text(), "half a thou");
+    assert_eq!(app.running().commands, 1);
+
+    app.main.editor.set_text("");
+    for submits in [KeyModifiers::NONE, KeyModifiers::ALT] {
+        press(&mut app, KeyCode::Tab).await;
+        assert!(app.viewed.is_some());
+        app.main.editor.set_text("how is it going");
+        chord(&mut app, submits, KeyCode::Enter).await;
+        assert!(app.inside().is_none());
+    }
+    let queued = app.agent_queue.snapshot();
+    assert_eq!(queued.steering, ["how is it going"]);
+    assert_eq!(queued.follow_up, ["how is it going"]);
+
+    // 命令也是对主会话做的。
+    press(&mut app, KeyCode::Tab).await;
+    submit(&mut app, "/plugins").await;
+    assert!(app.inside().is_none());
+    press(&mut app, KeyCode::Tab).await;
+    press(&mut app, KeyCode::F(1)).await;
+    assert!(app.inside().is_none());
+    app.shutdown().await;
+}
+
+/// 在里面 `/stop` 只停这一条，还留在里面看它怎么结束的。
+#[tokio::test]
+async fn stop_inside_stops_only_that_command() {
+    let (mut app, _root) = app(false).await;
+    let _saved = [
+        run(&app, "echo first; sleep 60").await,
+        run(&app, "echo second; sleep 60").await,
+    ];
+    launch(&app).await;
+    app.poll_subagents().await;
+    let first = app.jobs.list()[0].id.clone();
+    app.enter(&first);
+    submit(&mut app, "/stop").await;
+    let screen = see(&mut app, "● Stopped after").await;
+    assert_eq!(app.inside(), Some(&*first));
+    assert!(
+        screen.contains("$  Full build · stopped"),
+        "{}",
+        screen.text()
+    );
+    let running = app.running();
+    assert_eq!((running.subagents, running.commands), (1, 1));
+    assert!(!app.start_queued_turn(), "自己停的，不为它起一轮");
+    // 已经停下的再停，说一声。
+    submit(&mut app, "/stop").await;
+    assert!(Screen::of(&mut app, 80, 20).contains("Not running"));
+    assert_eq!(app.inside(), Some(&*first));
+    // 名单里各在原处。
+    let at = |app: &App| app.roster.iter().position(|member| member.id == first);
+    assert_eq!(at(&app), Some(1));
+
+    press(&mut app, KeyCode::Esc).await;
+    submit(&mut app, "/stop").await;
+    assert_eq!(last_notice(&app), "Stopped 1 subagent, 1 command");
+    app.shutdown().await;
+}
+
+/// 输入框是主会话的，所以提问照样弹在那里；这时 `Esc` 是回去看上文，不是取消它。
+#[tokio::test]
+async fn a_question_waits_below_the_output() {
+    let (mut app, _root) = app(false).await;
+    let _saved = run(&app, "echo hi; sleep 60").await;
+    app.poll_subagents().await;
+    press(&mut app, KeyCode::Tab).await;
+    let questions = app.questions.clone();
+    let asked = ahx_host::Question {
+        header: "Way".into(),
+        text: "Which way?".into(),
+        options: Vec::new(),
+        multiple: false,
+    };
+    let answer = tokio::spawn(async move { questions.ask(vec![asked]).await });
+    until(|| app.questions.pending().is_some()).await;
+    assert!(app.poll_questions());
+    let screen = Screen::of(&mut app, 80, 24);
+    assert!(screen.contains("   hi") && screen.contains("Which way?"));
+    for _ in 0..2 {
+        press(&mut app, KeyCode::Esc).await;
+        assert!(app.inside().is_none() && app.main.dialog.is_some());
+    }
+    assert!(!answer.is_finished());
+    answer.abort();
+    app.shutdown().await;
+}
+
+/// 主会话照样在跑：它的面板先不显示，它压缩了上下文，也不影响这里选着的字。
+#[tokio::test]
+async fn the_main_session_goes_on_meanwhile() {
+    let (mut app, _root) = app(false).await;
+    let _saved = run(&app, "echo hi; sleep 60").await;
+    app.poll_subagents().await;
+    app.plugin_views = vec![PluginView {
+        status: None,
+        panel: vec![Part::new(Role::Plain, "1. 任务计划")],
+    }];
+    assert!(Screen::of(&mut app, 80, 20).contains("任务计划"));
+    press(&mut app, KeyCode::Tab).await;
+    let screen = see(&mut app, "   hi").await;
+    assert!(!screen.contains("任务计划"), "{}", screen.text());
+
+    let at = screen.find("hi");
+    for _ in 0..2 {
+        click(&mut app, at).await;
+    }
+    assert!(app.selection.is_some());
+    let result = CompactionResult {
+        summary: "做完了一半".into(),
+        first_kept_entry_id: String::new(),
+        tokens_before: 9_000,
+        estimated_tokens_after: 900,
+        details: Value::Null,
+    };
+    app.apply_event(AgentEvent::CompactionFinished {
+        reason: CompactionReason::Threshold,
+        result: Some(result),
+        aborted: false,
+        will_retry: false,
+        error_message: None,
+        asked: Vec::new(),
+        entries: Vec::new(),
+    });
+    assert!(app.selection.is_some());
+    app.shutdown().await;
+}
+
+/// 换了会话，正在看的也关掉。
+#[tokio::test]
+async fn a_new_session_closes_it() {
+    let (mut app, _root) = app(false).await;
+    let _saved = run(&app, "echo hi; sleep 60").await;
+    app.poll_subagents().await;
+    press(&mut app, KeyCode::Tab).await;
+    submit(&mut app, "/new").await;
+    assert!(app.inside().is_none());
+    assert_eq!(last_notice(&app), "New session started · stopped 1 command");
+}
+
+/// 一点点来的输出一直跟得上，前面的渐渐去掉。
+#[tokio::test]
+async fn a_steady_stream_is_followed_to_its_end() {
+    let (mut app, root) = app(false).await;
+    let gate = root.path().join("gate");
+    // 每次放行半兆多，一共三兆。
+    let script = format!(
+        "echo ready; for part in 1 2 3 4 5; do until [ -e {}$part ]; do sleep 0.01; done; seq -f \"$part %097.0f\" 6000; done",
+        gate.display()
+    );
+    let _saved = run(&app, &script).await;
+    app.poll_subagents().await;
+    press(&mut app, KeyCode::Tab).await;
+    for part in 1..=5 {
+        std::fs::write(root.path().join(format!("gate{part}")), "").unwrap();
+        // 最后一行折成两行，上一行开头是第几次。
+        see(&mut app, &format!("   {part} 0000000000")).await;
+        see(&mut app, "00006000").await;
+        assert!(app.page().output_size() <= 2 << 20);
+    }
+    let screen = see(&mut app, "● Completed in").await;
+    assert!(screen.contains(" · 2.9MB"), "{}", screen.text());
+}
+
+/// 输出再多，界面里也只留末尾一两兆。往上翻着看，或者选着字的时候，眼前的不动，攒够了先不读；
+/// 回到末尾就接上，一共省略了多少写在前面。
+#[tokio::test]
+async fn a_flood_of_output_stays_bounded() {
+    const MEGABYTE: usize = 1 << 20;
+    // 一行一百字节，三万行将近三兆。
+    let numbered = |from: usize| format!("seq -f %099.0f {from} {}", from + 29_999);
+    for selecting in [false, true] {
+        let (mut app, root) = app(false).await;
+        let gate = Gate::new(&root);
+        let script = format!("{}; {}; {}", numbered(1), gate.wait, numbered(30_001));
+        let _saved = run(&app, &script).await;
+        until(|| app.jobs.list()[0].last_line.ends_with("30000")).await;
+        app.poll_subagents().await;
+        press(&mut app, KeyCode::Tab).await;
+        see(&mut app, "30000").await;
+        let held = app.page().output_size();
+        assert!((MEGABYTE - 200..=MEGABYTE).contains(&held), "{held}");
+
+        if selecting {
+            click(&mut app, (9, 9)).await;
+            click(&mut app, (9, 9)).await;
+            assert!(app.selection.is_some());
+        } else {
+            press(&mut app, KeyCode::PageUp).await;
+        }
+        let first = |app: &mut App| {
+            Screen::of(app, 80, 20);
+            let at = app.page().head();
+            app.page().line(app.visible[at]).unwrap().to_string()
+        };
+        let before = first(&mut app);
+        gate.open();
+        until(|| app.jobs.list().is_empty()).await;
+        for _ in 0..9 {
+            app.poll_subagents().await;
+            Screen::of(&mut app, 80, 20);
+        }
+        let held = app.page().output_size();
+        assert!(
+            (2 * MEGABYTE - 200..=2 * MEGABYTE).contains(&held),
+            "{held}"
+        );
+        if !selecting {
+            assert_eq!(first(&mut app), before);
+        }
+
+        chord(&mut app, KeyModifiers::CONTROL, KeyCode::End).await;
+        assert!(app.selection.is_none());
+        let screen = see(&mut app, "● Completed in").await;
+        assert!(screen.contains("060000"), "{}", screen.text());
+        let held = app.page().output_size();
+        assert!(held <= 2 * MEGABYTE, "{held}");
+        chord(&mut app, KeyModifiers::CONTROL, KeyCode::Home).await;
+        let earlier = ahx_host::format_size(6_000_000 - held);
+        let screen = Screen::of(&mut app, 80, 20);
+        let (_, y) = screen.find(&format!("… {earlier} of earlier output"));
+        // 从一整行开始，它折成两行。
+        let rows = &screen.rows()[usize::from(y) + 1..][..2];
+        let digits = rows.concat().replace(|c: char| !c.is_ascii_digit(), "");
+        assert_eq!(digits, format!("{:0>99}", 60_001 - held / 100));
+        app.shutdown().await;
+    }
 }

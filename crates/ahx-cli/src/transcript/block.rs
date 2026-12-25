@@ -105,6 +105,20 @@ impl<'a> Block<'a> {
         self
     }
 
+    /// 同 [`nested`](Self::nested)，第一行缩进的地方写 `sign`，占两列，例如 `$ `。
+    pub(super) fn signed(
+        &mut self,
+        sign: Span<'static>,
+        fill: impl FnOnce(&mut Block<'a>),
+    ) -> &mut Self {
+        let first = self.rows.len();
+        self.nested(fill);
+        if let Some(row) = self.rows.get_mut(first) {
+            row.spans[0] = sign;
+        }
+        self
+    }
+
     /// 只留末尾几行，按折行后的行数算；一行很长的输出也不会占满屏幕。
     pub(super) fn tail(&mut self, lines: Vec<Line<'static>>, limit: Option<usize>) -> &mut Self {
         let Some(limit) = limit else {

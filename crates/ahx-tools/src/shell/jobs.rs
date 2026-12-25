@@ -3,8 +3,14 @@
 //! 宿主建一个 [`Jobs`]，一份交给 `bash`，一份交给启动后台命令的插件，一份交给界面。
 //! 怎么对模型说由插件决定，见 [`Wording`]。
 
+mod follow;
+
+pub use follow::Follow;
+
 use super::{Run, Shell, accumulator::OutputAccumulator, driver::ExecError};
-use ahx_core::{AgentQueue, CancellationToken, CustomMessage, Receipt, ToolOutput, new_entry_id};
+use ahx_core::{
+    AgentQueue, CancellationToken, CustomMessage, Receipt, ToolOutput, new_entry_id, now_unix_ms,
+};
 use std::{
     collections::{HashMap, HashSet},
     fs::File,
@@ -34,12 +40,23 @@ const TAIL: u64 = 50 * 1024;
 /// 用命令当名字时最多取这么多个字。
 const LABEL_CHARS: usize = 60;
 
+/// 启动时就定下的。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Launch {
+    pub command: String,
+    /// 几点启动的，1970 年以来的毫秒数。
+    pub at_ms: u64,
+    /// 跑这么多秒还没结束就停下。
+    pub timeout: Option<f64>,
+}
+
 /// 在后台跑的一条命令现在怎么样。
 #[derive(Clone, Debug)]
 pub struct Job {
     pub id: String,
     /// 三五个词的名字，给用户看。
     pub label: String,
+    pub launch: Arc<Launch>,
     pub started: Instant,
     /// 输出写在哪个文件；没能写时是原因。
     pub file: Result<PathBuf, String>,
@@ -54,6 +71,7 @@ pub struct Job {
 pub struct Report {
     pub id: String,
     pub label: String,
+    pub launch: Arc<Launch>,
     pub ending: Ending,
     /// 输出的末尾。
     pub output: String,
@@ -61,6 +79,8 @@ pub struct Report {
     pub size: usize,
     pub file: Result<PathBuf, String>,
     pub took: Duration,
+    /// 几点结束的，1970 年以来的毫秒数。
+    pub ended_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -159,10 +179,19 @@ impl Jobs {
             running || ended.contains_key(id)
         });
         drop(ended);
+        let started = run.process.started();
+        // 从 `bash` 接过来的早就启动了。
+        let waited = started.elapsed().as_millis() as u64;
+        let launch = Launch {
+            command: std::mem::take(&mut run.command),
+            at_ms: now_unix_ms().saturating_sub(waited),
+            timeout: run.process.timeout(),
+        };
         let job = Job {
             id: id.clone(),
             label,
-            started: run.process.started(),
+            launch: Arc::new(launch),
+            started,
             file: run.output.save(),
             last_line: run.output.last_line().to_owned(),
             stopping: false,
@@ -198,6 +227,19 @@ impl Jobs {
             report.output = tail_of(file).unwrap_or_default();
         }
         Some(report)
+    }
+
+    /// 从头跟着它的输出往下读，在跑的和已经结束的都行。输出没有存下来，或者文件已经不在了，
+    /// 返回原因。
+    pub fn follow(&self, id: &str) -> Result<Follow, String> {
+        let running = {
+            let members = self.members();
+            let member = members.iter().find(|member| member.job.id == id);
+            member.map(|member| member.job.file.clone())
+        };
+        let file = running.or_else(|| Some(self.ended().get(id)?.file.clone()));
+        let file = file.unwrap_or_else(|| Err(format!("no command {id}")))?;
+        Follow::open(&file).map_err(|error| error.to_string())
     }
 
     /// 让它停下；已经结束时返回 false。它收尾之后照样送通知。
@@ -304,11 +346,13 @@ impl Jobs {
         let ended = Report {
             id: id.to_owned(),
             label: member.job.label,
+            launch: member.job.launch,
             ending,
             output: String::new(),
             size: output.size(),
             file: output.save(),
             took: member.job.started.elapsed(),
+            ended_ms: now_unix_ms(),
         };
         self.ended().insert(id.to_owned(), ended.clone());
         let report = Arc::new(Report {

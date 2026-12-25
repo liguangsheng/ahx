@@ -34,8 +34,14 @@ impl App {
         if key.code == KeyCode::Esc && self.just_left(DOUBLE_PRESS) {
             return;
         }
-        if self.here().dialog.is_some() {
-            self.dialog_key(key).await;
+        if let Some(dialog) = &self.here().dialog {
+            // 看着命令时弹出了提问：`Esc` 先回主会话，不是取消它。
+            let asked = matches!(dialog, Dialog::Ask(_)) && self.viewed.is_some();
+            if asked && key.code == KeyCode::Esc {
+                self.leave_by_escape();
+            } else {
+                self.dialog_key(key).await;
+            }
             return;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -71,7 +77,10 @@ impl App {
             }
             KeyCode::Char('p') if alt => self.cycle_model(false).await,
             KeyCode::BackTab => self.cycle_thinking(),
-            KeyCode::F(1) => self.show_hotkeys(),
+            KeyCode::F(1) => {
+                self.back_to_main();
+                self.show_hotkeys();
+            }
 
             KeyCode::Up if alt => self.restore_queue().await,
             KeyCode::Tab if self.here().editor.is_empty() && self.visit_next() => {}
@@ -91,8 +100,8 @@ impl App {
         match key.code {
             KeyCode::Up if ctrl && !alt => self.jump_to_prompt(-1),
             KeyCode::Down if ctrl => self.jump_to_prompt(1),
-            KeyCode::Home if ctrl => self.here_mut().transcript.scroll_to_start(),
-            KeyCode::End if ctrl => self.here_mut().transcript.scroll_to_end(),
+            KeyCode::Home if ctrl => self.page_mut().scroll_to_start(),
+            KeyCode::End if ctrl => self.page_mut().scroll_to_end(),
             KeyCode::PageUp if !ctrl => self.scroll_page(-1),
             KeyCode::PageDown if !ctrl => self.scroll_page(1),
             _ => return false,
@@ -128,7 +137,7 @@ impl App {
 
     async fn escape(&mut self, kind: KeyEventKind) {
         let last = self.last_escape.take();
-        if self.visit.is_some() {
+        if self.inside().is_some() {
             self.leave_by_escape();
         } else if self.main.busy {
             self.quiet = true;
@@ -147,7 +156,7 @@ impl App {
         }
     }
 
-    fn toggle_tools(&mut self) {
+    pub(super) fn toggle_tools(&mut self) {
         self.expand_tools = !self.expand_tools;
         self.main.transcript.reset_folds();
         self.here_mut().transcript.reset_folds();
@@ -172,12 +181,12 @@ impl App {
     }
 
     fn scroll_page(&mut self, pages: isize) {
-        self.here_mut().transcript.scroll_page(pages);
+        self.page_mut().scroll_page(pages);
         self.scrolled_at = Some(self.motion.now);
     }
 
     fn jump_to_prompt(&mut self, step: isize) {
-        self.here_mut().transcript.scroll_to_prompt(step);
+        self.page_mut().scroll_to_prompt(step);
         self.scrolled_at = Some(self.motion.now);
     }
 

@@ -90,7 +90,7 @@ pub(super) const COMMANDS: [Command; 18] = [
     command(
         "stop",
         "",
-        "Stop everything in the background; inside a subagent, stop just it",
+        "Stop everything in the background; inside a subagent or command, stop just it",
         Needs::Nothing,
     ),
     command(
@@ -115,6 +115,7 @@ impl App {
             return;
         }
         self.here_mut().editor.remember(&text);
+        self.back_unless_stop(&text);
         self.here_mut().transcript.follow();
         // `!!` 的输出不进上下文；只有感叹号时按普通消息处理。
         for (prefix, excluded) in [("!!", true), ("!", false)] {

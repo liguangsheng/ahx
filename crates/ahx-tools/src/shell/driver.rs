@@ -217,6 +217,11 @@ impl Process {
         self.started.into_std()
     }
 
+    /// 时限，单位是秒。
+    pub(crate) fn timeout(&self) -> Option<f64> {
+        self.timeout
+    }
+
     /// 等到结束，返回退出码；`on_data` 按到达顺序收到 stdout/stderr 的原始字节。
     pub(crate) async fn wait(
         &mut self,

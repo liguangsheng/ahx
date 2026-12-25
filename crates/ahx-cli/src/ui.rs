@@ -236,10 +236,10 @@ fn queue_lines(app: &App, width: usize) -> Vec<Line<'static>> {
 }
 
 /// 输入框上方恒有一行空行，然后是插件面板；面板太长时写明省略了多少。
-/// 面板说的是主会话的事，进到子代理里时不显示。
+/// 面板说的是主会话的事，进到子代理或者命令里时不显示。
 fn widget_lines(app: &App, width: usize, limit: usize) -> Vec<Line<'static>> {
     let mut lines = vec![Line::default()];
-    if app.visit.is_some() {
+    if app.inside().is_some() {
         return lines;
     }
     let panel: Vec<_> = app

@@ -1,5 +1,5 @@
 //! 输入框上方的名单：用户设下的目标，在后台跑的子代理和命令，和做完了、结果还没送到的，每个一行。
-//! 子代理的名字点了进到里面；指着在跑的一行时右端出现 `×`，点它停掉那一个，目标那行是去掉目标。
+//! 名字点了进到里面；指着在跑的一行时右端出现 `×`，点它停掉那一个，目标那行是去掉目标。
 //! 在里面时第一行是主会话，点它回去。
 //!
 //! ```text
@@ -12,7 +12,7 @@
 
 use super::{composer::format_elapsed, format_tokens};
 use crate::{
-    app::{App, Dialog, GoalLine, Member, MemberKind, MemberState, Spot, window},
+    app::{App, Dialog, GoalLine, Member, MemberState, Spot, window},
     text::{line_width, plain, truncate, width},
     theme::{Theme, Token},
 };
@@ -31,7 +31,7 @@ const STOP: u16 = 3;
 const BREATH: f64 = 2.8;
 
 pub(super) enum Entry<'a> {
-    /// 主会话的目标，在子代理里时不显示。
+    /// 主会话的目标，在子代理或者命令里时不显示。
     Goal(&'a GoalLine),
     Main,
     Member(&'a Member),
@@ -42,8 +42,8 @@ pub(super) enum Entry<'a> {
 /// 最多占 `limit` 行；放不下时留住正在看的那个。
 pub(super) fn entries(app: &App, limit: usize) -> Vec<Entry<'_>> {
     let roster = &app.roster;
-    let visited = app.visit.as_ref().map(|visit| &visit.id);
-    let first = match visited {
+    let inside = app.inside();
+    let first = match inside {
         Some(_) => Some(Entry::Main),
         None => app.goal_line.as_ref().map(Entry::Goal),
     };
@@ -53,7 +53,7 @@ pub(super) fn entries(app: &App, limit: usize) -> Vec<Entry<'_>> {
         entries.extend(roster.iter().map(Entry::Member));
         return entries;
     }
-    let current = roster.iter().position(|member| Some(&member.id) == visited);
+    let current = roster.iter().position(|member| Some(&*member.id) == inside);
     let shown = window(current.unwrap_or(0), roster.len(), room - 1);
     let hidden = roster.len() - shown.len();
     entries.extend(roster[shown].iter().map(Entry::Member));
@@ -95,9 +95,7 @@ pub(super) fn draw(frame: &mut Frame, area: Rect, app: &mut App, limit: usize) {
             }
             Entry::Goal(_) => Some(Spot::RemoveGoal),
             Entry::Member(member) => {
-                if member.kind == MemberKind::Subagent {
-                    lit(title, Spot::Enter(Some(member.id.clone())));
-                }
+                lit(title, Spot::Enter(Some(member.id.clone())));
                 member.running().then(|| Spot::Stop(member.id.clone()))
             }
             Entry::More(_) => None,
@@ -153,10 +151,7 @@ fn name(entry: &Entry<'_>, app: &App, room: usize) -> Vec<Span<'static>> {
             theme.fg(Token::Dim),
         )],
         Entry::Member(member) => {
-            let here = app
-                .visit
-                .as_ref()
-                .is_some_and(|visit| visit.id == member.id);
+            let here = app.inside() == Some(&member.id);
             let style = |token: Token| -> Style {
                 if here {
                     theme.fg(Token::Text).add_modifier(Modifier::BOLD)
@@ -211,7 +206,11 @@ fn notes(entry: &Entry<'_>, app: &App) -> Vec<Span<'static>> {
                 (Vec::new(), Token::Dim)
             }
         }
-        Entry::Member(member) => (about(member), Token::Dim),
+        Entry::Member(member) => {
+            // 正看着这条命令时，最后一行输出就在上面。
+            let viewed = app.viewed.as_ref().is_some_and(|view| view.id == member.id);
+            (about(member, !viewed), Token::Dim)
+        }
         Entry::More(_) => (Vec::new(), Token::Dim),
     };
     let notes = notes.into_iter().flat_map(|note| {
@@ -223,7 +222,8 @@ fn notes(entry: &Entry<'_>, app: &App) -> Vec<Span<'static>> {
     notes.collect()
 }
 
-fn about(member: &Member) -> Vec<String> {
+/// `doing` 是要不要写正在做什么。
+fn about(member: &Member, doing: bool) -> Vec<String> {
     let state = match member.state {
         MemberState::Waiting => "waiting for a slot".into(),
         MemberState::Running(seconds) => clock(seconds),
@@ -234,7 +234,7 @@ fn about(member: &Member) -> Vec<String> {
     let tools = (member.tools > 0).then(|| format!("{} tool{plural}", member.tools));
     let tokens = (member.tokens > 0).then(|| format!("{} tokens", format_tokens(member.tokens)));
     let model = member.model.as_deref().map(one_line);
-    let doing = member.doing.as_deref().map(one_line);
+    let doing = member.doing.as_deref().filter(|_| doing).map(one_line);
     let notes = model.into_iter().chain([state]).chain(tools).chain(tokens);
     notes.chain(doing).collect()
 }

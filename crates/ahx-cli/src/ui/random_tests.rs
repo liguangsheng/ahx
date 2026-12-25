@@ -1,15 +1,16 @@
-//! 随机操作：任意按键、鼠标、粘贴、内容和窗口尺寸都不应让界面崩溃，进进出出子代理时也一样。
+//! 随机操作：任意按键、鼠标、粘贴、内容和窗口尺寸都不应让界面崩溃，进进出出子代理和命令时也一样。
 //! 平时只跑几组，改动大时可以多跑：`AHX_RANDOM_SEEDS=200 cargo test random_input`。
 
 use super::draw;
 use crate::{
-    app::{App, AskDialog, Dialog, GoalLine, Member, MemberKind, MemberState, Spot},
-    test_support::{self, assistant, reply, thought, tool_result, user},
-    transcript::{Item, Target},
+    app::{App, AskDialog, Dialog, GoalLine, JobView, Member, MemberKind, MemberState, Spot},
+    test_support::{self, assistant, ended_job, reply, thought, tool_result, user},
+    transcript::{Command, Exit, Item, Target, Transcript},
 };
 use ahx_host::{
     AgentEvent, ContextUsage, CustomMessage, Message, Moment, Question, QuestionOption, StopReason,
     ThinkingLevel, Watch,
+    jobs::{Ending, Stopper},
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -165,7 +166,7 @@ async fn click(random: &mut Random, app: &mut App, width: u16, height: u16) {
     // 随便点很难点中标题，一半的时候直接挑一处能点的。
     let chat = app.regions.chat;
     let places = app.visible.iter().enumerate().filter_map(|(row, at)| {
-        let (_, mut columns) = app.here().transcript.target(*at)?;
+        let (_, mut columns) = app.page().target(*at)?;
         Some((
             columns.next()? + usize::from(chat.x),
             row + usize::from(chat.y),
@@ -179,7 +180,7 @@ async fn click(random: &mut Random, app: &mut App, width: u16, height: u16) {
     } else {
         random.pick(&places)
     };
-    let visited = |app: &App| app.visit.as_ref().map(|visit| visit.id.clone());
+    let visited = |app: &App| app.inside().map(str::to_owned);
     let inside = visited(app);
     let before = app.visible.clone();
     let mut lit = None;
@@ -204,7 +205,7 @@ async fn click(random: &mut Random, app: &mut App, width: u16, height: u16) {
             paint(app, width, height);
         }
     }
-    // 这里没有真的子代理，点名字进不去；点主会话那一行回得去，点别处不会进出。
+    // 这里没有真的子代理和命令，点名字进不去；点主会话那一行回得去，点别处不会进出。
     match spot {
         Some((_, Spot::Enter(None))) => assert_eq!(visited(app), None),
         _ => assert_eq!(visited(app), inside),
@@ -242,8 +243,12 @@ fn paint(app: &mut App, width: u16, height: u16) {
     terminal.draw(|frame| draw(frame, app)).unwrap();
 }
 
-/// 收到模型或工具的下一段内容；在子代理里时，一半是给它的。
+/// 收到模型或工具的下一段内容；在子代理或者命令里时，一半是给它的。
 fn arrive(random: &mut Random, app: &mut App, serial: usize, inside: Option<&Sender>) {
+    if app.viewed.is_some() && random.below(2) == 0 {
+        print(random, app);
+        return;
+    }
     let to_visit = inside.filter(|_| app.visit.is_some() && random.below(2) == 0);
     if let Some(sender) = to_visit {
         if let Some(event) = event(random, serial) {
@@ -413,6 +418,46 @@ fn enter(random: &mut Random, app: &mut App) -> Option<Sender> {
     Some(sender)
 }
 
+/// 看名单里的一条命令。
+fn look(random: &mut Random, app: &mut App) {
+    let id = match app.roster.len() {
+        0 => "gone".to_owned(),
+        count => app.roster[random.below(count)].id.clone(),
+    };
+    let page = Transcript::of_command(Command {
+        text: text(random, 40),
+        started: "18:08:28".into(),
+        limit: (random.below(2) == 0).then(|| "15m".into()),
+        file: (random.below(4) > 0).then(|| text(random, 9)),
+    });
+    app.open_view(JobView::of(&id, page));
+}
+
+/// 正在看的命令有了新的输出，或者结束了。
+fn print(random: &mut Random, app: &mut App) {
+    let still = app.selection.is_none();
+    let page = app.page_mut();
+    match random.below(12) {
+        0 => {
+            let endings = [
+                Ending::Exited(random.below(3) as i32),
+                Ending::Flooded,
+                Ending::Stopped(Stopper::User),
+                Ending::Failed(text(random, 9)),
+            ];
+            let ending = endings[random.below(4)].clone();
+            let report = ended_job(ending, random.below(9_000));
+            page.conclude(Exit::new(&report, "18:10:38".into()));
+        }
+        1 => page.push(Item::error(text(random, 9))),
+        // 选着字，或者往上翻着看的时候不会动前面的。
+        2 if still && page.following() => page.trim_output(1 + random.below(300)),
+        3 if still && page.following() => page.skip_output(random.below(9_000) as u64),
+        4 => page.print(&"0123456789 long ".repeat(random.below(9_000))),
+        _ => page.print(&(text(random, 30) + random.pick(&["\n", "\r", "\r\n", ""]))),
+    }
+}
+
 /// 子代理或者后台命令的情况。
 fn delegated(random: &mut Random) -> serde_json::Value {
     let states = [
@@ -538,9 +583,10 @@ async fn play(seed: u64, steps: usize) {
         match random.below(11) {
             0 => (width, height) = (1 + random.below(130) as u16, 1 + random.below(50) as u16),
             1..=3 => arrive(&mut random, &mut app, step, inside.as_ref()),
-            10 => match random.below(4) {
+            10 => match random.below(6) {
                 0 => app.roster = roster(&mut random),
                 1 => app.goal_line = goal_line(&mut random),
+                2 | 3 => look(&mut random, &mut app),
                 _ => inside = enter(&mut random, &mut app),
             },
             4 => {

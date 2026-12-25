@@ -703,6 +703,7 @@ fn prompt_source_label(source: &PromptSource, workspace: &Path) -> String {
 }
 
 /// 有内容更新时两帧之间的最短间隔；没有更新时，有光在扫、只有转圈和完全空闲时的间隔。
+/// 看着在跑的命令时也按转圈的间隔去读它的输出，读到了才重画。
 const FRAME: Duration = Duration::from_millis(33);
 const LIGHT: Duration = Duration::from_millis(50);
 const ANIMATION: Duration = Duration::from_millis(80);
@@ -764,6 +765,7 @@ async fn run_loop(
                     + match app.animating() {
                         true if app.glowing() => LIGHT,
                         true => ANIMATION,
+                        false if app.watching_output() => ANIMATION,
                         false => IDLE,
                     };
             }

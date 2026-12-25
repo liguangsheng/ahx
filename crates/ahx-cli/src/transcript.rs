@@ -5,6 +5,7 @@
 mod block;
 mod header;
 mod item;
+mod job;
 mod shell;
 #[cfg(test)]
 mod tests;
@@ -15,6 +16,7 @@ pub(crate) use block::GUTTER;
 use block::INDENT;
 pub(crate) use header::Header;
 pub(crate) use item::{Fact, Item, NoticeKind, Thought, grouped};
+pub(crate) use job::{Command, Exit};
 pub(crate) use shell::{ShellRun, ShellStatus};
 pub(crate) use tool::{ToolCall, ToolOutput, ToolStatus, remark};
 pub(crate) use turn::{ABORTED, TurnSummary};
@@ -240,13 +242,18 @@ enum Scroll {
 #[derive(Default)]
 pub(crate) struct Transcript {
     entries: Vec<Entry>,
+    /// 第一项是一条后台命令，钉在最上面，见 [`Transcript::of_command`]。
+    headed: bool,
+    /// 点开它之前看的是哪里。
+    before_opening: Option<View>,
     turn: Option<Turn>,
     /// 全局的展开开关和隐藏思考的开关，取自上次排版。
     expanded: bool,
     hide_thinking: bool,
     view: View,
     scroll: Scroll,
-    /// 上次排版的结果。
+    /// 上次排版的结果：最上面钉住了几行，下面滚动的部分从哪里开始、有几行。
+    head: usize,
     top: Position,
     height: usize,
     /// 正在流式追加的那一项。
@@ -468,7 +475,8 @@ impl Transcript {
             Target::More(index) => self.entries[index].fold = Fold::Open,
             Target::Inside(_) => return,
         }
-        self.view = View::Clicked(self.top);
+        let before = std::mem::replace(&mut self.view, View::Clicked(self.top));
+        self.turn_to_head(target, before);
     }
 
     /// 单独展开或收起一项；变回平时的样子就算没有点过。
@@ -553,9 +561,17 @@ impl Transcript {
         };
         let tight = |index: usize| self.entries[index].item.is_tight();
         let before = (0..index).rev().find(|before| self.visible(*before));
+        // 命令自己下面带着空行；输出是一整份，分段只为了少排几行。
+        let item = |index: usize| &self.entries[index].item;
+        let joined = match before.map(item) {
+            Some(Item::Command(_)) => true,
+            Some(Item::Output(_)) => matches!(item(index), Item::Output(_)),
+            _ => matches!(item(index), Item::Command(_)),
+        };
         let gap = match before.filter(|before| chained(index) && chained(*before)) {
             Some(before) if tight(index) && tight(before) => Gap::None,
             Some(_) => Gap::Railed,
+            None if joined => Gap::None,
             None => Gap::Blank,
         };
         Place {
@@ -581,6 +597,16 @@ impl Transcript {
         } else {
             GUTTER
         }
+    }
+
+    /// 这一行是从上一行折过来的时，返回断开处的空格：上一行去掉行尾空格，
+    /// 加上这些空格和这一行，才是原来的一行。
+    pub(crate) fn continues(&self, at: Position) -> Option<&str> {
+        let (key, drawn) = self.entries.get(at.entry)?.rendered.as_ref()?;
+        let row = at.row.checked_sub(key.first_row())?;
+        let folds = &drawn.continued;
+        let fold = folds.binary_search_by_key(&row, |(row, _)| *row).ok()?;
+        Some(&folds[fold].1)
     }
 
     /// 这一行上有没有光要画，在哪几列。
@@ -638,8 +664,16 @@ impl Transcript {
         matches!(self.view, View::End | View::Loose(_))
     }
 
-    /// 落实滚动并排好视口里的行，从上到下返回它们的位置；内容不满一屏或者末尾空着时少于 `height`。
+    /// 最上面钉住了几行，不跟着滚动。
+    pub(crate) fn head(&self) -> usize {
+        self.head
+    }
+
+    /// 落实滚动并排好视口里的行，从上到下返回它们的位置，钉住的在最前面；
+    /// 内容不满一屏或者末尾空着时少于 `height`。
     pub(crate) fn lay_out(&mut self, env: &Env<'_>, height: usize) -> Vec<Position> {
+        self.head = self.head_rows(env, height);
+        let height = height - self.head;
         self.height = height;
         self.expanded = env.open();
         self.hide_thinking = env.hide_thinking;
@@ -675,7 +709,11 @@ impl Transcript {
             Ordering::Greater => View::Loose(start),
         };
         self.top = start;
-        self.rows_from(start, height, env)
+        let mut visible: Vec<Position> = (0..self.head)
+            .map(|row| Position { entry: 0, row })
+            .collect();
+        visible.extend(self.rows_from(start, height, env));
+        visible
     }
 
     /// 某一行的内容；只有最近一次 `lay_out` 返回的位置保证取得到。
@@ -761,8 +799,13 @@ impl Transcript {
         }
     }
 
+    /// 跟着滚动的，钉住的那一项不算。
+    fn scrolls(&self, entry: usize) -> bool {
+        self.visible(entry) && !(entry == 0 && self.head > 0)
+    }
+
     fn size(&self, entry: usize, width: usize) -> usize {
-        if self.visible(entry) {
+        if self.scrolls(entry) {
             self.entries[entry].size(width)
         } else {
             0
@@ -770,7 +813,7 @@ impl Transcript {
     }
 
     fn rows(&mut self, entry: usize, env: &Env<'_>) -> usize {
-        if entry >= self.entries.len() || !self.visible(entry) {
+        if entry >= self.entries.len() || !self.scrolls(entry) {
             return 0;
         }
         let place = self.place(entry);

@@ -32,7 +32,6 @@ pub(crate) struct Member {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MemberKind {
-    /// 可以进去看。
     Subagent,
     Command,
 }
@@ -175,8 +174,8 @@ impl App {
             self.add_usage(reply);
         }
         let sent = self.reap_words().await;
-        let visited = self.poll_visit();
-        self.poll_roster() || visited || sent || !replies.is_empty()
+        let seen = self.poll_visit() || self.poll_view();
+        self.poll_roster() || seen || sent || !replies.is_empty()
     }
 
     /// 更新名单。原来就在的留在原处，新来的接在后面；正在看的那个，结束了也留着。
@@ -206,6 +205,13 @@ impl App {
             let known = known.find(|member| member.id == *id).cloned();
             let ended = known.filter(|member| !member.running());
             roster.extend(ended.or_else(|| Some(Member::of_ended(&subagents.past(id)?))));
+        }
+        if let Some(JobView { id, report, .. }) = &self.viewed
+            && !roster.iter().any(|member| member.id == *id)
+        {
+            let ended = report.as_ref().map(Member::of_ended_command);
+            // 刚才去看它的时候还在跑。
+            roster.extend(ended.or_else(|| Some(Member::of_ended_command(&self.jobs.past(id)?))));
         }
         let place = |id: &str| {
             let mut known = self.roster.iter();
@@ -273,8 +279,11 @@ impl App {
         stopped.map_or_else(String::new, |stopped| format!(" · stopped {stopped}"))
     }
 
-    /// `/stop`：在一个子代理里时只停它，在主会话时后台的全部停下。
+    /// `/stop`：在一个子代理或者命令里时只停它，在主会话时后台的全部停下。
     pub(super) async fn stop_command(&mut self) {
+        if self.stop_viewed() {
+            return;
+        }
         if let Some(visit) = &self.visit {
             let id = visit.id.clone();
             if !self.stop_subagent(&id).await {

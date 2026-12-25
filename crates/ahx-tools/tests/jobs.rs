@@ -2,7 +2,7 @@
 
 use ahx_core::{
     AgentQueue, CancellationToken, CustomMessage, SessionId, Tool, ToolContext, ToolError,
-    ToolOutput,
+    ToolOutput, now_unix_ms,
 };
 use ahx_tools::{
     Shell,
@@ -148,6 +148,39 @@ async fn its_progress_can_be_followed() {
     forget(&report.file);
 }
 
+/// 执行的什么、几点到几点、时限多长，结束之后还查得到；输出从头到尾都读得到。
+#[tokio::test]
+async fn it_can_be_looked_at_while_it_runs_and_afterwards() {
+    let rig = Rig::new();
+    let gate = rig.root.path().join("gate");
+    let command = format!(
+        "echo one\nuntil [ -e {} ]; do sleep 0.01; done; echo two",
+        gate.display()
+    );
+    let before = now_unix_ms();
+    let job = rig.start_within("steps", &command, Some(90.0));
+    let mut follow = rig.jobs.follow(&job.id).unwrap();
+    until("有输出", || rig.last_line(&job.id) == "one").await;
+    assert_eq!(follow.read(99).unwrap(), "one\n");
+    assert_eq!(follow.read(99).unwrap(), "");
+
+    fs::write(&gate, "").unwrap();
+    let report = rig.report().await;
+    assert_eq!(follow.read(99).unwrap(), "two\n");
+    assert_eq!(report.launch, job.launch);
+    let launch = &report.launch;
+    assert_eq!((&launch.command, launch.timeout), (&command, Some(90.0)));
+    assert!((before..=report.ended_ms).contains(&launch.at_ms));
+    assert!(report.ended_ms <= now_unix_ms());
+
+    let mut again = rig.jobs.follow(&job.id).unwrap();
+    assert_eq!(again.read(99).unwrap(), "one\ntwo\n");
+    forget(&report.file);
+    let gone = rig.jobs.follow(&job.id).err().unwrap();
+    assert!(gone.contains("No such file"), "{gone}");
+    assert!(rig.jobs.follow("ffffffff").is_err());
+}
+
 /// 用户自己停掉的不必马上告诉模型；停下的是整个进程组。
 #[tokio::test]
 async fn stopping_ends_the_group_and_does_not_wake() {
@@ -237,12 +270,23 @@ async fn a_long_command_moves_aside_for_the_user() {
         gate.display()
     );
     let (bash, context) = (rig.bash(), rig.context());
+    let input = json!({ "command": command, "timeout": 600 });
+    let call = tokio::spawn(async move { bash.execute(input, context).await });
+    for _ in 0..9 {
+        tokio::task::yield_now().await;
+    }
+    std::thread::sleep(Duration::from_millis(60));
+    let steered = now_unix_ms();
     rig.parent.steer("wait");
-    let moved = bash.execute(json!({ "command": command }), context).await;
+    let moved = call.await.unwrap();
     assert_eq!(moved.unwrap().content, "moved echo one …");
     let running = rig.jobs.list();
     assert_eq!(running.len(), 1);
     assert!(rig.jobs.reported().is_empty());
+    let launch = &running[0].launch;
+    assert_eq!((&launch.command, launch.timeout), (&command, Some(600.0)));
+    // 从 `bash` 启动时算起，不是转过来的时候。
+    assert!(launch.at_ms + 50 <= steered);
 
     fs::write(&gate, "").unwrap();
     let report = rig.report().await;

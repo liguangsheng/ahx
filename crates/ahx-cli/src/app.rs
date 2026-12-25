@@ -13,6 +13,7 @@ mod goal;
 mod goal_tests;
 #[cfg(test)]
 mod job_tests;
+mod job_view;
 mod keys;
 mod memory;
 mod model;
@@ -46,6 +47,7 @@ pub(crate) use complete::Completion;
 pub(crate) use conversation::Conversation;
 pub(crate) use dialog::{Dialog, ModelPicker, PAGE, ThinkingPicker, window};
 pub(crate) use goal::GoalLine;
+pub(crate) use job_view::JobView;
 pub(crate) use mouse::Spot;
 pub(crate) use sessions::SessionPicker;
 pub(crate) use subagents::{Member, MemberKind, MemberState};
@@ -155,6 +157,8 @@ pub(crate) struct App {
     /// 正在看的子代理。
     pub(crate) visit: Option<Visit>,
     visits: visit::Visits,
+    /// 正在看的后台命令，和 `visit` 不会同时有。
+    pub(crate) viewed: Option<JobView>,
     pub(crate) theme: Theme,
     pub(crate) motion: Motion,
     pub(crate) completion: Option<Completion>,
@@ -290,6 +294,7 @@ impl App {
             main,
             visit: None,
             visits: visit::Visits::default(),
+            viewed: None,
             theme: Theme::system(&Display::default()),
             motion: Motion::new(reduced_motion),
             completion: None,
@@ -377,7 +382,8 @@ impl App {
         }
     }
 
-    /// 正在看的那一段对话：主会话，或者进去看的子代理。
+    /// 正在看的那一段对话：主会话，或者进去看的子代理。看后台命令时还是主会话，
+    /// 对话区里画的另见 [`App::page`]。
     pub(crate) fn here(&self) -> &Conversation {
         match &self.visit {
             Some(visit) => &visit.conversation,
@@ -521,7 +527,7 @@ impl App {
     }
 
     fn scroll(&mut self, rows: isize) {
-        self.here_mut().transcript.scroll_by(rows);
+        self.page_mut().scroll_by(rows);
         self.scrolled_at = Some(self.motion.now);
     }
 

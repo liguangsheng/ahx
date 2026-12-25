@@ -118,7 +118,7 @@ impl App {
         if self.main.apply(event, Instant::now(), self.motion.now) {
             self.finish();
         }
-        if rebuilds && self.visit.is_none() {
+        if rebuilds && self.inside().is_none() {
             self.selection = None;
         }
     }
