@@ -32,7 +32,6 @@ impl App {
             return;
         }
         self.quiet = false;
-        self.name_after(&prompt);
         let cancellation = self.begin_work();
         let agent = Arc::clone(&self.agent);
         let events = self.event_tx.clone();

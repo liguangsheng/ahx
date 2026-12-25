@@ -166,6 +166,7 @@ dependencies = [
  "ahx-memory",
  "ahx-openai",
  "ahx-question",
+ "ahx-rename",
  "ahx-search",
  "ahx-todo",
  "ahx-tools",
@@ -214,6 +215,14 @@ dependencies = [
 name = "ahx-question"
 version = "0.1.0"
 dependencies = [
+ "tokio",
+]
+
+[[package]]
+name = "ahx-rename"
+version = "0.1.0"
+dependencies = [
+ "ahx-core",
  "tokio",
 ]
 

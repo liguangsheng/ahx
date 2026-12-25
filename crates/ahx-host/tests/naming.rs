@@ -1,16 +1,16 @@
-//! 新会话自动起名：什么时候问、问什么，起好的名字和花费怎么留在会话里。
+//! 会话名：新会话什么时候自动起、问什么，`/rename` 怎么重新起，名字和花费怎么留在会话里。
 
 // 其余的由别的测试用。
 #[allow(dead_code)]
 mod support;
 
 use ahx_core::Naming;
-use ahx_host::{Namer, PreparedHost, StartupOptions, ThinkingLevel};
+use ahx_host::{CancellationToken, PreparedHost, StartupOptions, ThinkingLevel, names::News};
 use serde_json::{Value, json};
 use std::{
     fs,
     sync::atomic::{AtomicUsize, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use support::{Answer, Rig, said, system, turn};
 
@@ -22,40 +22,15 @@ fn asks_for_a_name(body: &Value) -> bool {
 /// `names` 是起名请求依次得到的回答，用完了就一直是最后一个；主会话只说好了。
 fn rig(names: &'static [&'static str]) -> Rig {
     let asked = AtomicUsize::new(0);
-    Rig::new(move |body| {
+    let rig = Rig::new(move |body| {
         if !asks_for_a_name(body) {
             return Answer::Say("done".into());
         }
         let at = asked.fetch_add(1, Ordering::Relaxed).min(names.len() - 1);
         Answer::Say(names[at].into())
-    })
-}
-
-fn naming(rig: &Rig) -> Vec<Value> {
-    let mut requests = rig.requests();
-    requests.retain(asks_for_a_name);
-    requests
-}
-
-fn namer(host: &PreparedHost) -> Namer {
-    host.namer.clone().unwrap()
-}
-
-/// 用户说一句。到这时起名应当一共问过 `asked` 次，等最后一次有了结果。
-async fn say(rig: &Rig, host: &mut PreparedHost, words: &str, asked: usize) {
-    let expected = naming(rig).len() < asked;
-    namer(host).heard(words, host.current_model);
-    turn(host, words).await;
-    if !expected {
-        // 不该有的请求也给它时间露面。
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let waiting = |host: &PreparedHost| usize::from(host.agent.queue_handle().has_only_left());
-    while recorded(host).len() + waiting(host) < asked {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    host.agent.settle_notices(|_| {});
-    assert_eq!(naming(rig).len(), asked);
+    });
+    configure(&rig, json!({}));
+    rig
 }
 
 /// 改设置里的 `autoName`，下次打开时生效。
@@ -66,13 +41,55 @@ fn configure(rig: &Rig, auto_name: Value) {
     fs::write(path, settings.to_string()).unwrap();
 }
 
+fn naming(rig: &Rig) -> Vec<Value> {
+    let mut requests = rig.requests();
+    requests.retain(asks_for_a_name);
+    requests
+}
+
+async fn pause() {
+    tokio::time::sleep(Duration::from_millis(1)).await;
+}
+
+/// 用户说一句。到这时起名应当一共问过 `asked` 次，等最后一次有了结果。
+async fn say(rig: &Rig, host: &mut PreparedHost, words: &str, asked: usize) {
+    let expected = recorded(host).len() < asked;
+    turn(host, words).await;
+    if !expected {
+        // 不该有的请求也给它时间露面。
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    settle(host, asked).await;
+    assert_eq!(naming(rig).len(), asked);
+}
+
+/// 等到起过 `times` 次，都记进会话。
+async fn settle(host: &mut PreparedHost, times: usize) {
+    let waiting = |host: &PreparedHost| usize::from(host.agent.queue_handle().has_only_left());
+    while recorded(host).len() + waiting(host) < times {
+        pause().await;
+    }
+    host.agent.settle_notices(|_| {});
+}
+
 /// 会话文件里起名的那几条。
 fn recorded(host: &PreparedHost) -> Vec<Value> {
-    let file = fs::read_to_string(host.session_log.path().unwrap()).unwrap();
+    let file = fs::read_to_string(host.session_log.path().unwrap()).unwrap_or_default();
     let entries = file.lines().map(|line| serde_json::from_str(line).unwrap());
     entries
         .filter(|entry: &Value| entry["type"] == "session_info")
         .collect()
+}
+
+/// 关掉再打开同一个会话。
+async fn reopen(rig: &Rig, host: PreparedHost) -> PreparedHost {
+    let path = host.session_log.path().unwrap().display().to_string();
+    drop(host);
+    let options = StartupOptions {
+        session: Some(path),
+        ..rig.options()
+    };
+    rig.open(options).await
 }
 
 #[tokio::test]
@@ -83,9 +100,10 @@ async fn a_new_session_is_named_after_what_the_user_typed() {
         ..rig.options()
     };
     let mut host = rig.open(options).await;
-    assert_eq!(namer(&host).name(), None);
     say(&rig, &mut host, "看看会话树里的编号为什么对不上", 1).await;
-    assert_eq!(namer(&host).name().as_deref(), Some("会话树的编号"));
+    let named = News::Named("会话树的编号".into());
+    assert_eq!(host.rename.news(), Some(named));
+    assert_eq!(host.rename.news(), None, "只取一次");
 
     let request = &naming(&rig)[0];
     let words = said(request);
@@ -113,13 +131,7 @@ async fn a_new_session_is_named_after_what_the_user_typed() {
     assert!(!main.to_string().contains("会话树的编号"));
 
     // 续接：名字在，也算进合计；不再起。
-    let path = host.session_log.path().unwrap().display().to_string();
-    drop(host);
-    let options = StartupOptions {
-        session: Some(path),
-        ..rig.options()
-    };
-    let mut host = rig.open(options).await;
+    let mut host = reopen(&rig, host).await;
     assert_eq!(host.session_name.as_deref(), Some("会话树的编号"));
     let used: Vec<u64> = host.replies.iter().map(|r| r.usage.total_tokens).collect();
     assert_eq!(used, [12, 12, 12]);
@@ -133,12 +145,8 @@ async fn names_follow_the_language_and_length_in_the_settings() {
     configure(&rig, json!({"language":"中文", "maxLength":10}));
     let mut host = rig.open(rig.options()).await;
     let words = "why are the numbers in the session tree off";
-    namer(&host).heard(words, host.current_model);
     turn(&mut host, words).await;
-    while !host.agent.queue_handle().has_only_left() {
-        tokio::time::sleep(Duration::from_millis(1)).await;
-    }
-    host.agent.settle_notices(|_| {});
+    settle(&mut host, 1).await;
 
     let requests = naming(&rig);
     assert_eq!(requests.len(), 2);
@@ -162,7 +170,6 @@ async fn words_that_say_nothing_wait_for_the_next_ones() {
     let rig = rig(&["-", "-", "日志清理", "别的"]);
     let mut host = rig.open(rig.options()).await;
     for (words, asked) in [("继续", 1), ("嗯", 2), ("清理旧日志", 3)] {
-        namer(&host).heard("  ", host.current_model);
         say(&rig, &mut host, words, asked).await;
     }
     let requests = naming(&rig);
@@ -182,13 +189,7 @@ async fn words_that_say_nothing_wait_for_the_next_ones() {
     assert_eq!(recorded(&host).len(), 4);
     let listed = host.session_store.list_all();
     assert_eq!(listed[0].name.as_deref(), Some("日志清理"));
-    let path = host.session_log.path().unwrap().display().to_string();
-    drop(host);
-    let options = StartupOptions {
-        session: Some(path),
-        ..rig.options()
-    };
-    let host = rig.open(options).await;
+    let host = reopen(&rig, host).await;
     assert_eq!(host.session_name.as_deref(), Some("日志清理"));
 
     let silent = self::rig(&["-"]);
@@ -198,71 +199,119 @@ async fn words_that_say_nothing_wait_for_the_next_ones() {
     }
 }
 
-/// 还在问的时候又说了话，而那一次没有起出来：不用等到下一句。
-#[tokio::test]
-async fn words_said_meanwhile_are_asked_about_right_away() {
-    let rig = Rig::new(|body| {
-        if body.to_string().contains("日志") {
-            return Answer::Say("日志清理".into());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-        Answer::Say("-".into())
-    });
-    let host = rig.open(rig.options()).await;
-    let pause = || tokio::time::sleep(Duration::from_millis(5));
-    namer(&host).heard("继续", host.current_model);
-    while naming(&rig).is_empty() {
-        pause().await;
-    }
-    namer(&host).heard("清理旧日志", host.current_model);
-    let started = Instant::now();
-    while namer(&host).name().is_none() {
-        assert!(started.elapsed() < Duration::from_secs(20));
-        pause().await;
-    }
-    assert_eq!(naming(&rig).len(), 2);
-}
-
 /// 问出去了才换会话的：停下，答来的名字不会落到下一个会话头上。
 #[tokio::test]
 async fn a_late_name_does_not_reach_the_next_session() {
-    let rig = Rig::new(|_| {
-        std::thread::sleep(Duration::from_millis(50));
+    let rig = Rig::new(|body| {
+        if asks_for_a_name(body) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
         Answer::Say("名字".into())
     });
-    let host = rig.open(rig.options()).await;
-    namer(&host).heard("看看会话树", host.current_model);
+    configure(&rig, json!({}));
+    let mut host = rig.open(rig.options()).await;
+    turn(&mut host, "看看会话树").await;
     while naming(&rig).is_empty() {
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        pause().await;
     }
-    namer(&host).restart(true).await;
+    host.rename.leave().await;
+    host.agent.settle_notices(|_| {});
+    let (header, log) = host.session_store.create(host.agent.session_id());
+    host.agent.set_log(log.clone());
+    host.agent
+        .start_new_session(header["id"].as_str().unwrap().parse().unwrap());
+    host.session_log = log;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert_eq!(namer(&host).name(), None);
+    assert_eq!(host.rename.news(), None);
     assert!(!host.agent.queue_handle().has_only_left());
+    assert!(recorded(&host).is_empty());
 }
 
-/// 换了会话、用户自己起了名字，或者起名关掉了，都不再起。
+/// 用户自己写了名字，或者关掉了，都不自动起。
 #[tokio::test]
 async fn naming_can_be_called_off() {
     let rig = rig(&["名字"]);
     let mut host = rig.open(rig.options()).await;
-    namer(&host).heard("看看会话树", host.current_model);
-    namer(&host).restart(false).await;
-    say(&rig, &mut host, "再说一句", 0).await;
-    assert_eq!(namer(&host).name(), None);
-    assert!(recorded(&host).iter().all(|entry| entry["name"].is_null()));
+    host.agent.record_session_name(Some("自己写的".into()));
+    turn(&mut host, "看看会话树").await;
+    let options = StartupOptions {
+        session_name: Some("启动时写的".into()),
+        ..rig.options()
+    };
+    turn(&mut rig.open(options).await, "看看会话树").await;
 
-    // 从头开始的会话重新起。
-    namer(&host).restart(true).await;
-    say(&rig, &mut host, "看看会话树", 1).await;
-    assert_eq!(namer(&host).name().as_deref(), Some("名字"));
-
-    configure(&rig, json!({"enabled":false}));
-    assert!(rig.open(rig.options()).await.namer.is_none());
-    let printing = self::rig(&["-"]);
     let options = StartupOptions {
         interactive: false,
-        ..printing.options()
+        ..rig.options()
     };
-    assert!(printing.open(options).await.namer.is_none());
+    turn(&mut rig.open(options).await, "看看会话树").await;
+    configure(&rig, json!({"enabled":false}));
+    turn(&mut rig.open(rig.options()).await, "看看会话树").await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(naming(&rig).len(), 0);
+}
+
+/// `/rename` 照最近几轮的问答起，关掉自动起名之后也能用；续接的会话也一样。
+#[tokio::test]
+async fn renaming_looks_at_the_last_few_turns() {
+    let rig = rig(&["日志清理", "定时任务"]);
+    configure(&rig, json!({"enabled":false, "language":"中文"}));
+    let mut host = rig.open(rig.options()).await;
+    assert!(!host.rename.again().await, "还没有说过话");
+    for words in ["一", "二", "三", "四", "五", "清理旧日志"] {
+        turn(&mut host, words).await;
+    }
+    assert!(host.rename.again().await);
+    settle(&mut host, 1).await;
+    let renamed = |name: &str| Some(News::Renamed(Ok(name.into())));
+    assert_eq!(host.rename.news(), renamed("日志清理"));
+    let request = &naming(&rig)[0];
+    assert!(system(request).contains("its last few exchanges"));
+    assert!(system(request).contains("Write in 中文,"));
+    let earlier = ["二", "三", "四", "五"].map(|said| format!("User: {said}\nAssistant: done\n\n"));
+    let text = format!(
+        "<session>\n{}User: 清理旧日志\nAssistant: done\n</session>",
+        earlier.concat()
+    );
+    assert_eq!(said(request), [("user".to_owned(), text)]);
+
+    let mut host = reopen(&rig, host).await;
+    assert_eq!(host.session_name.as_deref(), Some("日志清理"));
+    turn(&mut host, "改成每周日跑").await;
+    assert!(host.rename.again().await);
+    settle(&mut host, 2).await;
+    assert_eq!(host.rename.news(), renamed("定时任务"));
+    let text = &said(&naming(&rig)[1])[0].1;
+    assert!(text.starts_with("<session>\nUser: 三\n"), "{text}");
+    assert!(text.ends_with("User: 改成每周日跑\nAssistant: done\n</session>"));
+    let host = reopen(&rig, host).await;
+    assert_eq!(host.session_name.as_deref(), Some("定时任务"));
+}
+
+/// 用会话正在用的模型去问；用 `/goal` 设下的目标也算用户说的话。
+#[tokio::test]
+async fn the_model_in_use_is_asked_about_a_goal_too() {
+    let rig = rig(&["测试全绿"]);
+    let mut host = rig.open(rig.options()).await;
+    let plain = host.catalog.exact("plain").unwrap();
+    let switch = host.catalog.connect(plain).unwrap();
+    host.agent
+        .set_model(switch.model, switch.temperature, switch.max_tool_rounds);
+    host.catalog.entries()[plain].record(&mut host.agent);
+    host.goal.set("测试全部通过");
+    let cancel = CancellationToken::new();
+    let stop = cancel.clone();
+    host.agent
+        .run_queued(cancel, |_| {
+            // 第一条回复就够了，不用等目标达成。
+            if !naming(&rig).is_empty() {
+                stop.cancel();
+            }
+        })
+        .await;
+    settle(&mut host, 1).await;
+    let request = &naming(&rig)[0];
+    assert_eq!(request["model"], "plain-1");
+    let text = "<session>\n/goal 测试全部通过\n</session>";
+    assert_eq!(said(request)[0].1, text);
 }

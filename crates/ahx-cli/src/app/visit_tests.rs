@@ -119,7 +119,8 @@ async fn rig() -> Rig {
     let gate = Gate::default();
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join("settings.json");
-    std::fs::write(&config, r#"{"defaultTools":["+agent"]}"#).unwrap();
+    let settings = json!({"defaultTools":["+agent"], "autoName":{"enabled":false}});
+    std::fs::write(&config, settings.to_string()).unwrap();
     std::fs::write(root.path().join("notes.txt"), "some notes\n").unwrap();
     let options = StartupOptions {
         config_path: Some(config),

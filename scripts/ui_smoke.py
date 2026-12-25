@@ -685,7 +685,7 @@ def todo_panel_follows_the_session(command, env):
         assert loaded["Tools"] == "read · bash · edit · write · todo", screen.text
         # 目标没有工具，总是启用。
         version = r"v\d+\.\d+\.\d+"
-        assert re.fullmatch(f"todo {version} · goal {version}", loaded["Plugins"]), f"只列启用的插件，带版本号：{loaded}"
+        assert re.fullmatch(f"todo {version} · goal {version} · rename {version}", loaded["Plugins"]), f"只列启用的插件，带版本号：{loaded}"
         os.write(master, b"\x04")
         assert process.wait(timeout=5) == 0
     finally:
@@ -732,16 +732,18 @@ def a_new_session_gets_a_name(command, env):
         wait("忙", lambda text: re.search(r"\ds ─", text))
         time.sleep(0.2)
         assert "Tidy the logs" not in screen.text, "看不出要做什么时不起名"
-        # 忙时插的话也算；回复还没有来，名字先有了。
+        # 忙时插的话，模型读到时也算。
         os.write(master, b"tidy the logs\r")
-        wait("名字", lambda text: "Tidy the logs" in text and done(0)(text))
+        wait("名字", lambda text: "Tidy the logs" in text)
         wait("第一轮", done(1))
         assert b"ahx - Tidy the logs - " in output, "终端标题也要写"
 
         os.write(master, b"/name My own\r")
         wait("自己起的", lambda text: "Session name set: My own" in text and "Tidy the logs" not in text)
+        os.write(master, b"/rename\r")
+        wait("重新起的", lambda text: "Session name set: Tidy the logs" in text)
         os.write(master, b"/new\r")
-        wait("新会话", lambda text: "New session started" in text and "My own" not in text)
+        wait("新会话", lambda text: "New session started" in text and "Tidy the logs" not in text)
         os.write(master, b"/goal both halves\r")
         wait("照目标起名", lambda text: "Tidy the logs" in text)
         wait("目标达成", lambda text: "● Goal met" in text and done(1)(text))
@@ -1313,7 +1315,7 @@ def main():
             )
             closing_terminal_ends_commands(launch + ["--no-session"], env, workspace)
             closing_terminal_ends_an_idle_session(launch + ["--no-session"], env)
-            print("PASS: 信任对话框、步骤归并与点击展开、改动直接列出、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、/goal 跑到达成、新会话自动起名、重启后沿用切换的模型、关闭终端时正常退出并结束命令")
+            print("PASS: 信任对话框、步骤归并与点击展开、改动直接列出、会话落盘与压缩、并行工具调用与同文件写入串行、忙时引导/后续队列送达与Esc取回、会话树导航与 /fork 分叉、SYSTEM.md、/compact 指令压缩、/model 实时补全与切换、Ctrl-L/Ctrl-P 模型快捷键、全屏、快捷键列表、@ 文件补全、外部编辑器、拖选复制、多行粘贴、SSE、工具往返、! 与 !! 命令、动效、取消、缩放、终端恢复、todo 面板与压缩后补发、提问对话框、/goal 跑到达成、新会话自动起名和 /rename、重启后沿用切换的模型、关闭终端时正常退出并结束命令")
     finally:
         if process and process.poll() is None:
             process.kill()

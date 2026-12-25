@@ -17,6 +17,7 @@ ahx-crew.workspace = true
 ahx-goal.workspace = true
 ahx-memory.workspace = true
 ahx-question.workspace = true
+ahx-rename.workspace = true
 ahx-search.workspace = true
 ahx-todo.workspace = true
 ahx-tools.workspace = true

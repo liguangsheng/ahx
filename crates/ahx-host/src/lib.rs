@@ -27,6 +27,7 @@ use ahx_core::{AgentConfig, ToolRegistry};
 use ahx_crew::Crew;
 use ahx_goal::Goal;
 use ahx_memory::Memory;
+use ahx_rename::Rename;
 use ahx_tools::{FileRules, FileTools, jobs::Jobs};
 use ahx_web::Web;
 use anyhow::{Context, Result, bail};
@@ -55,7 +56,6 @@ pub use ahx_view as view;
 pub use json::{JsonEventEncoder, agent_end, agent_start, message_value, session_header};
 pub use last_model::LastModel;
 pub use models::{ConnectedModel, Entry as ModelEntry, Switch as ModelSwitch};
-pub use naming::Namer;
 pub use prompt::PromptSource;
 pub use subagents::{Moment, Subagents, Watch};
 pub use trust::TrustChoice;
@@ -73,6 +73,11 @@ pub mod jobs {
 /// 用户设下的目标。
 pub mod goals {
     pub use ahx_goal::{Command, Goal, Outcome, Status};
+}
+
+/// 会话名。
+pub mod names {
+    pub use ahx_rename::{News, Rename};
 }
 
 /// 持久记忆。
@@ -188,8 +193,8 @@ pub struct PreparedHost {
     pub goal: Goal,
     /// 这个项目的持久记忆；没打开时为 None。
     pub memory: Option<Memory>,
-    /// 给新会话起名；关掉了，或者没有界面时为 None。
-    pub namer: Option<Namer>,
+    /// 给新会话起名，和 `/rename`。
+    pub rename: Rename,
     pub workspace: PathBuf,
     pub catalog: ModelCatalog,
     pub current_model: Option<usize>,
@@ -550,6 +555,7 @@ pub async fn prepare(
         crew,
         jobs,
         goal,
+        rename,
         memory,
         web,
         ..
@@ -614,6 +620,7 @@ pub async fn prepare(
         jobs.report_to(agent.queue_handle(), ahx_background::WORDING);
     }
     goal.report_to(agent.queue_handle());
+    rename.report_to(agent.queue_handle());
     if opened_as_fork {
         goal.leave_behind();
     }
@@ -636,10 +643,6 @@ pub async fn prepare(
     if let Some(name) = &options.session_name {
         resumed_name = agent.record_session_name(Some(name.clone()));
     }
-    let namer = (options.interactive && config.auto_name.enabled).then(|| {
-        let queue = agent.queue_handle();
-        Namer::new(Arc::clone(&catalog), Arc::clone(&config), queue, fresh)
-    });
 
     let thinking_warning = (thinking_selection_explicit
         && agent.thinking_level() != requested_thinking_level)
@@ -657,7 +660,7 @@ pub async fn prepare(
         jobs,
         goal,
         memory,
-        namer,
+        rename,
         workspace,
         catalog,
         current_model,
@@ -723,6 +726,7 @@ struct Toolset {
     crew: Crew,
     jobs: Jobs,
     goal: Goal,
+    rename: Rename,
     memory: Option<Memory>,
     web: Online,
 }
@@ -767,6 +771,11 @@ fn toolset(
         jobs: jobs.clone(),
     };
     let goal = Goal::new(Arc::new(around), crew.clone());
+    let around = naming::Around {
+        catalog: Arc::clone(catalog),
+        config: Arc::clone(config),
+    };
+    let rename = Rename::new(naming::rules(config, interactive), Arc::new(around));
     let shell = shell(config).with_jobs(jobs.clone());
     let todo = ahx_todo::TodoPlugin::default();
     let mut registry = ToolRegistry::new();
@@ -776,6 +785,7 @@ fn toolset(
     registry.register_plugin(ahx_ask::AskPlugin::new(questions.clone()))?;
     registry.register_plugin(BackgroundPlugin::new(jobs.clone(), shell))?;
     registry.register_plugin(goal.clone())?;
+    registry.register_plugin(rename.clone())?;
     if let Some(memory) = &memory {
         registry.register_plugin(memory.plugin())?;
     }
@@ -819,6 +829,7 @@ fn toolset(
         crew,
         jobs,
         goal,
+        rename,
         memory,
         web,
     })

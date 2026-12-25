@@ -65,11 +65,12 @@ use crate::{
 };
 use ahx_host::{
     Agent, AgentEvent, AgentQueue, BashExecutionMessage, CancellationToken, ContextUsage,
-    ImageContent, LastModel, Message, ModelCatalog, Namer, Questions, QueueSnapshot, SessionLog,
+    ImageContent, LastModel, Message, ModelCatalog, Questions, QueueSnapshot, SessionLog,
     SessionStore, Shell, Subagents, ThinkingLevel, TurnEndReason, Usage,
     goals::{self, Goal},
     jobs::Jobs,
     memories::Memory,
+    names::Rename,
     view::{LiveView, PluginView},
 };
 use ratatui::{layout::Rect, style::Color, text::Line};
@@ -242,8 +243,8 @@ pub(crate) struct App {
     pub(crate) log: SessionLog,
     pub(crate) session_name: Option<String>,
     pub(crate) session_name_override: Option<String>,
-    /// 给新会话起名；没打开时为 None。
-    pub(crate) namer: Option<Namer>,
+    /// 给新会话起名，和 `/rename`。
+    pub(crate) rename: Option<Rename>,
     pub(crate) resume_on_start: bool,
 }
 
@@ -335,7 +336,7 @@ impl App {
             log,
             session_name: None,
             session_name_override: None,
-            namer: None,
+            rename: None,
             resume_on_start: false,
         }
     }
@@ -569,8 +570,8 @@ impl App {
         if let Some(task) = self.turn_task.take() {
             let _ = task.await;
         }
-        if let Some(namer) = &self.namer {
-            namer.restart(false).await;
+        if let Some(rename) = &self.rename {
+            rename.leave().await;
         }
         // 不急着送的先记下来，例如刚去掉了目标：不记的话，续接时它又回来了。
         self.agent.lock().await.settle_notices(|_| {});

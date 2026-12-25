@@ -145,6 +145,8 @@ impl Rig {
             "defaultProvider":"p", "defaultModel":"deep", "defaultThinkingLevel":"low",
             "defaultTools":["+grep", "+todo", "+ask_user_question", "+agent"],
             "compaction":{"reserveTokens":10_000, "keepRecentTokens":1},
+            // 起名多出来的请求会打乱对次序的检查，要的自己打开。
+            "autoName":{"enabled":false},
             "providers":{"p":{
                 "api":"openai-completions", "baseUrl":server.url, "apiKey":"x", "models":models
             }}

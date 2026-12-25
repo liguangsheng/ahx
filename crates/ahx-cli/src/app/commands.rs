@@ -38,7 +38,7 @@ const fn command(
 }
 
 /// 顺序即空查询时的菜单顺序。
-pub(super) const COMMANDS: [Command; 17] = [
+pub(super) const COMMANDS: [Command; 18] = [
     command("model", "<provider/model>", "Select model", Needs::IdleMain),
     command(
         "tree",
@@ -53,11 +53,12 @@ pub(super) const COMMANDS: [Command; 17] = [
         "Copy last agent message to clipboard",
         Needs::Nothing,
     ),
+    command("name", "<name>", "Set session display name", Needs::Main),
     command(
-        "name",
-        "<name>",
-        "Set session display name",
-        Needs::IdleMain,
+        "rename",
+        "[name]",
+        "Rename this session from its last few turns",
+        Needs::Main,
     ),
     command(
         "session",
@@ -136,7 +137,6 @@ impl App {
         if self.visit.is_some() {
             self.tell(text);
         } else if self.main.busy {
-            self.name_after(&text);
             self.main.queued_messages = self.agent_queue.steer(text);
         } else {
             self.start_turn(text, Vec::new());
@@ -174,6 +174,7 @@ impl App {
             "thinking" => self.thinking_command(argument),
             "copy" => self.copy_last_reply(false).await,
             "name" => self.name_command(argument).await,
+            "rename" => self.rename_command(argument).await,
             "session" => self.session_command().await,
             "hotkeys" => self.show_hotkeys(),
             "new" => {
@@ -228,7 +229,7 @@ impl App {
         self.here_mut().transcript.follow();
     }
 
-    async fn name_command(&mut self, name: &str) {
+    pub(super) async fn name_command(&mut self, name: &str) {
         if name.is_empty() {
             match &self.session_name {
                 Some(name) => {
@@ -242,10 +243,8 @@ impl App {
             }
             return;
         }
-        self.set_session_name(Some(name.to_owned())).await;
-        let name = self.session_name.as_deref().unwrap_or(name);
-        let text = format!("Session name set: {name}");
-        self.main.transcript.status(text);
+        self.set_session_name(name.to_owned()).await;
+        self.announce_name();
     }
 
     pub(super) async fn copy(&mut self, text: &str) {

@@ -56,7 +56,10 @@ pub(super) async fn app_with(
 
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join("settings.json");
-    std::fs::write(&config, r#"{"defaultTools":["+agent","+bash_background"]}"#).unwrap();
+    let settings = json!({
+        "defaultTools":["+agent", "+bash_background"], "autoName":{"enabled":false}
+    });
+    std::fs::write(&config, settings.to_string()).unwrap();
     let options = StartupOptions {
         config_path: Some(config),
         workspace: Some(root.path().to_path_buf()),
@@ -76,6 +79,7 @@ pub(super) async fn app_with(
     app.set_subagents(host.subagents);
     app.jobs = host.jobs;
     app.goal = Some(host.goal);
+    app.rename = Some(host.rename);
     (app, root)
 }
 

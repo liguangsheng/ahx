@@ -145,7 +145,7 @@ impl App {
         let changed_model = self.restore_model(saved.model).await?;
         let stopped = self.enter_session(loaded, saved.entries).await;
         if let Some(name) = self.session_name_override.take() {
-            self.set_session_name(Some(name)).await;
+            self.set_session_name(name).await;
         }
         if let Some(warning) = changed_model {
             self.main.transcript.push(Item::warning(warning));
@@ -163,7 +163,7 @@ impl App {
         let agent = Arc::clone(&self.agent);
         let mut agent = agent.lock().await;
         let empty = branch.context.is_empty();
-        self.leave_name(&mut agent, empty).await;
+        self.leave_name(&mut agent).await;
         agent.replace_session(loaded.id, branch);
         agent.set_log(loaded.log.clone());
         // 例如从第一条消息分叉：没有历史，开头的设置要重新记下。
@@ -218,7 +218,7 @@ impl App {
         let (_, log) = store.create(id);
         let agent = Arc::clone(&self.agent);
         let mut agent = agent.lock().await;
-        self.leave_name(&mut agent, true).await;
+        self.leave_name(&mut agent).await;
         agent.set_log(log.clone());
         agent.start_new_session(id);
         self.record_settings(&mut agent);

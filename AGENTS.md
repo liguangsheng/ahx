@@ -81,7 +81,8 @@
 - 设置里写了却做不到的，启动时说清原因和改法，不要悄悄忽略。例如 `thinkingLevelMap` 的 `max` 曾被忽略：界面显示 `think:max`，发出去的却和 `high` 一样。
 - 恢复终端和退出的路径上不用 `println!`、`eprintln!`：终端可能已经关掉，写不出去就会 panic。ratatui 的 `restore` 和 `Terminal` 的析构里也有，所以绕开了它们。
 - 会接走按键的对话框，等用户停止打字再弹出。用输入法选字时程序收不到按键，停顿要留够，现在是 2 秒。
-- 自动起名在 host 的 `naming.rs`。起好的名字经 `AgentQueue::name` 由 Agent 写进会话：从外面直接写文件的话，Agent 的下一条接不上它。没写名字的 `session_info` 只记花费，不改名字。
+- 起名的插件是 `plugins/ahx-rename`，没有工具，总是登记；说过什么从钩子里听，问哪个模型由 host 的 `naming.rs` 告诉它。起好的和用户写的名字都经 `AgentQueue::name` 由 Agent 写进会话：从外面直接写文件的话，Agent 的下一条接不上它。换会话之前先 `Rename::leave`，不然还在问的名字和花费会落到下一个会话头上。没写名字的 `session_info` 只记花费，不改名字。
+- 自动起名会多发一个请求，宿主和界面的测试里默认关掉；对请求次序有要求的脚本也要关。
 - 界面上少放说明性文字。
 
 ## 检查

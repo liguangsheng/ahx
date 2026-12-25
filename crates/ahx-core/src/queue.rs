@@ -27,16 +27,16 @@ impl Receipt {
     }
 }
 
-/// 自动给会话起名的结果。
+/// 会话的新名字：自动起的，或者用户写的。
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Naming {
-    /// 没有起成时为 None。
+    /// 自动起的没有起成时为 None。
     pub name: Option<String>,
     /// 为它另发的请求各用了多少，没起成的也计费。
     pub asked: Vec<ReplyUsage>,
 }
 
-/// 从外面递给 Agent 的东西：用户忙时说的话，后台的事的结果，和自动起的会话名。
+/// 从外面递给 Agent 的东西：用户忙时说的话，后台的事的结果，和会话的新名字。
 /// 克隆出来的几份是同一个队列。
 #[derive(Clone)]
 pub struct AgentQueue {
@@ -182,8 +182,8 @@ impl AgentQueue {
         receipt
     }
 
-    /// 递进一个自动起的会话名：下一次请求之前记进会话，空闲时同 [`leave`](Self::leave) 留下的。
-    /// 记下之前用户自己起了名字的，以用户的为准。
+    /// 递进会话的新名字：下一次请求之前记进会话，空闲时同 [`leave`](Self::leave) 留下的。
+    /// 记下之前又递了一个的，以后递的为准，花费都记下。
     pub fn name(&self, naming: Naming) {
         let mut state = self.state.lock().expect("agent queue poisoned");
         let waiting = state.naming.get_or_insert_default();

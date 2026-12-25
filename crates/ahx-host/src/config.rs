@@ -76,7 +76,7 @@ pub(crate) struct Settings {
     pub(crate) compaction: CompactionSettingsConfig,
 }
 
-/// 新会话自动起名。写错的键会报错，不然名字不合要求时看不出原因。
+/// 新会话自动起名，语言和长度 `/rename` 也照着。写错的键会报错，不然名字不合要求时看不出原因。
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct AutoName {

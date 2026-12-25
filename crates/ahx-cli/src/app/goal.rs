@@ -22,7 +22,6 @@ impl App {
         match command {
             Err(error) => self.main.transcript.push(Item::error(error)),
             Ok(Command::Set(condition)) => {
-                self.name_after(&condition);
                 goal.set(&condition);
                 self.main.queued_messages = self.agent_queue.snapshot();
                 self.start_queued_turn();

@@ -229,7 +229,15 @@ fn unselected_tools_stay_registered_but_hidden() {
     let plugins: Vec<_> = chosen.manifests().iter().map(|item| &item.name).collect();
     assert_eq!(
         plugins,
-        ["todo", "ask", "background", "goal", "web", "agent"]
+        [
+            "todo",
+            "ask",
+            "background",
+            "goal",
+            "rename",
+            "web",
+            "agent"
+        ]
     );
 
     let typo = vec!["nope".to_owned()];
