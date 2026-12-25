@@ -1,6 +1,6 @@
 //! 启动、停下、给模型的措辞、对话流里怎么写，以及换分支或续接之后补上没送到的结果。
 
-use ahx_background::{BackgroundPlugin, WORDING, tool_view};
+use ahx_background::{BackgroundPlugin, Past, WORDING, tool_view};
 use ahx_core::{
     AgentQueue, Boundary, CustomMessage, Entry, EntryPayload, History, Message, Plugin, SessionId,
     Tool, ToolContext, ToolOutput, ToolResultMessage,
@@ -9,7 +9,7 @@ use ahx_tools::{
     Shell,
     jobs::{Ending, Jobs, Launch, Report, Stopper},
 };
-use ahx_view::{Call, Output, Record, Role, Stage};
+use ahx_view::{Call, Inside, Output, Record, Role, Stage};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf, sync::Arc, time::Duration};
 
@@ -133,15 +133,15 @@ fn report(ending: Ending, output: &str) -> Report {
         label: "Full test suite".into(),
         launch: Arc::new(Launch {
             command: "make test".into(),
-            at_ms: 0,
-            timeout: None,
+            at_ms: 1_000,
+            timeout: Some(900.0),
         }),
         ending,
         output: output.into(),
         size: output.len(),
         file: Ok("/tmp/ahx-bash-1.log".into()),
         took: Duration::from_secs(130),
-        ended_ms: 130_000,
+        ended_ms: 131_000,
     }
 }
 
@@ -346,6 +346,20 @@ async fn missing_results_are_made_up_for_once() {
             "[command {id} \"Full test suite\" was stopped before its result arrived]\nThis is an automatic notice, not a message from the user. ahx was closed or moved to another session. Start the command again only if it is still needed. Its output up to then may still be in {file}."
         )
     );
+    let details = notice.details.as_ref().unwrap();
+    assert_eq!(details["state"], "lost");
+    let lost = Past::read(details).unwrap();
+    assert_eq!(lost.ending, Some(Ending::Stopped(Stopper::Leaving)));
+    assert_eq!((lost.took, lost.ended_ms, lost.size), (None, None, None));
+    let launch = Past::read(started.output.details.as_ref().unwrap()).unwrap();
+    assert_eq!(launch.command.as_deref(), Some("echo hi"));
+    assert_eq!(
+        lost,
+        Past {
+            ending: lost.ending.clone(),
+            ..launch
+        }
+    );
 }
 
 /// 压缩之后提醒还有哪些在跑；从 `bash` 转过来的，之后换分支只能从提醒里认出来。
@@ -433,8 +447,9 @@ fn starting_counts_as_a_command_and_its_end_stays() {
     assert_eq!(record.result.as_ref().unwrap().text, "in background");
     assert_eq!(
         shown(&record),
-        ["$ Full build", "set -eu", "make", "Output: /tmp/a.log"]
+        ["$ Full build", "… output", "set -eu", "make"]
     );
+    assert_eq!(inside(&record), Some(1));
 
     for (ending, output, expected, role) in [
         (
@@ -461,22 +476,133 @@ fn starting_counts_as_a_command_and_its_end_stays() {
         assert_eq!(record.took, Some(Duration::from_secs(130)));
     }
 
-    // 展开后是输出原文，没成功的写明怎么结束的；没有全列出来时写明在哪里。
+    // 展开后是输出的末尾，没成功的写明怎么结束的；上面一行点了进去看全部。
     let lines: String = (1..=3000).map(|n| format!("line {n}\n")).collect();
-    for (output, last) in [
-        ("one\n\ntwo", "two"),
-        (&lines, "Output: /tmp/ahx-bash-1.log"),
+    for (ending, output, size, rest) in [
+        (
+            Ending::Exited(0),
+            "one\n\ntwo",
+            "… 8B of output",
+            vec!["one", "", "two"],
+        ),
+        (
+            Ending::Exited(2),
+            "boom",
+            "… 4B of output",
+            vec!["boom", "exit 2"],
+        ),
+        (Ending::Exited(0), "", "… no output", vec![]),
+        (Ending::Exited(0), &lines, "… 28.2KB of output", vec![]),
     ] {
-        let notice = (WORDING.notice)(&report(Ending::Exited(0), output));
+        let notice = (WORDING.notice)(&report(ending, output));
         let details = notice.details.unwrap();
         let late = Some((notice.content.as_str(), &details));
-        let rows = shown(&view("bash_background", &Value::Null, late, true));
-        assert!(!rows[1].contains("automatic"), "{}", rows[1]);
-        assert_eq!(rows.last().unwrap(), last);
+        for (tool, arguments, title) in [
+            ("bash_background", Value::Null, "$ Full test suite"),
+            (
+                "bash_stop",
+                json!({"id": "3fa9c1d2"}),
+                "Stop Full test suite",
+            ),
+        ] {
+            let record = view(tool, &arguments, late, true);
+            let rows = shown(&record);
+            assert_eq!(rows[..2], [title, size]);
+            assert_eq!(inside(&record), Some(1));
+            if output == lines {
+                assert!(rows.len() > 100 && rows.last().unwrap() == "line 3000");
+            } else if tool == "bash_background" {
+                assert_eq!(rows[2..], rest);
+            }
+            assert_eq!(inside(&view(tool, &arguments, late, false)), None);
+        }
     }
-    let notice = (WORDING.notice)(&report(Ending::Exited(2), "boom"));
-    let details = notice.details.unwrap();
-    let late = Some((notice.content.as_str(), &details));
-    let record = view("bash_background", &Value::Null, late, true);
-    assert_eq!(shown(&record), ["$ Full test suite", "boom", "exit 2"]);
+}
+
+/// 点哪一行进到这条命令里。
+fn inside(record: &Record) -> Option<usize> {
+    let itself = Inside::Command("3fa9c1d2".into());
+    let mut rows = record.rows.iter();
+    rows.position(|row| row.inside.as_ref() == Some(&itself))
+}
+
+/// 结束时记下的，重新打开之后还读得回来：跑的什么、几点到几点、怎么结束的、有多少输出。
+#[test]
+fn what_is_kept_in_the_session_reads_back_the_same() {
+    for ending in [
+        Ending::Exited(0),
+        Ending::Exited(101),
+        Ending::TimedOut(900.0),
+        Ending::Flooded,
+        Ending::Stopped(Stopper::Leaving),
+        Ending::Failed("no such process".into()),
+    ] {
+        let report = report(ending, "ok\n");
+        let details = (WORDING.notice)(&report).details.unwrap();
+        let past = Past::read(&details).unwrap();
+        assert_eq!(past, Past::from(&report), "{details}");
+        // 不知道的几样不写。
+        assert!(!details.to_string().contains("null"), "{details}");
+        assert_eq!(past.command.as_deref(), Some("make test"));
+        assert_eq!(
+            (past.started_ms, past.ended_ms),
+            (Some(1_000), Some(131_000))
+        );
+        assert_eq!((past.size, past.timeout), (Some(3), Some(900.0)));
+    }
+    let unsaved = Report {
+        file: Err("disk full".into()),
+        ..report(Ending::Exited(0), "")
+    };
+    let details = (WORDING.notice)(&unsaved).details.unwrap();
+    let reason = Err("disk full".to_owned());
+    assert_eq!(Past::read(&details).unwrap().file, reason);
+}
+
+/// 以前的版本记得少，照样认得；别的东西不认。
+#[test]
+fn older_records_say_less_but_are_understood() {
+    let old = json!({
+        "job": "3fa9c1d2", "label": "Full build", "state": "exited", "code": 2,
+        "tookMs": 130_000, "file": "/tmp/a.log", "cut": true
+    });
+    let past = Past::read(&old).unwrap();
+    assert_eq!(past.ending, Some(Ending::Exited(2)));
+    assert_eq!(past.file, Ok("/tmp/a.log".into()));
+    assert_eq!(
+        (past.command, past.started_ms, past.size),
+        (None, None, None)
+    );
+    let text = "[command 3fa9c1d2 \"Full build\" exited with code 2 · 2m 10s]\nThis is…\n\nboom";
+    let record = view("bash_background", &Value::Null, Some((text, &old)), true);
+    assert_eq!(
+        shown(&record),
+        ["$ Full build", "… output", "boom", "exit 2"]
+    );
+    assert_eq!(inside(&record), Some(1));
+
+    for (state, ending, says) in [
+        (
+            "lost",
+            Some(Ending::Stopped(Stopper::Leaving)),
+            "stopped with ahx",
+        ),
+        ("background", None, "in background"),
+    ] {
+        let old = json!({"job": "3fa9c1d2", "label": "Full build", "state": state, "file": null});
+        let past = Past::read(&old).unwrap();
+        assert_eq!((past.ending, past.took), (ending, None));
+        assert!(past.file.is_err());
+        let text = "[command 3fa9c1d2 …]\nThis is…";
+        let record = view("bash_background", &Value::Null, Some((text, &old)), true);
+        assert_eq!(record.result.as_ref().unwrap().text, says);
+        assert!(!shown(&record).concat().contains("This is"));
+    }
+    for other in [
+        json!(null),
+        json!({"agent": "a1", "state": "finished"}),
+        json!([1]),
+    ] {
+        assert_eq!(Past::read(&other), None);
+    }
 }

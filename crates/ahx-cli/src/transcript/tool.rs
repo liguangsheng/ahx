@@ -292,7 +292,7 @@ impl ToolCall {
         };
         Drawn {
             more,
-            inside: inside.map(|(row, id)| (nested + row, id)),
+            inside: inside.map(|(row, there)| (nested + row, there)),
             ..lit.over(block, &gutter)
         }
     }

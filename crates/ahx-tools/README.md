@@ -53,11 +53,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 | --- | --- |
 | 宿主 | `report_to` 接上主会话和给模型的措辞；`shutdown` 退出时全部停下，最多等 5 秒 |
 | 插件 | `start` 启动；`take` 停下并取回结果；`keep` 换分支时留下哪些；`past` 看怎么结束的 |
-| 界面 | `list` 名单，`reported` 送出还没读到的结果，`follow` 从头跟着读输出，`stop` 停下 |
+| 界面 | `list` 名单，`reported` 送出还没读到的结果，`past` 已经结束的，`stop` 停下 |
 
 - 没有接上主会话时，`bash` 不会把等着的命令交出去，和 Pi 一样。接上之后，用户插了话，5 秒内没跑完的转到后台。
 - 停下时先发 SIGTERM，3 秒后还没走的发 SIGKILL，都发给整个进程组。
-- 输出写在临时目录的 `ahx-bash-*.log`，超过 1 GB 就停下。内存里只留末尾，要看全的用 `follow` 从文件读。
+- 输出写在临时目录的 `ahx-bash-*.log`，超过 1 GB 就停下。内存里只留末尾，要看全的用 `Follow::open` 从文件读，在跑的可以接着往下读。
 
 ## 文件
 

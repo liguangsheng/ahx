@@ -13,6 +13,7 @@ use crate::{
     text::{Format, Markdown, line_width, plain, truncate},
     theme::{Theme, Token},
 };
+use ahx_host::view::Inside;
 use ratatui::{
     style::Modifier,
     text::{Line, Span},
@@ -101,8 +102,8 @@ pub(super) struct Drawn {
     pub(super) handle: usize,
     /// 内容的第几行写着省略了多少，点它列出全部。
     pub(super) more: Option<usize>,
-    /// 点内容的第几行，进到哪个子代理里。
-    pub(super) inside: Option<(usize, String)>,
+    /// 点内容的第几行，进到哪里去看。
+    pub(super) inside: Option<(usize, Inside)>,
     /// 内容的哪几行是从上一行折过来的，和断开处的空格，复制时接回去。只有看命令时才记。
     pub(super) continued: Vec<(usize, String)>,
 }

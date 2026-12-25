@@ -2,7 +2,7 @@
 
 use crate::shell::accumulator::Decoder;
 use std::{
-    fs::File,
+    fs::{self, File},
     io::{self, Read, Seek, SeekFrom},
     path::Path,
 };
@@ -10,7 +10,7 @@ use std::{
 /// 往前找一行的开头时最多看这么多字节，还没有就不按行了。
 const LONGEST_LINE: u64 = 64 * 1024;
 
-/// 从头跟着读，见 [`Jobs::follow`](super::Jobs::follow)。文件一直开着，命令结束后被删掉也读得完。
+/// 从头跟着读，在跑的和已经结束的都行。文件一直开着，命令结束后被删掉也读得完。
 pub struct Follow {
     file: File,
     /// 下次从第几个字节读起。
@@ -19,7 +19,12 @@ pub struct Follow {
 }
 
 impl Follow {
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
+    /// `path` 是输出写到的文件，登记处和会话的记录里都写着。
+    pub fn open(path: &Path) -> io::Result<Self> {
+        // 会话的记录可能是别处来的。打开一个管道会一直等下去。
+        if !fs::metadata(path)?.is_file() {
+            return Err(io::Error::other("not a regular file"));
+        }
         Ok(Self {
             file: File::open(path)?,
             at: 0,
@@ -148,6 +153,12 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert_eq!(log.after("last words\n"), "last words\n");
         assert!(Follow::open(&path).is_err());
+    }
+
+    #[test]
+    fn only_regular_files_are_opened() {
+        let error = Follow::open(&std::env::temp_dir()).err().unwrap();
+        assert_eq!(error.to_string(), "not a regular file");
     }
 
     #[test]

@@ -25,6 +25,7 @@ use crate::{
     text::{Markdown, width},
     theme::Theme,
 };
+use ahx_host::{jobs::Past, view::Inside};
 use item::{Drawn, Key};
 use ratatui::text::Line;
 use std::{
@@ -87,7 +88,7 @@ pub(crate) enum Target {
     Title(usize),
     /// 第几项里写着 `… 110 more lines` 的那一行，点了列出全部。
     More(usize),
-    /// 第几项里写着 `… 12 steps` 的那一行，点了进到那个子代理里。
+    /// 第几项里写着 `… 12 steps`、`… 1.2MB of output` 的那一行，点了进到那个子代理或者命令里。
     Inside(usize),
 }
 
@@ -525,10 +526,20 @@ impl Transcript {
         Some((target, start..(end + 1).min(key.width.saturating_sub(1))))
     }
 
-    /// 第 `index` 项点了进到哪个子代理里，见 [`Target::Inside`]。
-    pub(crate) fn inside(&self, index: usize) -> Option<&str> {
+    /// 第 `index` 项点了进到哪里，见 [`Target::Inside`]。
+    pub(crate) fn inside(&self, index: usize) -> Option<&Inside> {
         let (_, drawn) = self.entries.get(index)?.rendered.as_ref()?;
-        drawn.inside.as_ref().map(|(_, id)| id.as_str())
+        drawn.inside.as_ref().map(|(_, there)| there)
+    }
+
+    /// 编号是 `id` 的后台命令，这里最后一次记下的是什么样：启动和结束各记一次。
+    pub(crate) fn past_command(&self, id: &str) -> Option<Past> {
+        let calls = self.items().rev().filter_map(|item| match item {
+            Item::Tool(call) => call.output.as_ref(),
+            _ => None,
+        });
+        let mut mentioned = calls.filter_map(|output| Past::read(&output.details));
+        mentioned.find(|past| past.id == id)
     }
 
     /// 全部重新跟随全局开关。

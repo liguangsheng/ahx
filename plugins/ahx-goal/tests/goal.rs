@@ -1234,10 +1234,7 @@ async fn a_subagent_looks_at_the_workspace_before_the_goal_is_met() {
         panic!("{entry:?}");
     };
     let record = shown(message, true).unwrap();
-    assert!(
-        record.rows.last().unwrap().subagent.is_some(),
-        "点它能进去看"
-    );
+    assert!(record.rows.last().unwrap().inside.is_some(), "点它能进去看");
 }
 
 #[tokio::test]

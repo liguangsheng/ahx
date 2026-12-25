@@ -229,19 +229,6 @@ impl Jobs {
         Some(report)
     }
 
-    /// 从头跟着它的输出往下读，在跑的和已经结束的都行。输出没有存下来，或者文件已经不在了，
-    /// 返回原因。
-    pub fn follow(&self, id: &str) -> Result<Follow, String> {
-        let running = {
-            let members = self.members();
-            let member = members.iter().find(|member| member.job.id == id);
-            member.map(|member| member.job.file.clone())
-        };
-        let file = running.or_else(|| Some(self.ended().get(id)?.file.clone()));
-        let file = file.unwrap_or_else(|| Err(format!("no command {id}")))?;
-        Follow::open(&file).map_err(|error| error.to_string())
-    }
-
     /// 让它停下；已经结束时返回 false。它收尾之后照样送通知。
     pub fn stop(&self, id: &str, by: Stopper) -> bool {
         let mut members = self.members();

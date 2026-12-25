@@ -2,7 +2,7 @@
 //! 进出都不影响它和主会话在做的事。进到后台命令里看见 [`super::job_view`]。
 
 use super::*;
-use ahx_host::{Moment, Watch};
+use ahx_host::{Moment, Watch, view::Inside};
 use std::collections::HashMap;
 
 /// 正在看的子代理。
@@ -37,16 +37,26 @@ impl Visits {
 }
 
 impl App {
-    /// 进到编号是 `id` 的子代理或者命令里，在跑的和已经结束的都可以。
+    /// 进到名单里编号是 `id` 的子代理或者命令里，在跑的和已经结束的都可以。
     pub(super) fn enter(&mut self, id: &str) {
-        if self.inside() == Some(id) {
-            return;
-        }
         let mut roster = self.roster.iter();
-        if roster.any(|member| member.id == id && member.kind == MemberKind::Command) {
-            self.enter_command(id);
-            return;
+        let command = roster.any(|member| member.id == id && member.kind == MemberKind::Command);
+        self.go_inside(&match command {
+            true => Inside::Command(id.to_owned()),
+            false => Inside::Subagent(id.to_owned()),
+        });
+    }
+
+    /// 同上，从对话流里点的，不一定在名单里。
+    pub(super) fn go_inside(&mut self, there: &Inside) {
+        match there {
+            Inside::Subagent(id) | Inside::Command(id) if self.inside() == Some(id) => {}
+            Inside::Subagent(id) => self.enter_subagent(id),
+            Inside::Command(id) => self.enter_command(id),
         }
+    }
+
+    fn enter_subagent(&mut self, id: &str) {
         let Some(subagents) = &self.subagents else {
             return;
         };

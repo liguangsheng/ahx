@@ -2,12 +2,12 @@
 
 use super::*;
 use crate::test_support::ended_job;
-use ahx_host::jobs::{Ending, Stopper};
+use ahx_host::jobs::{Ending, Past, Stopper};
 
 fn command(text: &str) -> Command {
     Command {
         text: text.into(),
-        started: "18:08:28".into(),
+        started: Some("18:08:28".into()),
         limit: Some("15m".into()),
         file: Some("/tmp/ahx-bash-1.log".into()),
     }
@@ -24,7 +24,8 @@ fn numbered(lines: std::ops::RangeInclusive<usize>) -> String {
 }
 
 fn exit(ending: Ending, size: usize) -> Exit {
-    Exit::new(&ended_job(ending, size), "18:10:38".into())
+    let past = Past::from(&ended_job(ending, size));
+    Exit::new(&past, Some("18:10:38".into()))
 }
 
 /// 输出里的各行，不含钉住的命令和窄栏。
@@ -107,11 +108,39 @@ fn every_ending_has_its_own_line() {
     ] {
         assert_eq!(line(ending, 2, 80), format!(" ● {expected}"));
     }
+    // 没有等到结果的，什么时候停的、有多少输出都不知道。
+    let mut lost = page("");
+    let past = Past {
+        took: None,
+        size: None,
+        ..Past::from(&ended_job(Ending::Stopped(Stopper::Leaving), 0))
+    };
+    lost.conclude(Exit::new(&past, None));
+    let rows = drawn(&mut lost, &env(&theme, 80), 40);
+    assert_eq!(rows.last().unwrap(), " ● Stopped with ahx");
+
     let quiet = line(Ending::Exited(0), 0, 80);
     assert!(quiet.ends_with(" · 18:10:38 · no output"), "{quiet}");
     // 放不下时从后往前去掉。
     let narrow = line(Ending::Exited(0), 2, 36);
     assert_eq!(narrow, " ● Completed in 2m 10s · 18:10:38");
+}
+
+/// 早先的会话里没有记几点启动的，也可能不知道文件在哪里。
+#[test]
+fn unknown_facts_are_left_out() {
+    let theme = Theme::markers();
+    for (file, facts) in [(Some("/tmp/a.log"), &["▌    /tmp/a.log"][..]), (None, &[])] {
+        let mut page = Transcript::of_command(Command {
+            started: None,
+            limit: None,
+            file: file.map(str::to_owned),
+            ..command("make test")
+        });
+        page.print("ok");
+        let expected = [&["▌  $ make test"], facts, &["", "   ok"]].concat();
+        assert_eq!(drawn(&mut page, &env(&theme, 80), 40), expected);
+    }
 }
 
 /// 窄的时候从整件事的开头换行，路径不断开。

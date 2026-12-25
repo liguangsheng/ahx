@@ -365,6 +365,135 @@ async fn a_finished_command_can_still_be_opened() {
     assert!(screen.contains("● Completed in"));
 }
 
+/// 为送来的结果起一轮，等它说完。
+async fn hear(app: &mut App) {
+    assert!(app.start_queued_turn());
+    while app.main.busy {
+        app.drain_events();
+        app.reap_task().await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    app.poll_subagents().await;
+}
+
+/// 在对话流里点开写着 `title` 的那一行，再点下面写着 `more` 的。返回这时的画面。
+async fn go_inside(app: &mut App, title: &str, more: &str) -> Screen {
+    let (x, y) = Screen::of(app, 80, 20).find(title);
+    click(app, (x + 2, y)).await;
+    let (x, y) = Screen::of(app, 80, 20).find(more);
+    // 右边的空白不算。
+    click(app, (x + 40, y)).await;
+    assert_eq!(app.inside(), None);
+    click(app, (x + 2, y)).await;
+    Screen::of(app, 80, 20)
+}
+
+/// 已经结束、不在名单里的：在对话流里点开那一行，再点下面的 `… 28.2KB of output`，从头到尾都看得到。
+/// 重新打开会话之后登记处不认识它了，照会话里的记录打开，看到的一样。
+#[tokio::test]
+async fn a_finished_command_opens_from_the_conversation() {
+    let (mut app, _root) = app(true).await;
+    app.agent.lock().await.record_message(user("go"));
+    let script = "for n in $(seq 3000); do echo line $n; done; exit 3";
+    let input = json!({"command": script, "description": "Full build", "timeout": 900});
+    let details = call(&app, "bash_background", input).await;
+    let saved = Saved(details["file"].as_str().unwrap().into());
+    let id = details["job"].as_str().unwrap();
+    until(|| app.jobs.list().is_empty()).await;
+    hear(&mut app).await;
+    assert!(app.roster.is_empty());
+
+    let path = app.log.path().unwrap().to_owned();
+    for reopened in [false, true] {
+        if reopened {
+            app.resume_session(&path).await.unwrap();
+            app.jobs = Jobs::default();
+        }
+        let screen = go_inside(
+            &mut app,
+            "$ Full build  exit 3 · line 3000",
+            "… 28.2KB of output",
+        )
+        .await;
+        assert_eq!(app.inside(), Some(id));
+        let rows = screen.rows();
+        assert!(rows[0].starts_with(&format!("▌  $ {script}")));
+        assert!(rows[1].starts_with("▌    started ") && !rows[1].contains("stops after"));
+        assert!(screen.contains("   line 3000") && screen.contains("● Exit 3 after "));
+        assert!(screen.contains(" · 28.2KB") && screen.contains("$  Full build · failed"));
+        // 点名单里它自己的名字，看到哪里还在哪里。
+        chord(&mut app, KeyModifiers::CONTROL, KeyCode::Home).await;
+        let (x, y) = Screen::of(&mut app, 80, 20).find("$  Full build");
+        click(&mut app, (x + 3, y)).await;
+        let rows = Screen::of(&mut app, 80, 20).rows();
+        assert!(
+            rows.iter().any(|row| row.trim_end() == "   line 1"),
+            "{rows:?}"
+        );
+
+        // 它早就结束了，没有可停的。回去之后还是点开时的样子。
+        submit(&mut app, "/stop").await;
+        assert!(Screen::of(&mut app, 80, 20).contains("Not running"));
+        press(&mut app, KeyCode::Esc).await;
+        assert_eq!(app.inside(), None);
+        assert!(Screen::of(&mut app, 80, 20).contains("… 28.2KB of output"));
+        app.poll_subagents().await;
+        assert!(app.roster.is_empty());
+    }
+
+    // 输出在临时目录里，后来可能没了。
+    std::fs::remove_file(&saved.0).unwrap();
+    let (x, y) = Screen::of(&mut app, 80, 20).find("… 28.2KB of output");
+    click(&mut app, (x, y)).await;
+    let screen = Screen::of(&mut app, 80, 20);
+    assert!(
+        screen.contains("× 无法读取输出：No such file"),
+        "{}",
+        screen.text()
+    );
+    assert!(screen.contains("$ for n in") && screen.contains("● Exit 3 after "));
+}
+
+/// 启动那一步也点得进去。之后记下了怎么结束的，以后来的为准；没有的，是跟着 ahx 停下的。
+#[tokio::test]
+async fn the_step_that_started_it_leads_inside_too() {
+    let mut app = test_support::app();
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), "compiling\nboom\n").unwrap();
+    let record = |more: Value| {
+        let mut details = json!({"job": "3fa9c1d2", "label": "Full build", "file": file.path()});
+        let fields = details.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        details
+    };
+    let started_at = json!({"state": "background", "command": "make -j8", "startedMs": 0});
+    let input = json!({"command": "make -j8", "description": "Full build"});
+    app.apply_event(started("a", "bash_background", input));
+    app.apply_event(finished("a", "bash_background", record(started_at)));
+    let screen = go_inside(&mut app, "$ Full build  in background", "… output").await;
+    for shown in ["$ make -j8", "started ", "   boom", "● Stopped with ahx"] {
+        assert!(screen.contains(shown), "{}", screen.text());
+    }
+    press(&mut app, KeyCode::Esc).await;
+
+    // 以前的版本没有记命令和时间，只有名字。
+    let ended = json!({"state": "exited", "code": 2, "tookMs": 130_000, "cut": false});
+    let message = Message::Custom(CustomMessage {
+        custom_type: "bash_background".into(),
+        content: "[command 3fa9c1d2 …]\nThis is…\n\nboom".into(),
+        display: true,
+        details: Some(record(ended)),
+    });
+    app.apply_event(AgentEvent::MessageAdded { message });
+    let (x, y) = Screen::of(&mut app, 80, 20).find("… output");
+    click(&mut app, (x, y)).await;
+    let screen = Screen::of(&mut app, 80, 20);
+    let rows = screen.rows();
+    assert_eq!(rows[0].trim_end(), "▌  $ Full build");
+    assert!(!screen.contains("started "), "{}", screen.text());
+    assert!(screen.contains("   compiling") && screen.contains("● Exit 2 after 2m 10s"));
+}
+
 /// 在里面打的字是给主会话的：回去看它怎么答，写了一半的也还在。`Esc` 不停下任何东西。
 #[tokio::test]
 async fn words_typed_there_go_to_the_main_session() {

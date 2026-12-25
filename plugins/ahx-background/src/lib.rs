@@ -3,10 +3,12 @@
 //!
 //! 进程由 [`Jobs`] 管；这里管参数、给模型的措辞，以及在对话流里显示的内容。
 
+mod past;
 mod record;
 mod report;
 mod tool;
 
+pub use past::Past;
 pub use report::WORDING;
 
 use ahx_core::{
@@ -14,7 +16,6 @@ use ahx_core::{
 };
 use ahx_tools::{Shell, jobs::Jobs};
 use ahx_view::ToolView;
-use report::state;
 use serde_json::Value;
 use std::sync::{Arc, Mutex};
 use tool::{StartTool, StopTool};
@@ -49,16 +50,7 @@ struct Shared {
     jobs: Jobs,
     shell: Shell,
     /// 换过分支或续接之后，这条分支上启动过、却没见到结果的。
-    unsettled: Mutex<Vec<Launched>>,
-}
-
-/// 启动过的一条命令。
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Launched {
-    id: String,
-    label: String,
-    /// 输出写在哪个文件。
-    file: Option<String>,
+    unsettled: Mutex<Vec<Past>>,
 }
 
 impl BackgroundPlugin {
@@ -92,22 +84,19 @@ impl Plugin for BackgroundPlugin {
         // 那次调用压缩之后就看不到了，从提醒里认。
         let known = history.iter().filter_map(details).flat_map(|details| {
             let reminded = running(details);
-            Launched::read(details).into_iter().chain(reminded)
+            Past::read(details).into_iter().chain(reminded)
         });
-        let ids = known.map(|launched| launched.id).collect();
+        let ids = known.map(|past| past.id).collect();
         let still = self.0.jobs.keep(&ids);
 
         // 只看还在上下文里的：更早的结果早就送到了，还在跑的压缩后又提醒过。
-        let mut unsettled: Vec<Launched> = Vec::new();
+        let mut unsettled: Vec<Past> = Vec::new();
         for details in history.context.iter().filter_map(details) {
-            let mentioned = Launched::read(details);
-            if let Some(mentioned) = &mentioned {
-                unsettled.retain(|known| known.id != mentioned.id);
-            }
-            let launched = mentioned.filter(|_| details["state"] == state::BACKGROUND);
-            for launched in running(details).chain(launched) {
-                if !unsettled.contains(&launched) {
-                    unsettled.push(launched);
+            let mentioned = Past::read(details);
+            for past in running(details).chain(mentioned) {
+                unsettled.retain(|known| known.id != past.id);
+                if past.ending.is_none() {
+                    unsettled.push(past);
                 }
             }
         }
@@ -137,21 +126,10 @@ impl Plugin for BackgroundPlugin {
     }
 }
 
-impl Launched {
-    fn read(details: &Value) -> Option<Self> {
-        let text = |key: &str| details[key].as_str().map(str::to_owned);
-        Some(Self {
-            id: text("job")?,
-            label: text("label").unwrap_or_default(),
-            file: text("file"),
-        })
-    }
-}
-
 /// 提醒里列着的那些。
-fn running(details: &Value) -> impl Iterator<Item = Launched> {
+fn running(details: &Value) -> impl Iterator<Item = Past> {
     let running = details["running"].as_array().into_iter().flatten();
-    running.filter_map(Launched::read)
+    running.filter_map(Past::read)
 }
 
 /// 启动和结束在会话里留下的 `details`：工具的结果，`bash` 转到后台时的结果，和通知、提醒。

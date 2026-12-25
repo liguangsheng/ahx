@@ -6,7 +6,7 @@ use ahx_core::{
 };
 use ahx_tools::{
     Shell,
-    jobs::{Ending, Job, Jobs, Report, Stopper, Wording},
+    jobs::{Ending, Follow, Job, Jobs, Report, Stopper, Wording},
 };
 use serde_json::json;
 use std::{
@@ -159,7 +159,7 @@ async fn it_can_be_looked_at_while_it_runs_and_afterwards() {
     );
     let before = now_unix_ms();
     let job = rig.start_within("steps", &command, Some(90.0));
-    let mut follow = rig.jobs.follow(&job.id).unwrap();
+    let mut follow = Follow::open(job.file.as_ref().unwrap()).unwrap();
     until("有输出", || rig.last_line(&job.id) == "one").await;
     assert_eq!(follow.read(99).unwrap(), "one\n");
     assert_eq!(follow.read(99).unwrap(), "");
@@ -173,12 +173,10 @@ async fn it_can_be_looked_at_while_it_runs_and_afterwards() {
     assert!((before..=report.ended_ms).contains(&launch.at_ms));
     assert!(report.ended_ms <= now_unix_ms());
 
-    let mut again = rig.jobs.follow(&job.id).unwrap();
+    assert_eq!(report.file, job.file);
+    let mut again = Follow::open(report.file.as_ref().unwrap()).unwrap();
     assert_eq!(again.read(99).unwrap(), "one\ntwo\n");
     forget(&report.file);
-    let gone = rig.jobs.follow(&job.id).err().unwrap();
-    assert!(gone.contains("No such file"), "{gone}");
-    assert!(rig.jobs.follow("ffffffff").is_err());
 }
 
 /// 用户自己停掉的不必马上告诉模型；停下的是整个进程组。

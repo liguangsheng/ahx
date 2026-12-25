@@ -8,7 +8,7 @@ use crate::{
 };
 use ahx_host::{
     crew::{Call, Ending, Progress, Report, Stopper},
-    jobs::{self, Job},
+    jobs::{self, Job, Past},
 };
 
 /// 名单里的一个：在跑的、排队的，或者做完了、主会话还没读到结果的。
@@ -127,13 +127,13 @@ impl Member {
         }
     }
 
-    fn of_ended_command(report: &jobs::Report) -> Self {
-        let state = MemberState::Ended(match report.ending {
-            jobs::Ending::Exited(0) => "finished",
-            jobs::Ending::Stopped(_) => "stopped",
+    fn of_ended_command(past: &Past) -> Self {
+        let state = MemberState::Ended(match past.ending {
+            Some(jobs::Ending::Exited(0)) => "finished",
+            None | Some(jobs::Ending::Stopped(_)) => "stopped",
             _ => "failed",
         });
-        Self::of_command(report.id.clone(), report.label.clone(), state)
+        Self::of_command(past.id.clone(), past.label.clone(), state)
     }
 }
 
@@ -197,7 +197,7 @@ impl App {
         let reported = self.jobs.reported().into_iter();
         let reported =
             reported.filter(|report| report.ending != jobs::Ending::Stopped(jobs::Stopper::User));
-        roster.extend(reported.map(|report| Member::of_ended_command(&report)));
+        roster.extend(reported.map(|report| Member::of_ended_command(&Past::from(&*report))));
         if let Some(Visit { id, .. }) = &self.visit
             && !roster.iter().any(|member| member.id == *id)
         {
@@ -206,12 +206,13 @@ impl App {
             let ended = known.filter(|member| !member.running());
             roster.extend(ended.or_else(|| Some(Member::of_ended(&subagents.past(id)?))));
         }
-        if let Some(JobView { id, report, .. }) = &self.viewed
+        if let Some(JobView { id, past, .. }) = &self.viewed
             && !roster.iter().any(|member| member.id == *id)
         {
-            let ended = report.as_ref().map(Member::of_ended_command);
             // 刚才去看它的时候还在跑。
-            roster.extend(ended.or_else(|| Some(Member::of_ended_command(&self.jobs.past(id)?))));
+            let just_now = || Some(Past::from(&self.jobs.past(id)?));
+            let past = past.clone().or_else(just_now);
+            roster.extend(past.as_ref().map(Member::of_ended_command));
         }
         let place = |id: &str| {
             let mut known = self.roster.iter();

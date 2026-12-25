@@ -2,7 +2,7 @@
 
 use super::{title::split_status, *};
 use crate::text::{Highlighter, language_of, render_diff, truncate, wrap_spans};
-use ahx_host::view::{Lead, Row};
+use ahx_host::view::{Inside, Lead, Row};
 
 const DEFAULT_LIMIT_BYTES: u64 = 50 * 1024;
 
@@ -234,8 +234,8 @@ impl Painter<'_> {
     }
 
     /// 插件给的几行文字，在这里折行、对齐和上色。
-    /// 返回点哪一行进到哪个子代理里。
-    pub(super) fn given(&self, block: &mut Block<'_>, rows: &[Row]) -> Option<(usize, String)> {
+    /// 返回点哪一行进到哪里去看。
+    pub(super) fn given(&self, block: &mut Block<'_>, rows: &[Row]) -> Option<(usize, Inside)> {
         let room = block.width();
         let mut inside = None;
         let labels = rows.iter().map(|row| match &row.lead {
@@ -259,8 +259,8 @@ impl Painter<'_> {
             };
             indent = line_width(&lead);
 
-            if let Some(id) = &row.subagent {
-                inside = Some((block.len(), id.clone()));
+            if let Some(there) = &row.inside {
+                inside = Some((block.len(), there.clone()));
             }
             let text: Vec<_> = row.text.iter().map(|part| self.part(part)).collect();
             let lines = if row.wraps {

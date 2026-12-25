@@ -73,7 +73,7 @@ assert_eq!(view().status.as_deref(), Some("后台 1"));
 | --- | --- |
 | 最短的一份 | `plugins/ahx-todo/src/record.rs` |
 | 标题后面带结果，例如 `1.1 MB` | `plugins/ahx-web/src/record.rs` |
-| 点一下进到子代理里 | `plugins/ahx-agent/src/record.rs` |
+| 点一行进到子代理或者后台命令里（`Row::inside`） | `plugins/ahx-agent/src/record.rs`、`plugins/ahx-background/src/record.rs` |
 | 面板 | `plugins/ahx-todo/src/view.rs` |
 
 全部内容在 `src/lib.rs`。怎么画在 `ahx-cli` 的 `src/transcript/tool/` 和 `src/ui.rs`，测试也在那边。

@@ -74,6 +74,7 @@ pub mod crew {
 
 /// 在后台跑的命令。
 pub mod jobs {
+    pub use ahx_background::Past;
     pub use ahx_tools::jobs::{Ending, Follow, Job, Jobs, Launch, Report, Stopper};
 }
 

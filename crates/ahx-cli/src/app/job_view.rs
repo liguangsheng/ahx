@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::transcript::{Command, Exit};
-use ahx_host::jobs::{Follow, Report, Stopper};
+use ahx_host::jobs::{Follow, Past, Stopper};
 use std::io;
 
 /// 列着的输出到了两倍这么多字节，就只留末尾这么多；完整的在文件里。
@@ -16,31 +16,46 @@ pub(crate) struct JobView {
     /// 对话区里画的。
     pub(crate) page: Transcript,
     /// 结束了，怎么结束的。
-    pub(super) report: Option<Report>,
+    pub(super) past: Option<Past>,
     /// 接着读它的输出；都读完了，或者读不了时为 None。
     follow: Option<Follow>,
     concluded: bool,
 }
 
 impl JobView {
-    /// 在跑的和已经结束的都能看；不认识这个编号时返回 None。
-    fn open(jobs: &Jobs, id: &str) -> Option<Self> {
-        let running = jobs.list().into_iter().find(|job| job.id == id);
-        let (launch, file) = match running {
-            Some(job) => (job.launch, job.file),
-            None => jobs.past(id).map(|report| (report.launch, report.file))?,
+    /// 在跑的，和这次打开 ahx 之后跑过的，登记处都认识；更早的照会话里的记录 `noted`。
+    /// 都没有时返回 None。
+    fn open(jobs: &Jobs, id: &str, noted: impl FnOnce() -> Option<Past>) -> Option<Self> {
+        let mut running = jobs.list().into_iter();
+        let running = running.find(|job| job.id == id);
+        let running = running.map(|job| Past::from(&job));
+        let past = match running {
+            Some(_) => None,
+            None => Some(match jobs.past(id) {
+                Some(report) => Past::from(&report),
+                None => noted()?,
+            }),
         };
+        let known = running.as_ref().or(past.as_ref())?;
+
         let page = Transcript::of_command(Command {
-            text: launch.command.clone(),
-            started: conversation::clock_time(launch.at_ms),
-            limit: launch.timeout.map(time_limit),
-            file: file.ok().map(|path| path.display().to_string()),
+            text: known.command.as_ref().unwrap_or(&known.label).clone(),
+            started: known.started_ms.map(conversation::clock_time),
+            limit: known.timeout.map(time_limit),
+            file: known
+                .file
+                .as_ref()
+                .ok()
+                .map(|path| path.display().to_string()),
         });
         let mut view = Self::of(id, page);
-        match jobs.follow(id) {
+        let follow = known.file.clone();
+        let follow = follow.and_then(|file| Follow::open(&file).map_err(|error| error.to_string()));
+        match follow {
             Ok(follow) => view.follow = Some(follow),
             Err(error) => view.give_up(&error),
         }
+        view.past = past;
         Some(view)
     }
 
@@ -48,7 +63,7 @@ impl JobView {
         Self {
             id: id.to_owned(),
             page,
-            report: None,
+            past: None,
             follow: None,
             concluded: false,
         }
@@ -62,7 +77,7 @@ impl JobView {
 
     /// 它还在跑，输出随时会来。
     fn running(&self) -> bool {
-        self.report.is_none()
+        self.past.is_none()
     }
 
     /// 接上新的输出，全部读完之后写怎么结束的。返回是否需要重画。
@@ -72,23 +87,23 @@ impl JobView {
         }
         // 先看它在不在跑，再读：不在了的话，输出都已经写完了。
         if self.running() && !jobs.list().iter().any(|job| job.id == self.id) {
-            self.report = jobs.past(&self.id);
+            self.past = jobs.past(&self.id).as_ref().map(Past::from);
         }
         let changed = self.read(movable).unwrap_or_else(|error| {
             self.give_up(&error);
             true
         });
         let read_all = |follow: &Follow| follow.unread().is_ok_and(|unread| unread == 0);
-        if let Some(report) = &self.report
+        if let Some(past) = &self.past
             && self.follow.as_ref().is_none_or(read_all)
         {
             // 写到一半写不下去了，例如磁盘满了；一开始就没有文件的，打开时说过了。
-            if let (Some(_), Err(error)) = (self.follow.take(), &report.file) {
+            if let (Some(_), Err(error)) = (self.follow.take(), &past.file) {
                 let item = Item::error(format!("后面的输出没有存下来：{error}"));
                 self.page.push(item);
             }
-            let at = conversation::clock_time(report.ended_ms);
-            self.page.conclude(Exit::new(report, at));
+            let at = past.ended_ms.map(conversation::clock_time);
+            self.page.conclude(Exit::new(past, at));
             self.concluded = true;
             return true;
         }
@@ -150,7 +165,8 @@ impl App {
     }
 
     pub(super) fn enter_command(&mut self, id: &str) {
-        if let Some(view) = JobView::open(&self.jobs, id) {
+        let noted = || self.main.transcript.past_command(id);
+        if let Some(view) = JobView::open(&self.jobs, id, noted) {
             self.open_view(view);
         }
     }
@@ -233,11 +249,11 @@ mod tests {
                 None => tokio::time::sleep(Duration::from_millis(1)).await,
             }
         };
-        let mut view = JobView::open(&jobs, &id).unwrap();
+        let mut view = JobView::open(&jobs, &id, || None).unwrap();
         std::fs::remove_file(past.file.as_ref().unwrap()).unwrap();
-        view.report = Some(Report {
+        view.past = Some(Past {
             file: Err("disk full".into()),
-            ..past
+            ..Past::from(&past)
         });
         assert!(view.poll(&jobs, true) && !view.poll(&jobs, true));
         let kinds = view.page.items().map(|item| match item {

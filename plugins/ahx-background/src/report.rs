@@ -1,6 +1,6 @@
 //! 后台命令的情况写成给模型看的文字，和给界面看的 `details`。
 
-use crate::{Launched, REMINDER, TOOL_NAME};
+use crate::{Past, REMINDER, TOOL_NAME};
 use ahx_core::{CustomMessage, ToolOutput};
 use ahx_tools::{
     format_size,
@@ -14,18 +14,6 @@ pub const WORDING: Wording = Wording { moved, notice };
 
 /// 结果里最多带这么多输出的末尾，更早的让模型去读文件。
 const MAX_TAIL: usize = 8 * 1024;
-
-/// `details.state`：界面据此决定怎么写，续接时据此知道哪些还没有结果。
-pub(crate) mod state {
-    /// 已经启动，结果以后作为通知送达。
-    pub(crate) const BACKGROUND: &str = "background";
-    pub(crate) const EXITED: &str = "exited";
-    pub(crate) const TIMED_OUT: &str = "timed_out";
-    pub(crate) const STOPPED: &str = "stopped";
-    pub(crate) const FAILED: &str = "failed";
-    /// 不知道怎么结束的。
-    pub(crate) const LOST: &str = "lost";
-}
 
 const LATER: &str =
     "When it exits, its exit code and the end of its output will arrive as a message.";
@@ -52,16 +40,10 @@ fn moved(job: &Job) -> ToolOutput {
 }
 
 fn launched(content: String, job: &Job) -> ToolOutput {
-    let details = json!({
-        "job": job.id,
-        "label": job.label,
-        "state": state::BACKGROUND,
-        "file": path(&job.file),
-    });
     ToolOutput {
         content,
         images: Vec::new(),
-        details: Some(details),
+        details: Some(Past::from(job).details()),
     }
 }
 
@@ -77,7 +59,7 @@ pub(crate) fn stopped(report: &Report) -> ToolOutput {
     ToolOutput {
         content: text(report, None),
         images: Vec::new(),
-        details: Some(details(report)),
+        details: Some(Past::from(report).details()),
     }
 }
 
@@ -97,16 +79,22 @@ pub(crate) fn notice(report: &Report) -> CustomMessage {
         custom_type: TOOL_NAME.into(),
         content: text(report, Some(AUTOMATIC)),
         display: true,
-        details: Some(details(report)),
+        details: Some(Past::from(report).details()),
     }
 }
 
 /// 启动过，结果没有送到，也查不到了：ahx 退出过，或者换到别的会话又回来了。
-pub(crate) fn lost(launched: &Launched) -> CustomMessage {
-    let Launched { id, label, file } = launched;
+pub(crate) fn lost(launched: &Past) -> CustomMessage {
+    let Past {
+        id, label, file, ..
+    } = launched;
     let saved = match file {
-        Some(file) => format!(" Its output up to then may still be in {file}."),
-        None => String::new(),
+        Ok(file) => format!(" Its output up to then may still be in {}.", file.display()),
+        Err(_) => String::new(),
+    };
+    let lost = Past {
+        ending: Some(Ending::Stopped(Stopper::Leaving)),
+        ..launched.clone()
     };
     CustomMessage {
         custom_type: TOOL_NAME.into(),
@@ -114,7 +102,7 @@ pub(crate) fn lost(launched: &Launched) -> CustomMessage {
             "[command {id} \"{label}\" was stopped before its result arrived]\n{AUTOMATIC} ahx was closed or moved to another session. Start the command again only if it is still needed.{saved}"
         ),
         display: true,
-        details: Some(json!({ "job": id, "label": label, "state": state::LOST, "file": file })),
+        details: Some(lost.details()),
     }
 }
 
@@ -125,10 +113,8 @@ pub(crate) fn still_running(running: &[Job]) -> CustomMessage {
         format!("- {} \"{}\". {file}", job.id, job.label)
     };
     let names: Vec<String> = running.iter().map(named).collect();
-    let list: Vec<Value> = running
-        .iter()
-        .map(|job| json!({ "job": job.id, "label": job.label, "file": path(&job.file) }))
-        .collect();
+    let list = running.iter().map(|job| Past::from(job).details());
+    let list: Vec<Value> = list.collect();
     CustomMessage {
         custom_type: REMINDER.into(),
         content: format!(
@@ -223,29 +209,6 @@ fn tail(output: &str) -> &str {
         Some((_, lines)) if !lines.trim().is_empty() => lines,
         _ => kept,
     }
-}
-
-fn details(report: &Report) -> Value {
-    let (state, code) = match report.ending {
-        Ending::Exited(code) => (state::EXITED, Some(code)),
-        Ending::TimedOut(_) => (state::TIMED_OUT, None),
-        Ending::Flooded | Ending::Failed(_) => (state::FAILED, None),
-        Ending::Stopped(_) => (state::STOPPED, None),
-    };
-    json!({
-        "job": report.id,
-        "label": report.label,
-        "state": state,
-        "code": code,
-        "tookMs": report.took.as_millis() as u64,
-        "file": path(&report.file),
-        "cut": rest(report).is_some(),
-    })
-}
-
-fn path(file: &Result<PathBuf, String>) -> Option<String> {
-    let path = file.as_ref().ok()?;
-    Some(path.display().to_string())
 }
 
 /// `45s`、`2m 10s`、`1h 2m`。

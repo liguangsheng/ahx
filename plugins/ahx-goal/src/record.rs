@@ -10,7 +10,7 @@ use crate::{
     note::{Event, Note},
     wording::facts,
 };
-use ahx_view::{Call, Lead, Part, Record, Role, Row, Stage};
+use ahx_view::{Call, Inside, Lead, Part, Record, Role, Row, Stage};
 
 /// 会话里的一条目标消息，或者正在做的评估。
 pub fn record(call: &Call<'_>) -> Option<Record> {
@@ -83,7 +83,7 @@ fn audited(audit: &Audit) -> Row {
         Outcome::Skipped(why) => format!("not double-checked: {}", one_line(why)),
     };
     Row {
-        subagent: audit.agent.clone(),
+        inside: audit.agent.clone().map(Inside::Subagent),
         ..Row::clipped(Lead::None, [Part::new(Role::Dim, text)])
     }
 }

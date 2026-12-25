@@ -10,7 +10,7 @@ use crate::{
 use ahx_host::{
     AgentEvent, ContextUsage, CustomMessage, Message, Moment, Question, QuestionOption, StopReason,
     ThinkingLevel, Watch,
-    jobs::{Ending, Stopper},
+    jobs::{Ending, Past, Stopper},
 };
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -206,8 +206,10 @@ async fn click(random: &mut Random, app: &mut App, width: u16, height: u16) {
         }
     }
     // 这里没有真的子代理和命令，点名字进不去；点主会话那一行回得去，点别处不会进出。
-    match spot {
-        Some((_, Spot::Enter(None))) => assert_eq!(visited(app), None),
+    // 对话流里的命令照会话里的记录打开，不用真的有。
+    match (spot, lit) {
+        (Some((_, Spot::Enter(None))), _) => assert_eq!(visited(app), None),
+        (_, Some(Target::Inside(_))) if app.viewed.is_some() => {}
         _ => assert_eq!(visited(app), inside),
     }
     if visited(app) != inside {
@@ -426,7 +428,7 @@ fn look(random: &mut Random, app: &mut App) {
     };
     let page = Transcript::of_command(Command {
         text: text(random, 40),
-        started: "18:08:28".into(),
+        started: (random.below(4) > 0).then(|| "18:08:28".into()),
         limit: (random.below(2) == 0).then(|| "15m".into()),
         file: (random.below(4) > 0).then(|| text(random, 9)),
     });
@@ -447,7 +449,8 @@ fn print(random: &mut Random, app: &mut App) {
             ];
             let ending = endings[random.below(4)].clone();
             let report = ended_job(ending, random.below(9_000));
-            page.conclude(Exit::new(&report, "18:10:38".into()));
+            let at = (random.below(4) > 0).then(|| "18:10:38".into());
+            page.conclude(Exit::new(&Past::from(&report), at));
         }
         1 => page.push(Item::error(text(random, 9))),
         // 选着字，或者往上翻着看的时候不会动前面的。

@@ -22,7 +22,7 @@ use crate::{
 };
 use ahx_host::{
     format_size,
-    jobs::{Ending, Report},
+    jobs::{Ending, Past},
 };
 use ratatui::{
     style::Style,
@@ -39,8 +39,8 @@ const BLOCK_BYTES: usize = 16 * 1024;
 /// 命令本身和它的几件事。
 pub(crate) struct Command {
     pub(crate) text: String,
-    /// 几点启动的。
-    pub(crate) started: String,
+    /// 几点启动的；很早以前的会话里没有记。
+    pub(crate) started: Option<String>,
     /// 跑多久就要停下；没有时限，或者已经结束了，就不写。
     pub(crate) limit: Option<String>,
     /// 输出写在哪个文件；没能写时为 None。
@@ -111,20 +111,20 @@ impl Command {
 
     /// 几件事接成一行，放不下时从整件事的开头换行，路径才完整。
     fn facts(&self, room: usize) -> Vec<String> {
-        let started = format!("started {}", self.started);
+        let started = self.started.iter().map(|at| format!("started {at}"));
         let limit = self
             .limit
             .iter()
             .map(|limit| format!("stops after {limit}"));
         let file = self.file.iter().map(|file| plain(file));
-        let mut lines = vec![started];
-        for fact in limit.chain(file) {
-            let last = lines.last_mut().expect("starts with one line");
-            if width(last) + width(&fact) + 3 <= room {
-                last.push_str(" · ");
-                last.push_str(&fact);
-            } else {
-                lines.push(fact);
+        let mut lines: Vec<String> = Vec::new();
+        for fact in started.chain(limit).chain(file) {
+            match lines.last_mut() {
+                Some(last) if width(last) + width(&fact) + 3 <= room => {
+                    last.push_str(" · ");
+                    last.push_str(&fact);
+                }
+                _ => lines.push(fact),
             }
         }
         lines
@@ -238,28 +238,31 @@ fn folded<'t>(
 
 impl Exit {
     /// `at` 是几点结束的，写成给人看的样子。
-    pub(crate) fn new(report: &Report, at: String) -> Self {
-        let took = duration(report.took);
+    pub(crate) fn new(past: &Past, at: Option<String>) -> Self {
         let mut notes = Vec::new();
-        let (title, token) = match &report.ending {
-            Ending::Exited(0) => (format!("Completed in {took}"), Token::Success),
-            Ending::Exited(code) => (format!("Exit {code} after {took}"), Token::Error),
-            Ending::TimedOut(_) => (format!("Timed out after {took}"), Token::Error),
-            Ending::Stopped(_) => (format!("Stopped after {took}"), Token::Warning),
-            Ending::Flooded => {
-                notes.push("too much output".into());
-                (format!("Stopped after {took}"), Token::Error)
-            }
-            Ending::Failed(why) => {
-                let why = plain(why).replace('\n', " ");
-                (format!("Failed after {took}: {why}"), Token::Error)
-            }
+        // 没有用时的，是跟着 ahx 停下、没有等到结果的。
+        let (title, token) = match (&past.ending, past.took.map(duration)) {
+            (None, _) | (_, None) => ("Stopped with ahx".into(), Token::Warning),
+            (Some(ending), Some(took)) => match ending {
+                Ending::Exited(0) => (format!("Completed in {took}"), Token::Success),
+                Ending::Exited(code) => (format!("Exit {code} after {took}"), Token::Error),
+                Ending::TimedOut(_) => (format!("Timed out after {took}"), Token::Error),
+                Ending::Stopped(_) => (format!("Stopped after {took}"), Token::Warning),
+                Ending::Flooded => {
+                    notes.push("too much output".into());
+                    (format!("Stopped after {took}"), Token::Error)
+                }
+                Ending::Failed(why) => {
+                    let why = plain(why).replace('\n', " ");
+                    (format!("Failed after {took}: {why}"), Token::Error)
+                }
+            },
         };
-        notes.push(at);
-        notes.push(match report.size {
+        notes.extend(at);
+        notes.extend(past.size.map(|size| match size {
             0 => "no output".into(),
             size => format_size(size),
-        });
+        }));
         Self {
             title,
             token,

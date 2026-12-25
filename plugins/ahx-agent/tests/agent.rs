@@ -11,7 +11,7 @@ use ahx_core::{
     ToolRegistry, ToolResultMessage, TurnResult, Usage, async_trait,
 };
 use ahx_crew::{Crew, Ending, Hired, Order, Recruiter, Report, Stopper, Tools, Words};
-use ahx_view::{Call, Output, Record, Role, Stage};
+use ahx_view::{Call, Inside, Output, Record, Role, Stage};
 use serde_json::{Value, json};
 use std::{
     sync::{Arc, Mutex},
@@ -637,8 +637,9 @@ fn record_shows_what_it_does_and_how_it_went() {
     let record = shown("agent", input.clone(), text, launched, true);
     let expected = ["in background", "… steps", "Map", "the crate"];
     assert_eq!(rows(&record)[1..], expected);
-    let inside = |record: &Record| record.rows.iter().find_map(|row| row.subagent.clone());
-    assert_eq!(inside(&record).as_deref(), Some("a1"));
+    let inside = |record: &Record| record.rows.iter().find_map(|row| row.inside.clone());
+    let itself = Some(Inside::Subagent("a1".into()));
+    assert_eq!(inside(&record), itself);
 
     // 晚到的报告没有参数，展开是报告原文，不含写给模型看的开头。
     let mut done = details("finished");
@@ -656,7 +657,7 @@ fn record_shows_what_it_does_and_how_it_went() {
             "Done."
         ]
     );
-    assert_eq!(inside(&record).as_deref(), Some("a1"));
+    assert_eq!(inside(&record), itself);
     assert_eq!(record.took, Some(Duration::from_secs(80)));
 
     let text = "[subagent a1 \"Map it\" failed]\nError: quota exceeded\nBelow…\n\n(no text output)";
@@ -678,7 +679,7 @@ fn record_shows_what_it_does_and_how_it_went() {
         expanded: true,
     };
     let record = tool_view("agent").unwrap()(&call).unwrap();
-    assert_eq!(inside(&record).as_deref(), Some("a1"));
+    assert_eq!(inside(&record), itself);
     // 还没派出就被拒绝的，没有里面可看。
     let refused = Call {
         output: Some(Output {

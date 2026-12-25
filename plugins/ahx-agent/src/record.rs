@@ -13,7 +13,7 @@
 //! 在后台跑的有两行：派出时一行，报告送到时再有一行。对它说话也占一行，写作 `Message`。
 
 use crate::report::{counted, state};
-use ahx_view::{Call, Lead, Part, Record, Role, Row, Stage};
+use ahx_view::{Call, Inside, Lead, Part, Record, Role, Row, Stage};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -104,7 +104,7 @@ fn inside(call: &Call<'_>) -> Option<Row> {
         Some(count) => format!("… {}", counted(count as usize, "step")),
     };
     Some(Row {
-        subagent: Some(id.to_owned()),
+        inside: Some(Inside::Subagent(id.to_owned())),
         ..Row::clipped(Lead::None, [Part::new(Role::Dim, steps)])
     })
 }

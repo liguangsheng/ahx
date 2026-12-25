@@ -504,7 +504,7 @@ async fn clicks_place_the_cursor_and_choose_suggestions() {
 fn viewing(command: &str, lines: usize) -> App {
     let mut page = Transcript::of_command(Command {
         text: command.into(),
-        started: "18:08:28".into(),
+        started: Some("18:08:28".into()),
         limit: None,
         file: Some("/tmp/a.log".into()),
     });

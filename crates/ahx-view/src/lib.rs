@@ -103,8 +103,17 @@ pub struct Row {
     pub text: Vec<Part>,
     /// 放不下时折行，否则截断。
     pub wraps: bool,
-    /// 点这一行的字，进到这个编号的子代理里看它的过程。
-    pub subagent: Option<String>,
+    /// 点这一行的字，进到哪里去看。
+    pub inside: Option<Inside>,
+}
+
+/// 从对话流里点进去看的，里面是编号。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Inside {
+    /// 一个子代理，看它的过程。
+    Subagent(String),
+    /// 一条后台的命令，看它的全部输出。
+    Command(String),
 }
 
 impl Row {
@@ -114,7 +123,7 @@ impl Row {
             lead,
             text: text.into(),
             wraps: true,
-            subagent: None,
+            inside: None,
         }
     }
 
@@ -124,7 +133,7 @@ impl Row {
             lead,
             text: text.into(),
             wraps: false,
-            subagent: None,
+            inside: None,
         }
     }
 }

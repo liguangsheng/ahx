@@ -324,9 +324,9 @@ impl App {
 
     fn click(&mut self, target: Target) {
         if let Target::Inside(entry) = target {
-            let id = self.here().transcript.inside(entry).map(str::to_owned);
-            if let Some(id) = id {
-                self.enter(&id);
+            let there = self.here().transcript.inside(entry).cloned();
+            if let Some(there) = there {
+                self.go_inside(&there);
             }
             return;
         }
